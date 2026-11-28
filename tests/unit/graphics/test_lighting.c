@@ -951,6 +951,23 @@ static void test_lighting_postfx_cracks(void) {
         slid += unique->color[i] != (0xFF000000u | ((i % S) << 8) | (i / S));
     WPE_TEST_ASSERT_MSG(slid > S * S / 2, "only %u pixels slid", slid);
     wpe_renderer_destroy(r);
+    /* A negative slide moves each side the other way: a pixel far from the cut shows the image from the
+     * opposite side of where it was. */
+    uint32_t shown[2];
+    for (int k = 0; k < 2; ++k) {
+        params.slide_pixels = k == 0 ? 4.0f : -4.0f;
+        r = filled_renderer(0xFF000000u);
+        unique = wpe_renderer_framebuffer_for_write(r);
+        for (uint32_t i = 0; i < S * S; ++i)
+            unique->color[i] = 0xFF000000u | ((i % S) << 8) | (i / S);
+        WPE_TEST_ASSERT_OK(wpe_postfx_apply(chain, r, &effect, 1, &k_post_camera));
+        shown[k] = unique->color[3 * S + 32]; /* Row 3: far above any cut through the middle. */
+        wpe_renderer_destroy(r);
+    }
+    const int here = 0xFF000000 | (32 << 8) | 3;
+    WPE_TEST_ASSERT_MSG(((int)shown[0] - here) * ((int)shown[1] - here) < 0, "0x%08x and 0x%08x", shown[0],
+                        shown[1]);
+    params.slide_pixels = 1.0f;
     /* Strength 0: untouched. */
     params.strength = 0.0f;
     r = striped();

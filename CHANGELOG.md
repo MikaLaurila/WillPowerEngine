@@ -5,6 +5,8 @@ All notable changes to WillPowerEngine are recorded here. Backward-incompatible 
 ## [Unreleased]
 
 ### Added
+- `cracks`' `slide_pixels` takes -64..64 (was 0..32): negative swaps which side of a cut goes which way, and
+  larger slides split the screen further (the Nightfall special's crack drifting apart and snapping).
 - Muffled sound: `wpe.set_lowpass(bus, hz)` / `wpe.get_lowpass(bus)` put a bus through a steep low-pass filter
   (0: off; the master bus sets every bus), for under water or behind walls; a scene load turns it off. C:
   `wpe_audio_set_lowpass`, `wpe_audio_lowpass`.

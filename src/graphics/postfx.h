@@ -140,10 +140,10 @@ typedef struct WPE_CracksParams {
     float center_x, center_y; /* Where the cuts cross (fractions of the screen). */
     float spread;             /* How far from it each line may pass (a fraction of the screen's height). */
     float offset_pixels;      /* How far the image is pulled across a cut (each: half to 1.5 times this). */
-    float slide_pixels;       /* How far each side of a cut slides along it, opposite ways (depth). */
-    float width_pixels;       /* The core's half width (0: no core line). */
-    float glow_pixels;        /* The rim's width, on one side of each cut (0: no rim). */
-    float bevel_pixels;       /* How far from a cut the image is sheared along it (0: no streaks). */
+    float slide_pixels; /* How far each side of a cut slides along it, opposite ways (< 0: the other way). */
+    float width_pixels; /* The core's half width (0: no core line). */
+    float glow_pixels;  /* The rim's width, on one side of each cut (0: no rim). */
+    float bevel_pixels; /* How far from a cut the image is sheared along it (0: no streaks). */
     float
         shear_waves; /* How often the streaks change along a cut, per 100 pixels (0: one slide all along). */
     float strength;  /* 0..1: everything above fades with it. */

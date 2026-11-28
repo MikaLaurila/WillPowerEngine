@@ -1431,7 +1431,7 @@ static const WPE_PostFxParam wpe__cracks_params[] = {
     {"center_y", offsetof(WPE_PostFxConfig, cracks.center_y), -1, 2, false},
     {"spread", offsetof(WPE_PostFxConfig, cracks.spread), 0, 2, false},
     {"offset_pixels", offsetof(WPE_PostFxConfig, cracks.offset_pixels), 0, 32, false},
-    {"slide_pixels", offsetof(WPE_PostFxConfig, cracks.slide_pixels), 0, 32, false},
+    {"slide_pixels", offsetof(WPE_PostFxConfig, cracks.slide_pixels), -64, 64, false},
     {"width_pixels", offsetof(WPE_PostFxConfig, cracks.width_pixels), 0, 16, false},
     {"glow_pixels", offsetof(WPE_PostFxConfig, cracks.glow_pixels), 0, 32, false},
     {"bevel_pixels", offsetof(WPE_PostFxConfig, cracks.bevel_pixels), 0, 32, false},
