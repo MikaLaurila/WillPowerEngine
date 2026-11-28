@@ -63,6 +63,11 @@ struct WPE_Audio {
     ma_engine engine;
     ma_sound_group groups[WPE_AUDIO_BUS_COUNT]; /* [MASTER] unused: the engine volume is the master. */
     float volumes[WPE_AUDIO_BUS_COUNT];
+    /* Each bus's low-pass: always attached to the output; the bus's group goes through it while `filtered`.
+     */
+    ma_lpf_node filters[WPE_AUDIO_BUS_COUNT]; /* [MASTER] unused: it sets every bus's. */
+    float lowpass[WPE_AUDIO_BUS_COUNT];       /* Cutoffs in Hz (0: off). */
+    bool filtered[WPE_AUDIO_BUS_COUNT];
     WPE_AudioDucking ducking;
     bool ducked; /* The music group's fader is heading for ducking.volume. */
     ma_allocation_callbacks allocation;
@@ -441,6 +446,18 @@ WPE_AudioSource wpe_audio_source_default(WPE_AssetHandle sound) {
 
 /* ---- Lifecycle ----------------------------------------------------------------------------------- */
 
+#define WPE__LOWPASS_ORDER 4      /* Steep enough to sound muffled (24 dB per octave). */
+#define WPE__LOWPASS_TOP 0.45     /* The highest cutoff, as a share of the sample rate (below Nyquist). */
+#define WPE__LOWPASS_LOWEST 20.0f /* Hz. */
+
+/* The groups, then the filters they may feed. */
+static void wpe__uninit_buses(WPE_Audio* audio) {
+    for (uint32_t bus = WPE_AUDIO_BUS_EFFECTS; bus < WPE_AUDIO_BUS_COUNT; ++bus)
+        ma_sound_group_uninit(&audio->groups[bus]);
+    for (uint32_t bus = WPE_AUDIO_BUS_EFFECTS; bus < WPE_AUDIO_BUS_COUNT; ++bus)
+        ma_lpf_node_uninit(&audio->filters[bus], &audio->allocation);
+}
+
 static WPE_Result wpe__init_engine(WPE_Audio* audio, uint32_t sample_rate, uint32_t channels, bool device) {
     ma_engine_config config = ma_engine_config_init();
     config.sampleRate = sample_rate;
@@ -502,10 +519,26 @@ WPE_Result wpe_audio_create(const WPE_AudioDesc* desc, WPE_Audio** out_audio) {
     while (made < WPE_AUDIO_BUS_COUNT &&
            ma_sound_group_init(&audio->engine, 0, NULL, &audio->groups[made]) == MA_SUCCESS)
         ++made;
-    audio->groups_ready = made == WPE_AUDIO_BUS_COUNT;
+    /* A low-pass per bus, bypassed until a cutoff is set (wpe_audio_set_lowpass). */
+    uint32_t filters = WPE_AUDIO_BUS_EFFECTS;
+    if (made == WPE_AUDIO_BUS_COUNT) {
+        const ma_uint32 rate = ma_engine_get_sample_rate(&audio->engine);
+        const ma_lpf_node_config filter =
+            ma_lpf_node_config_init(ma_engine_get_channels(&audio->engine), rate,
+                                    (double)rate * WPE__LOWPASS_TOP, WPE__LOWPASS_ORDER);
+        while (filters < WPE_AUDIO_BUS_COUNT &&
+               ma_lpf_node_init(ma_engine_get_node_graph(&audio->engine), &filter, &audio->allocation,
+                                &audio->filters[filters]) == MA_SUCCESS) {
+            ma_node_attach_output_bus(&audio->filters[filters], 0, ma_engine_get_endpoint(&audio->engine), 0);
+            ++filters;
+        }
+    }
+    audio->groups_ready = made == WPE_AUDIO_BUS_COUNT && filters == WPE_AUDIO_BUS_COUNT;
     if (!audio->groups_ready) {
         while (made > WPE_AUDIO_BUS_EFFECTS)
             ma_sound_group_uninit(&audio->groups[--made]);
+        while (filters > WPE_AUDIO_BUS_EFFECTS)
+            ma_lpf_node_uninit(&audio->filters[--filters], &audio->allocation);
         ma_engine_uninit(&audio->engine);
         wpe_free(audio);
         return WPE_RESULT_ERROR_OUT_OF_MEMORY;
@@ -525,8 +558,7 @@ WPE_Result wpe_audio_create(const WPE_AudioDesc* desc, WPE_Audio** out_audio) {
         if (result != WPE_RESULT_OK) wpe_asset_manager_unregister_type(audio->assets, WPE_ASSET_SOUND);
     }
     if (result != WPE_RESULT_OK) {
-        for (uint32_t bus = WPE_AUDIO_BUS_EFFECTS; bus < WPE_AUDIO_BUS_COUNT; ++bus)
-            ma_sound_group_uninit(&audio->groups[bus]);
+        wpe__uninit_buses(audio);
         ma_engine_uninit(&audio->engine);
         wpe_free(audio);
         return result;
@@ -548,8 +580,7 @@ void wpe_audio_destroy(WPE_Audio* audio) {
     if (wpe_asset_manager_unregister_type(audio->assets, WPE_ASSET_SOUND) != WPE_RESULT_OK)
         wpe_log_error(
             "sounds are still referenced at audio shutdown; release them before wpe_audio_destroy()");
-    for (uint32_t bus = WPE_AUDIO_BUS_EFFECTS; bus < WPE_AUDIO_BUS_COUNT; ++bus)
-        ma_sound_group_uninit(&audio->groups[bus]);
+    wpe__uninit_buses(audio);
     ma_engine_uninit(&audio->engine);
     wpe_free(audio);
 }
@@ -852,6 +883,45 @@ void wpe_audio_set_volume(WPE_Audio* audio, WPE_AudioBus bus, float volume) {
     } else {
         ma_sound_group_set_volume(&audio->groups[bus], volume);
     }
+}
+
+/* Routes one bus (not the master) through its low-pass at `hz`, or straight to the output for 0. */
+static void wpe__set_bus_lowpass(WPE_Audio* audio, uint32_t bus, float hz) {
+    audio->lowpass[bus] = hz;
+    ma_node* output = ma_engine_get_endpoint(&audio->engine);
+    if (hz <= 0.0f) {
+        if (audio->filtered[bus]) ma_node_attach_output_bus(&audio->groups[bus], 0, output, 0);
+        audio->filtered[bus] = false;
+        return;
+    }
+    const ma_uint32 rate = ma_engine_get_sample_rate(&audio->engine);
+    const double cutoff = fmin(fmax((double)hz, WPE__LOWPASS_LOWEST), (double)rate * WPE__LOWPASS_TOP);
+    const ma_lpf_config config = ma_lpf_config_init(ma_format_f32, ma_engine_get_channels(&audio->engine),
+                                                    rate, cutoff, WPE__LOWPASS_ORDER);
+    if (ma_lpf_node_reinit(&config, &audio->filters[bus]) != MA_SUCCESS) {
+        wpe_log_error("could not set bus %u's low-pass to %g Hz", bus, (double)hz);
+        return;
+    }
+    if (!audio->filtered[bus]) ma_node_attach_output_bus(&audio->groups[bus], 0, &audio->filters[bus], 0);
+    audio->filtered[bus] = true;
+}
+
+void wpe_audio_set_lowpass(WPE_Audio* audio, WPE_AudioBus bus, float hz) {
+    if (!audio || bus >= WPE_AUDIO_BUS_COUNT || !(hz >= 0.0f) || !isfinite(hz)) {
+        wpe_log_error("invalid low-pass %g Hz for bus %d", (double)hz, (int)bus);
+        return;
+    }
+    if (bus == WPE_AUDIO_BUS_MASTER) {
+        audio->lowpass[WPE_AUDIO_BUS_MASTER] = hz;
+        for (uint32_t each = WPE_AUDIO_BUS_EFFECTS; each < WPE_AUDIO_BUS_COUNT; ++each)
+            wpe__set_bus_lowpass(audio, each, hz);
+    } else {
+        wpe__set_bus_lowpass(audio, (uint32_t)bus, hz);
+    }
+}
+
+float wpe_audio_lowpass(const WPE_Audio* audio, WPE_AudioBus bus) {
+    return audio && bus < WPE_AUDIO_BUS_COUNT ? audio->lowpass[bus] : 0.0f;
 }
 
 float wpe_audio_volume(const WPE_Audio* audio, WPE_AudioBus bus) {

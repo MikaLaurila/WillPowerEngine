@@ -233,6 +233,47 @@ static void test_audio_volume_buses(void) {
     free_fixture(&f);
 }
 
+/* A bus's low-pass muffles high sounds and lets low ones through; 0 turns it off; the master sets every bus.
+ */
+static void test_audio_lowpass(void) {
+    Fixture f = make_fixture();
+    wpe_test_write_wav(ROOT "/sounds/high.wav", 1, RATE, RATE * 2, 6000.0f);
+    const WPE_AssetHandle high = load_sound(&f, "sounds/high.wav");
+    const WPE_Voice voice = wpe_audio_play(f.audio, high, NULL);
+    render_rms(&f, 4800);
+    const float open = render_rms(&f, 4800);
+    WPE_TEST_ASSERT(open > 0.1f);
+    wpe_audio_set_lowpass(f.audio, WPE_AUDIO_BUS_EFFECTS, 500.0f);
+    WPE_TEST_ASSERT_NEAR(500.0, wpe_audio_lowpass(f.audio, WPE_AUDIO_BUS_EFFECTS), 0);
+    render_rms(&f, 4800);
+    const float muffled = render_rms(&f, 4800);
+    WPE_TEST_ASSERT_MSG(muffled < open * 0.05f, "muffled %f open %f", (double)muffled, (double)open);
+    /* Another bus's filter changes nothing here; off brings it back. */
+    wpe_audio_set_lowpass(f.audio, WPE_AUDIO_BUS_EFFECTS, 0.0f);
+    wpe_audio_set_lowpass(f.audio, WPE_AUDIO_BUS_MUSIC, 300.0f);
+    render_rms(&f, 4800);
+    WPE_TEST_ASSERT_NEAR(open, render_rms(&f, 4800), open * 0.05);
+    wpe_audio_stop(f.audio, voice);
+
+    /* A low sound passes a filter well above it. */
+    const WPE_AssetHandle low = load_sound(&f, "sounds/long.wav"); /* 220 Hz */
+    wpe_audio_play(f.audio, low, NULL);
+    render_rms(&f, 4800);
+    const float low_open = render_rms(&f, 4800);
+    wpe_audio_set_lowpass(f.audio, WPE_AUDIO_BUS_MASTER, 2000.0f);
+    WPE_TEST_ASSERT_NEAR(2000.0, wpe_audio_lowpass(f.audio, WPE_AUDIO_BUS_EFFECTS), 0);
+    WPE_TEST_ASSERT_NEAR(2000.0, wpe_audio_lowpass(f.audio, WPE_AUDIO_BUS_MUSIC), 0);
+    render_rms(&f, 4800);
+    WPE_TEST_ASSERT_NEAR(low_open, render_rms(&f, 4800), low_open * 0.1);
+    quiet(true);
+    wpe_audio_set_lowpass(f.audio, WPE_AUDIO_BUS_EFFECTS, -1.0f); /* Refused (logged). */
+    quiet(false);
+    WPE_TEST_ASSERT_NEAR(2000.0, wpe_audio_lowpass(f.audio, WPE_AUDIO_BUS_EFFECTS), 0);
+    wpe_asset_release(f.assets.assets, high);
+    wpe_asset_release(f.assets.assets, low);
+    free_fixture(&f);
+}
+
 static void test_audio_spatial_panning_and_attenuation(void) {
     Fixture f = make_fixture();
     const WPE_AssetHandle sound = load_sound(&f, "sounds/long.wav");
@@ -547,7 +588,7 @@ static void test_audio_create_validation(void) {
 WPE_TEST_MAIN(WPE_TEST_CASE(test_audio_sound_assets), WPE_TEST_CASE(test_audio_one_shot_plays_and_finishes),
               WPE_TEST_CASE(test_audio_pitch_changes_duration),
               WPE_TEST_CASE(test_audio_time_scale_slows_effects), WPE_TEST_CASE(test_audio_volume_buses),
-              WPE_TEST_CASE(test_audio_spatial_panning_and_attenuation),
+              WPE_TEST_CASE(test_audio_lowpass), WPE_TEST_CASE(test_audio_spatial_panning_and_attenuation),
               WPE_TEST_CASE(test_audio_source_components), WPE_TEST_CASE(test_audio_voice_stealing),
               WPE_TEST_CASE(test_audio_music_streams_and_crossfades),
               WPE_TEST_CASE(test_audio_music_position_and_seek),

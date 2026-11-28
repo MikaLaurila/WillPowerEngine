@@ -271,7 +271,9 @@ typedef struct WPE_AcrylicParams {
 /* Under water: everything on screen below a water line (and above `bottom`, between `left` and `right`) is
  * tinted toward the water's color, more the further below the line (screen heights, over `deep`) and the
  * farther from the camera (the murk, by depth: distant things fade into the water while near ones stay
- * clear), darkened with the same depth, and wobbled sideways row by row. The line itself waves and can glow.
+ * clear), darkened with the same depth, and wobbled sideways row by row. The line itself waves and can glow;
+ * just below it the image ripples, light shafts lean down from it and caustics shimmer, all fading with depth
+ * and placed from the water's left edge and line on screen, so they move with the water, not the screen.
  * Positions are fractions of the screen ((0, 0) top-left); a line above the screen (< 0) puts all of it under
  * water. */
 typedef struct WPE_UnderwaterParams {
@@ -292,6 +294,15 @@ typedef struct WPE_UnderwaterParams {
     float wave_pixels;   /* How far the water line waves up and down. */
     float wave_length;   /* Pixels from one wave to the next along it. */
     float glow;          /* 0..1: brightness added along the line (1-2 pixels). */
+    float ripple_pixels; /* How far the image just below the line ripples (refraction)... */
+    float ripple_depth;  /* ...fading over this many screen heights below it. */
+    float shafts;        /* 0..1: light shafts slanting down from the surface, swaying slowly... */
+    float shaft_width;   /* ...about this many pixels apart... */
+    float shaft_slant;   /* ...leaning this many pixels sideways per pixel down... */
+    float shaft_depth;   /* ...and fading over this many screen heights below the line. */
+    float caustics;      /* 0..1: a shimmering net of light near the surface... */
+    float caustic_size;  /* ...its cells about this many pixels across... */
+    float caustic_depth; /* ...fading over this many screen heights below the line. */
     float time;          /* Not a parameter: seconds, advanced by wpe_postfx_advance() (wraps). */
 } WPE_UnderwaterParams;
 
@@ -301,7 +312,7 @@ WPE_PostEffect wpe_postfx_underwater(const WPE_UnderwaterParams* params);
 /* ---- Configured effects (scene files, scripts) ---------------------------------------------------- */
 
 #define WPE_POSTFX_MAX_EFFECTS 8u /* Effects a scene can have. */
-#define WPE_POSTFX_MAX_PARAMS 24u /* Parameters an effect kind can have. */
+#define WPE_POSTFX_MAX_PARAMS 32u /* Parameters an effect kind can have. */
 
 typedef enum WPE_PostFxKind {
     WPE_POSTFX_SSAO = 0,

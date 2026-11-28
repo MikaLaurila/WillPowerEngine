@@ -5,10 +5,14 @@ All notable changes to WillPowerEngine are recorded here. Backward-incompatible 
 ## [Unreleased]
 
 ### Added
+- Muffled sound: `wpe.set_lowpass(bus, hz)` / `wpe.get_lowpass(bus)` put a bus through a steep low-pass filter
+  (0: off; the master bus sets every bus), for under water or behind walls; a scene load turns it off. C:
+  `wpe_audio_set_lowpass`, `wpe_audio_lowpass`.
 - An `underwater` post effect: below a water line on screen (and between its sides) the image is tinted
   toward the water's color, more and darker deeper below the line, distant things fading into the water
   by depth (murk) while near ones stay clear, rows swaying sideways and the line itself waving and glowing.
-  It animates on game time. Scene files, scripts and the editor. C: `WPE_UnderwaterParams`,
+  Just below the line the image ripples, light shafts lean down from it and caustics shimmer, fading
+  with depth. It animates on game time. Scene files, scripts and the editor. C: `WPE_UnderwaterParams`,
   `wpe_postfx_underwater`, `WPE_POSTFX_UNDERWATER`, `wpe_postfx_advance` (moves effects' clocks).
 - Particle bursts and attractors: an emitter's `outward` sends each particle away from the emitter's origin
   through where it appeared (a `"disk_edge"` ring bursts out like a shockwave); a new `"sphere_edge"` shape

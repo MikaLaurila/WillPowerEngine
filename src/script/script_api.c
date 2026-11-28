@@ -1904,6 +1904,21 @@ static int wpe__api_set_volume(lua_State* L) {
     return 0;
 }
 
+static int wpe__api_set_lowpass(lua_State* L) {
+    WPE_Audio* audio = wpe__audio(L);
+    const WPE_AudioBus bus = wpe__check_bus(L, (float)luaL_checknumber(L, 1));
+    const float hz = (float)luaL_checknumber(L, 2);
+    if (!(hz >= 0.0f) || !isfinite(hz)) luaL_errorL(L, "wpe.set_lowpass: hz must be >= 0 (0: off)");
+    wpe_audio_set_lowpass(audio, bus, hz);
+    return 0;
+}
+
+static int wpe__api_get_lowpass(lua_State* L) {
+    WPE_Audio* audio = wpe__audio(L);
+    lua_pushnumber(L, wpe_audio_lowpass(audio, wpe__check_bus(L, (float)luaL_checknumber(L, 1))));
+    return 1;
+}
+
 static int wpe__api_get_volume(lua_State* L) {
     WPE_Audio* audio = wpe__audio(L);
     lua_pushnumber(L, wpe_audio_volume(audio, wpe__check_bus(L, (float)luaL_checknumber(L, 1))));
@@ -4646,6 +4661,8 @@ static const luaL_Reg wpe__api[] = {
     {"set_ducking", wpe__api_set_ducking},
     {"get_ducking", wpe__api_get_ducking},
     {"set_volume", wpe__api_set_volume},
+    {"set_lowpass", wpe__api_set_lowpass},
+    {"get_lowpass", wpe__api_get_lowpass},
     {"get_volume", wpe__api_get_volume},
     {"action_down", wpe__api_action_down},
     {"action_pressed", wpe__api_action_pressed},

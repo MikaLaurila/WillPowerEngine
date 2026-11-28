@@ -800,6 +800,7 @@ WPE_Result wpe_engine_load_scene_text(WPE_Engine* engine, const char* text, size
     engine->camera = WPE_ENTITY_NULL;
     engine->environment = wpe_scene_environment_default();
     wpe_game_feel_reset(&engine->feel, NULL); /* The world is gone: nothing to restore. */
+    if (engine->audio) wpe_audio_set_lowpass(engine->audio, WPE_AUDIO_BUS_MASTER, 0.0f); /* Unmuffled. */
     if (!engine->transition_loading) engine->transition.kind = WPE_TRANSITION_NONE; /* Other loads cut. */
     const WPE_SceneContext context = wpe__context(engine);
     WPE_SceneEnvironment environment = wpe_scene_environment_default();

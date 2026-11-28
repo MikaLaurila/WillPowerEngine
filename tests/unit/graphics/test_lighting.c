@@ -551,6 +551,7 @@ static void test_lighting_postfx_underwater(void) {
     water.wobble_pixels = 0.0f;
     water.wave_pixels = 0.0f;
     water.glow = 0.0f;
+    water.ripple_pixels = water.shafts = water.caustics = 0.0f;
     WPE_PostEffect effect = wpe_postfx_underwater(&water);
     WPE_Renderer* r = filled_renderer(0xFFFFFFFFu);
     WPE_TEST_ASSERT_OK(wpe_postfx_apply(chain, r, &effect, 1, &k_post_camera));
@@ -593,6 +594,7 @@ static void test_lighting_postfx_underwater(void) {
     water = wpe_postfx_config_default(WPE_POSTFX_UNDERWATER).underwater;
     water.tint = water.deep_tint = water.darken = water.murk = water.glow = 0.0f;
     water.wave_pixels = 0.0f;
+    water.ripple_pixels = water.shafts = water.caustics = 0.0f;
     water.wobble_pixels = 1.0f;
     water.wobble_rows = 8.0f;
     water.surface_y = 0.5f;
@@ -606,6 +608,41 @@ static void test_lighting_postfx_underwater(void) {
     r = striped();
     WPE_TEST_ASSERT_OK(wpe_postfx_apply(chain, r, &effect, 1, &k_post_camera));
     WPE_TEST_ASSERT(changed_pixels(wpe_renderer_framebuffer(r), 0, 8, 1, S - 1) > 0);
+    wpe_renderer_destroy(r);
+
+    /* Light shafts and caustics brighten a black pool near its surface, not deep down; a ripple moves the
+     * stripes just below the line only. */
+    water = wpe_postfx_config_default(WPE_POSTFX_UNDERWATER).underwater;
+    water.tint = water.deep_tint = water.darken = water.murk = water.glow = 0.0f;
+    water.wobble_pixels = water.wave_pixels = water.ripple_pixels = 0.0f;
+    water.surface_y = 0.0f;
+    water.shafts = 1.0f;
+    water.shaft_depth = 0.1f;
+    water.caustics = 1.0f;
+    water.caustic_depth = 0.1f;
+    r = filled_renderer(0xFF000000u);
+    WPE_TEST_ASSERT_OK(wpe_postfx_apply(chain, r, &effect, 1, &k_post_camera));
+    fb = wpe_renderer_framebuffer(r);
+    uint32_t near_light = 0, deep_light = 0;
+    for (uint32_t y = 2; y < 10; ++y)
+        for (uint32_t x = 0; x < S; ++x)
+            near_light += fb->color[y * S + x] & 0xFFu;
+    for (uint32_t y = 56; y < S; ++y)
+        for (uint32_t x = 0; x < S; ++x)
+            deep_light += fb->color[y * S + x] & 0xFFu;
+    WPE_TEST_ASSERT_MSG(near_light > 2000u && deep_light < near_light / 50u, "near %u deep %u", near_light,
+                        deep_light);
+    wpe_renderer_destroy(r);
+    water.shafts = water.caustics = 0.0f;
+    water.ripple_pixels = 3.0f;
+    water.ripple_depth = 0.05f;
+    water.surface_y = 0.25f;
+    water.time = 0.3f;
+    r = striped();
+    WPE_TEST_ASSERT_OK(wpe_postfx_apply(chain, r, &effect, 1, &k_post_camera));
+    fb = wpe_renderer_framebuffer(r);
+    WPE_TEST_ASSERT(changed_pixels(fb, 16, 22, 1, S - 1) > 0);   /* Just below the line. */
+    WPE_TEST_ASSERT_EQ_UINT(0, changed_pixels(fb, 48, S, 0, S)); /* Deep: faded out. */
     wpe_renderer_destroy(r);
 
     /* Its clock: configs advance, wrapping, and other kinds keep theirs. */

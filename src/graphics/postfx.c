@@ -1205,13 +1205,52 @@ static const WPE_UnderwaterParams wpe__underwater_defaults = {.surface_y = -1.0f
                                                               .wobble_speed = 0.6f,
                                                               .wave_pixels = 1.5f,
                                                               .wave_length = 48.0f,
-                                                              .glow = 0.35f};
+                                                              .glow = 0.35f,
+                                                              .ripple_pixels = 1.5f,
+                                                              .ripple_depth = 0.06f,
+                                                              .shafts = 0.12f,
+                                                              .shaft_width = 28.0f,
+                                                              .shaft_slant = 0.35f,
+                                                              .shaft_depth = 0.5f,
+                                                              .caustics = 0.15f,
+                                                              .caustic_size = 10.0f,
+                                                              .caustic_depth = 0.12f};
 
 #define WPE__UNDERWATER_PERIOD 600.0f /* Seconds the clock wraps at (sways and waves stay smooth enough). */
 
-/* Below the (waving) line: the image sampled from a sideways-swayed row, mixed toward the water's color by
- * the larger of the depth's tint and the murk (combined as two layers of fog), then darkened by depth; the
- * line's own pixels glow. */
+/* How strongly something fading over `depth_pixels` shows `below` pixels under the line. */
+static float wpe__underwater_fade(float below, float depth_pixels) {
+    return depth_pixels > 1e-3f ? expf(-below / depth_pixels) : 0.0f;
+}
+
+/* Light added at a pixel `lx` from the water's left edge and `below` the line: shafts (bands across a
+ * slanted coordinate, two waves multiplied so they vary, sharpened) and caustics (where a sum of crossing
+ * travelling waves passes zero: thin bright lines in a net). */
+static float wpe__underwater_light(const WPE_UnderwaterParams* p, float lx, float below, float h) {
+    float light = 0.0f;
+    const float t = p->time;
+    if (p->shafts > 0.0f) {
+        const float u = (lx + below * p->shaft_slant) * WPE__TWO_PI_F / fmaxf(p->shaft_width, 1.0f);
+        const float a = 0.5f + 0.5f * sinf(u + 0.8f * sinf(t * 0.35f));
+        const float b = 0.5f + 0.5f * sinf(u * 0.37f - t * 0.21f + 1.3f);
+        const float band = a * b;
+        const float entry = 1.0f - expf(-below / 3.0f); /* Not on the line itself. */
+        light +=
+            p->shafts * band * band * band * 4.0f * entry * wpe__underwater_fade(below, p->shaft_depth * h);
+    }
+    if (p->caustics > 0.0f) {
+        const float x = lx / fmaxf(p->caustic_size, 1.0f), y = below / fmaxf(p->caustic_size, 1.0f);
+        const float v = sinf(x + t * 1.1f) + sinf(y * 1.3f - t * 0.9f) + sinf((x + y) * 0.7f + t * 0.7f) +
+                        sinf((x - y) * 0.9f - t * 0.6f);
+        const float line = fmaxf(0.0f, 1.0f - fabsf(v) * 1.4f);
+        light += p->caustics * line * line * line * wpe__underwater_fade(below, p->caustic_depth * h);
+    }
+    return light;
+}
+
+/* Below the (waving) line: the image sampled from a sideways-swayed row (and, just below the line, rippled),
+ * mixed toward the water's color by the larger of the depth's tint and the murk (combined as two layers of
+ * fog), darkened by depth, then lit by shafts and caustics; the line's own pixels glow. */
 static void wpe__underwater_pass(const WPE_PostContext* c, const void* params_ptr, uint32_t pass,
                                  uint32_t row_begin, uint32_t row_end) {
     (void)pass;
@@ -1245,8 +1284,16 @@ static void wpe__underwater_pass(const WPE_PostContext* c, const void* params_pt
             }
             mix = wpe__clamp01(mix);
             const float shade = 1.0f - wpe__clamp01(p->darken) * g;
-            const float glow = below < 1.5f ? p->glow * 255.0f * (1.0f - below / 1.5f) : 0.0f;
-            const WPE_Color s = wpe__texel_clamped(c, (int32_t)x + sway, (int32_t)y);
+            float glow = below < 1.5f ? p->glow * 255.0f * (1.0f - below / 1.5f) : 0.0f;
+            const float lx = fx - left;
+            glow += 255.0f * wpe__underwater_light(p, lx, below, h);
+            int32_t sx = (int32_t)x + sway, sy = (int32_t)y;
+            if (p->ripple_pixels > 0.0f) {
+                const float amount = p->ripple_pixels * wpe__underwater_fade(below, p->ripple_depth * h);
+                sx += (int32_t)lroundf(amount * sinf(lx * 0.15f + below * 0.21f + p->time * 3.1f));
+                sy += (int32_t)lroundf(0.5f * amount * sinf(lx * 0.11f - p->time * 2.3f));
+            }
+            const WPE_Color s = wpe__texel_clamped(c, sx, sy);
             const float rgb[3] = {(float)((s >> 16) & 0xFFu), (float)((s >> 8) & 0xFFu), (float)(s & 0xFFu)};
             uint32_t out[3];
             for (int k = 0; k < 3; ++k) {
@@ -1362,7 +1409,16 @@ static const WPE_PostFxParam wpe__underwater_params[] = {
     {"wobble_speed", offsetof(WPE_PostFxConfig, underwater.wobble_speed), 0, 20, false},
     {"wave_pixels", offsetof(WPE_PostFxConfig, underwater.wave_pixels), 0, 32, false},
     {"wave_length", offsetof(WPE_PostFxConfig, underwater.wave_length), 1, 4096, false},
-    {"glow", offsetof(WPE_PostFxConfig, underwater.glow), 0, 1, false}};
+    {"glow", offsetof(WPE_PostFxConfig, underwater.glow), 0, 1, false},
+    {"ripple_pixels", offsetof(WPE_PostFxConfig, underwater.ripple_pixels), 0, 32, false},
+    {"ripple_depth", offsetof(WPE_PostFxConfig, underwater.ripple_depth), 0, 10, false},
+    {"shafts", offsetof(WPE_PostFxConfig, underwater.shafts), 0, 1, false},
+    {"shaft_width", offsetof(WPE_PostFxConfig, underwater.shaft_width), 1, 1024, false},
+    {"shaft_slant", offsetof(WPE_PostFxConfig, underwater.shaft_slant), -4, 4, false},
+    {"shaft_depth", offsetof(WPE_PostFxConfig, underwater.shaft_depth), 0, 10, false},
+    {"caustics", offsetof(WPE_PostFxConfig, underwater.caustics), 0, 1, false},
+    {"caustic_size", offsetof(WPE_PostFxConfig, underwater.caustic_size), 1, 256, false},
+    {"caustic_depth", offsetof(WPE_PostFxConfig, underwater.caustic_depth), 0, 10, false}};
 static const WPE_PostFxParam wpe__grayscale_params[] = {
     {"strength", offsetof(WPE_PostFxConfig, grayscale.strength), 0, 1, false},
     {"tint_r", offsetof(WPE_PostFxConfig, grayscale.tint_r), 0, 2, false},

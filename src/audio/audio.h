@@ -253,6 +253,17 @@ bool wpe_audio_ducked(const WPE_Audio* audio);
 /** Sets a bus volume (linear gain >= 0). @thread_safety Owning thread */
 void wpe_audio_set_volume(WPE_Audio* audio, WPE_AudioBus bus, float volume);
 
+/**
+ * Muffles a bus: a low-pass filter (24 dB per octave) above `hz`, or off for 0 (the default). The master bus
+ * sets every bus's. Changing the cutoff each frame fades it smoothly (under water, through a wall).
+ * @thread_safety Owning thread
+ */
+void wpe_audio_set_lowpass(WPE_Audio* audio, WPE_AudioBus bus, float hz);
+
+/** @return A bus's low-pass cutoff in Hz (0: off; the master's is the last set for every bus).
+ * @thread_safety Owning thread */
+float wpe_audio_lowpass(const WPE_Audio* audio, WPE_AudioBus bus);
+
 /** @return A bus volume. @thread_safety Owning thread */
 float wpe_audio_volume(const WPE_Audio* audio, WPE_AudioBus bus);
 
