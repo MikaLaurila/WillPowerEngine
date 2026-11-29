@@ -413,6 +413,7 @@ Available when the host was created with audio (otherwise these raise errors). S
 |---|---|
 | `wpe.play_sound(path, [{volume, pitch, position, min_distance, max_distance, bus, loop, duck}]) -> voice` | Play a sound once (or looping). With `position` it is 3D: attenuated with distance (full volume within `min_distance`) and panned. `duck = true` lowers the music while it plays (sounds on `wpe.BUS_VOICE` always do). Returns a voice id, or 0 if all 64 voices are busy (the oldest one-shot is reused first). |
 | `wpe.stop_sound(voice)` | Stop a voice. Ids of finished voices are ignored. |
+| `wpe.set_sound_volume(voice, volume, [seconds])` | Fade a playing voice to `volume` (as in `play_sound`, 0..1000) over `seconds` (0: at once), from wherever it is now: an ambience fading in when the player dives and out when they surface. Start a voice quietly with a tiny volume (`play_sound`'s 0 means the default, 1). Ids of finished voices are ignored. |
 | `wpe.add_audio_source(entity, {sound, volume, pitch, loop, spatial, min_distance, max_distance, bus, duck, play = true})` | Give the entity a sound that plays at its position (`spatial`, the default) or unpositioned. Replaces an existing source. |
 | `wpe.remove_audio_source(entity)` | Remove the entity's sound source. |
 | `wpe.set_audio_playing(entity, bool)` / `wpe.is_audio_playing(entity)` | Start or stop the source. A non-looping source reports false once its sound has ended. |
@@ -661,7 +662,7 @@ Drawn on top of the 3D scene after post-processing (HUDs, menus), in call order,
 
 ### Particles
 
-Particle emitters ([scenes.md](scenes.md#particles)). A settings table uses the scene-file names: `playing`, `loop`, `world_space`, `random_rotation`, `outward`, `rate`, `duration`, `drag`, `attraction`, `attractor_radius`, `spread` (**radians** here), `burst`, `max_particles`, the pairs `lifetime`, `speed`, `spin` (radians per second) and `size` as `{a, b}`, the vectors `direction`, `gravity` and `attractor`, the colors `color_start`, `color_end` (`wpe.color`), the `shape` (a name: `"point"`, `"sphere"`, `"sphere_edge"`, `"hemisphere"`, `"box"`, `"disk"`, `"disk_edge"`, `"line"`, `"curve"`), `shape_size` (a vector) and `curve` (four vectors, like a slash's `points`: `wpe.set_particles(e, {shape = "curve", curve = wpe.get_slash(e).points})` spawns along the slash's arc). The image, sheet, blending and lighting are set in the scene or the editor.
+Particle emitters ([scenes.md](scenes.md#particles)). A settings table uses the scene-file names: `playing`, `loop`, `world_space`, `random_rotation`, `outward`, `rate`, `duration`, `drag`, `flutter`, `flutter_rate`, `attraction`, `attractor_radius`, `spread` (**radians** here), `burst`, `max_particles`, the pairs `lifetime`, `speed`, `spin` (radians per second) and `size` as `{a, b}`, the vectors `direction`, `gravity` and `attractor`, the colors `color_start`, `color_end` (`wpe.color`), the `shape` (a name: `"point"`, `"sphere"`, `"sphere_edge"`, `"hemisphere"`, `"box"`, `"disk"`, `"disk_edge"`, `"line"`, `"curve"`), `shape_size` (a vector) and `curve` (four vectors, like a slash's `points`: `wpe.set_particles(e, {shape = "curve", curve = wpe.get_slash(e).points})` spawns along the slash's arc). The image, sheet, blending and lighting are set in the scene or the editor.
 
 | Function | Description |
 |---|---|

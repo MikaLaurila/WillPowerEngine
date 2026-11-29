@@ -44,6 +44,7 @@ typedef struct wpe__Voice {
     uint32_t generation;
     wpe__VoiceKind kind;
     float pitch;  /* Its own pitch; effects voices play at pitch x the time scale. */
+    float volume; /* Its volume as played: later changes fade its fader toward a share of it. */
     bool effects; /* On the effects bus (follows the time scale). */
     bool held;    /* Stopped by a time scale of 0, resumed when it rises. */
     bool loop;
@@ -397,6 +398,7 @@ static wpe__Voice* wpe__start_sound(WPE_Audio* audio, WPE_AssetHandle asset, wpe
         p->bus != WPE_AUDIO_BUS_MUSIC && p->bus != WPE_AUDIO_BUS_VOICE && p->bus != WPE_AUDIO_BUS_UI;
     voice->ducks = p->duck || p->bus == WPE_AUDIO_BUS_VOICE;
     ma_sound_set_volume(&voice->sound, p->volume);
+    voice->volume = p->volume;
     ma_sound_set_looping(&voice->sound, p->loop);
     if (p->spatial) wpe__apply_spatial(voice, p);
     ma_sound_start(&voice->sound);
@@ -717,6 +719,27 @@ void wpe_audio_stop(WPE_Audio* audio, WPE_Voice id) {
 bool wpe_audio_is_playing(const WPE_Audio* audio, WPE_Voice id) {
     const wpe__Voice* voice = wpe__voice(audio, id);
     return voice && voice->kind == WPE__VOICE_ONESHOT && !ma_sound_at_end(&voice->sound);
+}
+
+void wpe_audio_set_voice_volume(WPE_Audio* audio, WPE_Voice id, float volume, float fade_seconds) {
+    wpe__Voice* voice = wpe__voice(audio, id);
+    if (!voice || voice->kind != WPE__VOICE_ONESHOT) return;
+    if (!(volume >= 0.0f) || !isfinite(volume) || !(fade_seconds >= 0.0f) || !isfinite(fade_seconds)) {
+        wpe_log_error("invalid voice volume %g or fade %g", (double)volume, (double)fade_seconds);
+        return;
+    }
+    /* The fader multiplies the volume it was played at, from wherever a fade has it now (a fade of 0 frames
+     * would hold the start until the cursor moves: at least 1 ms). A voice played silent fades from 0 at a
+     * volume of 1 instead. */
+    float start = -1.0f;
+    if (voice->volume < 1e-6f) {
+        start = 0.0f;
+        voice->volume = 1.0f;
+        ma_sound_set_fade_in_milliseconds(&voice->sound, 0.0f, 0.0f, 1);
+        ma_sound_set_volume(&voice->sound, 1.0f);
+    }
+    const uint64_t ms = wpe__fade_ms(fade_seconds);
+    ma_sound_set_fade_in_milliseconds(&voice->sound, start, volume / voice->volume, ms > 0 ? ms : 1);
 }
 
 void wpe_audio_set_voice_position(WPE_Audio* audio, WPE_Voice id, WPE_Vec3 position) {

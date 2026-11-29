@@ -233,6 +233,43 @@ static void test_audio_volume_buses(void) {
     free_fixture(&f);
 }
 
+/* A voice fades to a new volume from wherever it is; one played silent fades in from nothing. */
+static void test_audio_voice_volume_fades(void) {
+    Fixture f = make_fixture();
+    const WPE_AssetHandle sound = load_sound(&f, "sounds/long.wav");
+    const WPE_Voice voice =
+        wpe_audio_play(f.audio, sound, &(WPE_AudioPlayDesc){.volume = 0.8f, .loop = true});
+    const float full = render_rms(&f, 4800);
+    wpe_audio_set_voice_volume(f.audio, voice, 0.4f, 0.0f); /* At once (1 ms). */
+    render_rms(&f, 480);
+    const float half = render_rms(&f, 4800);
+    WPE_TEST_ASSERT_MSG(fabsf(half / full - 0.5f) < 0.05f, "ratio %f", (double)(half / full));
+    wpe_audio_set_voice_volume(f.audio, voice, 0.0f, 0.5f); /* Down over half a second... */
+    const float early = render_rms(&f, 4800);               /* ...0.1 s in: most of it still there... */
+    WPE_TEST_ASSERT(early > half * 0.6f && early < half);
+    advance(&f, 0.5f);
+    WPE_TEST_ASSERT_NEAR(0.0, render_rms(&f, 4800), 1e-4); /* ...then silent, still playing. */
+    WPE_TEST_ASSERT(wpe_audio_is_playing(f.audio, voice));
+    wpe_audio_set_voice_volume(f.audio, voice, 0.8f, 0.0f); /* And back. */
+    render_rms(&f, 480);
+    WPE_TEST_ASSERT_NEAR(full, render_rms(&f, 4800), full * 0.05);
+    wpe_audio_set_voice_volume(f.audio, voice, -1.0f, 0.0f); /* Refused (logged): unchanged. */
+    WPE_TEST_ASSERT_NEAR(full, render_rms(&f, 4800), full * 0.05);
+    wpe_audio_stop(f.audio, voice);
+    wpe_audio_set_voice_volume(f.audio, voice, 1.0f, 0.0f); /* A stale id: nothing. */
+    /* Played (almost) silent, then faded in. */
+    const WPE_Voice quiet =
+        wpe_audio_play(f.audio, sound, &(WPE_AudioPlayDesc){.volume = 1e-9f, .loop = true});
+    render_rms(&f, 480); /* (A new voice's gain settles over its first few milliseconds.) */
+    WPE_TEST_ASSERT_NEAR(0.0, render_rms(&f, 4800), 1e-4);
+    wpe_audio_set_voice_volume(f.audio, quiet, 0.8f, 0.0f);
+    render_rms(&f, 480);
+    WPE_TEST_ASSERT_NEAR(full, render_rms(&f, 4800), full * 0.05);
+    wpe_audio_stop(f.audio, quiet);
+    wpe_asset_release(f.assets.assets, sound);
+    free_fixture(&f);
+}
+
 /* A bus's low-pass muffles high sounds and lets low ones through; 0 turns it off; the master sets every bus.
  */
 static void test_audio_lowpass(void) {
@@ -588,7 +625,8 @@ static void test_audio_create_validation(void) {
 WPE_TEST_MAIN(WPE_TEST_CASE(test_audio_sound_assets), WPE_TEST_CASE(test_audio_one_shot_plays_and_finishes),
               WPE_TEST_CASE(test_audio_pitch_changes_duration),
               WPE_TEST_CASE(test_audio_time_scale_slows_effects), WPE_TEST_CASE(test_audio_volume_buses),
-              WPE_TEST_CASE(test_audio_lowpass), WPE_TEST_CASE(test_audio_spatial_panning_and_attenuation),
+              WPE_TEST_CASE(test_audio_voice_volume_fades), WPE_TEST_CASE(test_audio_lowpass),
+              WPE_TEST_CASE(test_audio_spatial_panning_and_attenuation),
               WPE_TEST_CASE(test_audio_source_components), WPE_TEST_CASE(test_audio_voice_stealing),
               WPE_TEST_CASE(test_audio_music_streams_and_crossfades),
               WPE_TEST_CASE(test_audio_music_position_and_seek),

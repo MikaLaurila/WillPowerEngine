@@ -5,6 +5,12 @@ All notable changes to WillPowerEngine are recorded here. Backward-incompatible 
 ## [Unreleased]
 
 ### Added
+- `wpe.set_sound_volume(voice, volume, [seconds])` fades a playing voice to a new volume from wherever it is
+  (an ambience fading in and out). C: `wpe_audio_set_voice_volume`.
+- Particle flutter: an emitter's `flutter` (units per second) and `flutter_rate` (sways per second) make each
+  particle drift back and forth sideways from its own start, like snowflakes or leaves, without changing its
+  velocity (streaks and drag ignore it). Scene files, the editor and `wpe.set_particles`/`get_particles`. C:
+  `WPE_ParticleEmitter.flutter`, `flutter_rate`.
 - `cracks`' `slide_pixels` takes -64..64 (was 0..32): negative swaps which side of a cut goes which way, and
   larger slides split the screen further (the Nightfall special's crack drifting apart and snapping).
 - Muffled sound: `wpe.set_lowpass(bus, hz)` / `wpe.get_lowpass(bus)` put a bus through a steep low-pass filter

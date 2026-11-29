@@ -32,7 +32,8 @@ WPE_ParticleEmitter wpe_particle_emitter_default(void) {
         .speed_min = 1.0f,
         .speed_max = 2.0f,
         .direction = wpe_vec3(0, 1, 0),
-        .spread = 15.0f * WPE_PI / 180.0f};
+        .spread = 15.0f * WPE_PI / 180.0f,
+        .flutter_rate = 1.0f};
 }
 
 /* ---- Random numbers: xorshift64*, seeded through splitmix64 so nearby seeds differ. ------------------- */
@@ -198,6 +199,8 @@ static uint32_t wpe__emit(WPE_ParticleEmitter* e, const WPE_Mat4* world, uint32_
             .lifetime = fmaxf(wpe__between(&e->random, e->lifetime_min, e->lifetime_max), 1e-3f),
             .rotation = e->random_rotation ? wpe__unit(&e->random) * WPE__TWO_PI : 0.0f,
             .spin = wpe__between(&e->random, e->spin_min, e->spin_max),
+            /* (Drawn only when it flutters, so emitters without it play exactly as before.) */
+            .flutter_phase = e->flutter != 0.0f ? wpe__unit(&e->random) * WPE__TWO_PI : 0.0f,
         };
     }
     return emitted;
@@ -211,6 +214,8 @@ typedef struct wpe__Integrate {
     WPE_Vec3 attractor; /* In the particles' space. */
     float attraction, attractor_radius;
     float damping; /* Velocity kept this step. */
+    float flutter; /* Sway speed (units per second) and its angular rate (radians per second). */
+    float flutter_omega;
     float dt;
 } wpe__Integrate;
 
@@ -241,6 +246,13 @@ static void wpe__integrate(void* context, uint32_t begin, uint32_t end, uint32_t
             wpe_vec3_scale(wpe_vec3_add(p->velocity, wpe_vec3_scale(acceleration, s->dt)), s->damping);
         const WPE_Vec3 from = p->position;
         p->position = wpe_vec3_add(p->position, wpe_vec3_scale(p->velocity, s->dt));
+        if (s->flutter != 0.0f) {
+            /* The sway's velocity at the step's middle: X, and Z half as much at another pace. */
+            const float t = p->age - 0.5f * s->dt;
+            const float x = sinf(p->flutter_phase + s->flutter_omega * t);
+            const float z = 0.5f * cosf(1.7f * p->flutter_phase + 0.77f * s->flutter_omega * t);
+            p->position = wpe_vec3_add(p->position, wpe_vec3_scale(wpe_vec3(x, 0.0f, z), s->flutter * s->dt));
+        }
         /* Swallowed: anywhere along this step's path, so fast particles can't skip past the attractor. */
         if (s->attractor_radius > 0.0f && wpe__segment_distance_sq(from, p->position, s->attractor) <=
                                               s->attractor_radius * s->attractor_radius)
@@ -261,6 +273,8 @@ static WPE_Result wpe__advance(WPE_ParticleEmitter* e, const WPE_Mat4* world, WP
                             .attraction = e->attraction,
                             .attractor_radius = e->attractor_radius,
                             .damping = fmaxf(0.0f, 1.0f - e->drag * dt),
+                            .flutter = e->flutter,
+                            .flutter_omega = e->flutter_rate * WPE__TWO_PI,
                             .dt = dt};
         WPE_Mat4 inverse;
         if (!e->world_space && wpe_mat4_inverse(world, &inverse))

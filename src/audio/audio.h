@@ -188,6 +188,11 @@ void wpe_audio_stop(WPE_Audio* audio, WPE_Voice voice);
 /** @return Whether a voice started by wpe_audio_play() is still playing. @thread_safety Owning thread */
 bool wpe_audio_is_playing(const WPE_Audio* audio, WPE_Voice voice);
 
+/** Fades a voice started by wpe_audio_play() to `volume` (linear, like WPE_AudioPlayDesc.volume) over
+ * `fade_seconds` (0: at once), from wherever it is now: an ambience fading in and out. No-op for stale ids;
+ * invalid values are logged and ignored. @thread_safety Owning thread */
+void wpe_audio_set_voice_volume(WPE_Audio* audio, WPE_Voice voice, float volume, float fade_seconds);
+
 /** Moves a spatial voice started by wpe_audio_play(). @thread_safety Owning thread */
 void wpe_audio_set_voice_position(WPE_Audio* audio, WPE_Voice voice, WPE_Vec3 position);
 

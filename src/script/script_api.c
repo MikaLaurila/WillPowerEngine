@@ -1760,6 +1760,18 @@ static int wpe__api_stop_sound(lua_State* L) {
     return 0;
 }
 
+static int wpe__api_set_sound_volume(lua_State* L) {
+    WPE_Audio* audio = wpe__audio(L);
+    const double voice = luaL_checknumber(L, 1);
+    const double volume = luaL_checknumber(L, 2);
+    const double seconds = luaL_optnumber(L, 3, 0.0);
+    if (!(volume >= 0.0 && volume <= 1e3) || !(seconds >= 0.0 && seconds <= 3600.0))
+        luaL_errorL(L, "wpe.set_sound_volume: volume must be 0..1000 and seconds 0..3600");
+    if (voice >= 1.0 && voice <= (double)UINT32_MAX && voice == floor(voice))
+        wpe_audio_set_voice_volume(audio, (WPE_Voice)voice, (float)volume, (float)seconds);
+    return 0;
+}
+
 static int wpe__api_add_audio_source(lua_State* L) {
     WPE_ScriptHost* host = wpe__check_unrestricted(L, "add_audio_source");
     wpe__audio(L);
@@ -3306,6 +3318,11 @@ static WPE_ParticleEmitter wpe__check_particles(lua_State* L, int table, WPE_Par
     base.rate = wpe__field_number(L, table, "rate", base.rate);
     base.duration = wpe__field_number(L, table, "duration", base.duration);
     base.drag = wpe__field_number(L, table, "drag", base.drag);
+    base.flutter = wpe__field_number(L, table, "flutter", base.flutter);
+    base.flutter_rate = wpe__field_number(L, table, "flutter_rate", base.flutter_rate);
+    if (!(base.flutter >= 0.0f && base.flutter <= 1e4f && base.flutter_rate >= 0.0f &&
+          base.flutter_rate <= 100.0f))
+        luaL_errorL(L, "flutter must be 0..10000 and flutter_rate 0..100");
     base.stretch = wpe__field_number(L, table, "stretch", base.stretch);
     base.spread = wpe__field_number(L, table, "spread", base.spread);
     if (!(base.rate >= 0.0f && base.duration >= 0.0f && base.drag >= 0.0f && base.stretch >= 0.0f))
@@ -3415,16 +3432,11 @@ static int wpe__api_get_particles(lua_State* L) {
     const struct {
         const char* key;
         double value;
-    } numbers[] = {{"rate", e.rate},
-                   {"duration", e.duration},
-                   {"drag", e.drag},
-                   {"spread", e.spread},
-                   {"burst", e.burst},
-                   {"max_particles", e.max_particles},
-                   {"count", e.count},
-                   {"stretch", e.stretch},
-                   {"attraction", e.attraction},
-                   {"attractor_radius", e.attractor_radius}};
+    } numbers[] = {
+        {"rate", e.rate},       {"duration", e.duration},           {"drag", e.drag},
+        {"flutter", e.flutter}, {"flutter_rate", e.flutter_rate},   {"spread", e.spread},
+        {"burst", e.burst},     {"max_particles", e.max_particles}, {"count", e.count},
+        {"stretch", e.stretch}, {"attraction", e.attraction},       {"attractor_radius", e.attractor_radius}};
     for (size_t i = 0; i < sizeof numbers / sizeof numbers[0]; ++i) {
         lua_pushnumber(L, numbers[i].value);
         lua_setfield(L, -2, numbers[i].key);
@@ -4649,6 +4661,7 @@ static const luaL_Reg wpe__api[] = {
     {"get_gravity", wpe__api_get_gravity},
     {"play_sound", wpe__api_play_sound},
     {"stop_sound", wpe__api_stop_sound},
+    {"set_sound_volume", wpe__api_set_sound_volume},
     {"add_audio_source", wpe__api_add_audio_source},
     {"remove_audio_source", wpe__api_remove_audio_source},
     {"set_audio_playing", wpe__api_set_audio_playing},

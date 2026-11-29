@@ -232,6 +232,7 @@ typedef struct WPE_Particle {
     WPE_Vec3 velocity;
     float age, lifetime;  /* Seconds. */
     float rotation, spin; /* Radians, radians per second. */
+    float flutter_phase;  /* Radians: where in its sway the particle started (the emitter's `flutter`). */
 } WPE_Particle;
 
 /**
@@ -276,8 +277,13 @@ typedef struct WPE_ParticleEmitter {
     /* Each particle's cone points away from the emitter's origin through where it spawned (`direction` for
      * particles at the origin): a ring or sphere bursts outward, and a negative speed pulls inward. */
     bool outward;
-    WPE_Vec3 gravity;         /* Acceleration in world space (units per second squared). */
-    float drag;               /* Fraction of velocity lost per second (0..). */
+    WPE_Vec3 gravity; /* Acceleration in world space (units per second squared). */
+    float drag;       /* Fraction of velocity lost per second (0..). */
+    /* A sideways sway on top of the motion, like snowflakes or leaves: each particle drifts back and forth
+     * along world X (and half as much along Z, out of step) at up to `flutter` units per second,
+     * `flutter_rate` sways per second, from a random start. It moves the particles without changing their
+     * velocity, so streaks and drag don't see it. 0: off. */
+    float flutter, flutter_rate;
     WPE_Vec3 attractor;       /* A point in the emitter's space that pulls particles... */
     float attraction;         /* ...with this acceleration (units per second squared; < 0 pushes). */
     float attractor_radius;   /* Particles reaching this close to the attractor die (0: none do). */

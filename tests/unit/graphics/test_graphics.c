@@ -1694,6 +1694,48 @@ static void test_graphics_particles_spawn_shapes(void) {
     wpe_test_assets_destroy(&t);
 }
 
+/* `flutter` sways particles sideways (X, and Z half as much) without touching their velocity; each starts
+ * at its own point of the sway, and an emitter without it moves particles exactly as before. */
+static void test_graphics_particles_flutter(void) {
+    WPE_TestAssets t = wpe_test_assets_create(NULL, 0);
+    WPE_Ecs* ecs = make_world(t.assets);
+    WPE_ParticleEmitter settings = wpe_particle_emitter_default();
+    settings.rate = 0.0f;
+    settings.spread = 0.0f;
+    settings.direction = wpe_vec3(0, -1, 0);
+    settings.speed_min = settings.speed_max = 1.0f;
+    settings.lifetime_min = settings.lifetime_max = 10.0f;
+    settings.shape = WPE_PARTICLES_POINT;
+    const WPE_Entity still = spawn_emitter(ecs, wpe_vec3(0, 0, 0), &settings);
+    settings.flutter = 2.0f;
+    settings.flutter_rate = 0.5f;
+    const WPE_Entity fluttering = spawn_emitter(ecs, wpe_vec3(0, 0, 0), &settings);
+    WPE_TEST_ASSERT_OK(wpe_scene_update_transforms(ecs));
+    WPE_TEST_ASSERT_EQ_UINT(50, wpe_particles_emit(ecs, still, 50));
+    WPE_TEST_ASSERT_EQ_UINT(50, wpe_particles_emit(ecs, fluttering, 50));
+    float max_x = 0.0f, max_z = 0.0f, min_x = 0.0f;
+    for (int step = 0; step < 60; ++step) {
+        WPE_TEST_ASSERT_OK(wpe_particles_update(ecs, NULL, 1.0f / 30.0f));
+        for (uint32_t i = 0; i < 50; ++i) {
+            const WPE_Particle* a = &emitter_of(ecs, still)->particles[i];
+            const WPE_Particle* b = &emitter_of(ecs, fluttering)->particles[i];
+            WPE_TEST_ASSERT(a->position.x == 0.0f && a->position.z == 0.0f);
+            WPE_TEST_ASSERT(fabsf(a->position.y - b->position.y) < 1e-4f);   /* Falls just the same... */
+            WPE_TEST_ASSERT(b->velocity.x == 0.0f && b->velocity.z == 0.0f); /* ...its velocity untouched. */
+            /* A sway of speed 2 at 0.5 Hz reaches at most 2 / (pi * 0.5) ~ 1.27 m either way of its start
+             * (twice that from a start at one end): never far. */
+            WPE_TEST_ASSERT(fabsf(b->position.x) < 2.6f && fabsf(b->position.z) < 2.6f);
+            max_x = fmaxf(max_x, b->position.x);
+            min_x = fminf(min_x, b->position.x);
+            max_z = fmaxf(max_z, fabsf(b->position.z));
+        }
+    }
+    WPE_TEST_ASSERT(max_x > 1.0f && min_x < -1.0f); /* Both ways, from different starts. */
+    WPE_TEST_ASSERT(max_z > 0.4f && max_z < max_x);
+    wpe_ecs_destroy(ecs);
+    wpe_test_assets_destroy(&t);
+}
+
 /* `outward` aims each particle away from the emitter's origin; sphere_edge spawns on the surface. */
 static void test_graphics_particles_burst_outward(void) {
     WPE_TestAssets t = wpe_test_assets_create(NULL, 0);
@@ -2673,9 +2715,9 @@ WPE_TEST_MAIN(
     WPE_TEST_CASE(test_graphics_particles_are_deterministic), WPE_TEST_CASE(test_graphics_particles_draw),
     WPE_TEST_CASE(test_graphics_particles_stretch_into_streaks),
     WPE_TEST_CASE(test_graphics_particles_spawn_shapes), WPE_TEST_CASE(test_graphics_particles_burst_outward),
-    WPE_TEST_CASE(test_graphics_particles_attractor), WPE_TEST_CASE(test_graphics_trail_records_and_draws),
-    WPE_TEST_CASE(test_graphics_slash_sweeps), WPE_TEST_CASE(test_graphics_anim_states),
-    WPE_TEST_CASE(test_graphics_surface_update_wraps),
+    WPE_TEST_CASE(test_graphics_particles_flutter), WPE_TEST_CASE(test_graphics_particles_attractor),
+    WPE_TEST_CASE(test_graphics_trail_records_and_draws), WPE_TEST_CASE(test_graphics_slash_sweeps),
+    WPE_TEST_CASE(test_graphics_anim_states), WPE_TEST_CASE(test_graphics_surface_update_wraps),
     WPE_TEST_CASE(test_graphics_water_wave_is_periodic_with_matching_slopes),
     WPE_TEST_CASE(test_graphics_wind_offset_bends_by_height), WPE_TEST_CASE(test_graphics_wind_sways_meshes),
     WPE_TEST_CASE(test_graphics_uv_offset_and_water_render), WPE_TEST_CASE(test_graphics_transition_shapes),

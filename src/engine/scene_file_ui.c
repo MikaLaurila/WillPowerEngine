@@ -273,6 +273,10 @@ void wpe__save_particles(wpe__Saver* s, WPE_Entity e) {
     wpe__write_floats(w, "gravity", p->gravity.v, 3);
     wpe_json_write_key(w, "drag");
     wpe_json_write_number(w, p->drag);
+    wpe_json_write_key(w, "flutter");
+    wpe_json_write_number(w, p->flutter);
+    wpe_json_write_key(w, "flutter_rate");
+    wpe_json_write_number(w, p->flutter_rate);
     wpe_json_write_key(w, "outward");
     wpe_json_write_bool(w, p->outward);
     wpe__write_floats(w, "attractor", p->attractor.v, 3);
@@ -426,8 +430,8 @@ bool wpe__load_particles(wpe__Loader* l, WPE_Entity e, const WPE_JsonValue* v) {
                                 "lit", "color_start", "color_end", "size", "stretch", "playing", "duration",
                                 "loop", "rate", "burst", "max_particles", "world_space", "seed", "shape",
                                 "shape_size", "curve", "lifetime", "speed", "direction", "spread", "outward",
-                                "gravity", "drag", "attractor", "attraction", "attractor_radius", "spin",
-                                "random_rotation") ||
+                                "gravity", "drag", "flutter", "flutter_rate", "attractor", "attraction",
+                                "attractor_radius", "spin", "random_rotation") ||
         !wpe__json_read_uint(&l->r, v, "columns", 1, 256, &p.columns) ||
         !wpe__json_read_uint(&l->r, v, "rows", 1, 256, &p.rows) ||
         !wpe__json_read_uint(&l->r, v, "frame_count", 0, 65536, &p.frame_count) ||
@@ -455,6 +459,8 @@ bool wpe__load_particles(wpe__Loader* l, WPE_Entity e, const WPE_JsonValue* v) {
         !wpe__json_read_degrees(&l->r, v, "spread", 0.0, 180.0, &p.spread) ||
         !wpe__json_read_vec3(&l->r, v, "gravity", &p.gravity) ||
         !wpe__json_read_float(&l->r, v, "drag", 0.0, 1e3, &p.drag) ||
+        !wpe__json_read_float(&l->r, v, "flutter", 0.0, 1e4, &p.flutter) ||
+        !wpe__json_read_float(&l->r, v, "flutter_rate", 0.0, 100.0, &p.flutter_rate) ||
         !wpe__json_read_bool(&l->r, v, "outward", &p.outward) ||
         !wpe__json_read_vec3(&l->r, v, "attractor", &p.attractor) ||
         !wpe__json_read_float(&l->r, v, "attraction", -1e5, 1e5, &p.attraction) ||
