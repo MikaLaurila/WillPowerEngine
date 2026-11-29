@@ -89,6 +89,13 @@ function Tour:on_start()
 		wpe.color(0.5, 0, 0))
 	assert(not pcall(wpe.set_clip_plane, self.figure, vector.create(0, 0, 0), vector.create(0, 0, 0)))
 	wpe.set_clip_plane(self.figure)
+	-- A chunk: in front of three planes at once.
+	local at = wpe.get_world_position(self.figure) + vector.create(0, 1, 0)
+	wpe.set_clip_planes(self.figure, { { at, vector.create(1, 0, 0) }, { at, vector.create(0, 1, 0) }, { at, vector.create(0, 0, 1) } },
+		wpe.color(0.5, 0, 0))
+	assert(not pcall(wpe.set_clip_planes, self.figure, { { at, vector.create(1, 0, 0) }, { at, vector.create(0, 1, 0) },
+		{ at, vector.create(0, 0, 1) }, { at, vector.create(-1, 0, 0) } }))
+	wpe.set_clip_planes(self.figure, nil)
 	wpe.set_overlay(self.figure)
 	wpe.set_transparency(self.figure, 0)
 	wpe.play_animation(self.figure, 1, true)

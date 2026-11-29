@@ -5,6 +5,10 @@ All notable changes to WillPowerEngine are recorded here. Backward-incompatible 
 ## [Unreleased]
 
 ### Added
+- Several clip planes at once: `wpe.set_clip_planes(entity, {{point, normal}, ...}, [cap_color])` cuts a model
+  along up to three planes, drawing only what is in front of all of them (a wedge or a chunk), so a body can be
+  diced into pieces (one copy per piece) and not only halved. C: `WPE_MeshRenderer.clip_point`/`clip_normal`
+  are arrays of `WPE_MAX_CLIP_PLANES`; `WPE_MaterialUniforms.clip_planes`/`clip_plane_count`.
 - `wpe.set_sound_volume(voice, volume, [seconds])` fades a playing voice to a new volume from wherever it is
   (an ambience fading in and out). C: `wpe_audio_set_voice_volume`.
 - Particle flutter: an emitter's `flutter` (units per second) and `flutter_rate` (sways per second) make each

@@ -26,6 +26,8 @@
 
 /** Point/spot lights evaluated per object (the most influential ones are chosen). */
 #define WPE_MAX_OBJECT_LIGHTS 4u
+/** Clip planes a mesh can be cut by at once (WPE_MeshRenderer.clip_normal): enough for a wedge or a chunk. */
+#define WPE_MAX_CLIP_PLANES 3u
 
 typedef enum WPE_FogMode {
     WPE_FOG_NONE = 0,
@@ -119,9 +121,11 @@ typedef struct WPE_MaterialUniforms {
     bool double_sided;
     WPE_Vec4 overlay;   /* rgb laid over the final color by w (0: none). */
     float transparency; /* The output alpha is scaled by 1 - transparency (0: as the material has it). */
-    /* A world-space clip plane: pixels where dot(xyz, p) + w < 0 are discarded (all zero: no clipping). The
-     * depth programs honor it too (wpe_shader_material_depth with alpha_masked true runs the test). */
-    WPE_Vec4 clip_plane;
+    /* World-space clip planes, the first `clip_plane_count`: pixels where dot(xyz, p) + w < 0 for any of
+     * them are discarded, so what is drawn is the part in front of all of them. The depth programs honor
+     * them too (wpe_shader_material_depth with alpha_masked true runs the test). */
+    WPE_Vec4 clip_planes[WPE_MAX_CLIP_PLANES];
+    uint32_t clip_plane_count;
     /* Back faces drawn flat in this rgb (by w > 0; the caller turns culling off), the inside of a cut.
      * `mirrored` says the transform flips winding, so which faces are back faces flips too. */
     WPE_Vec4 cap_color;

@@ -534,38 +534,84 @@ static int wpe__api_set_overlay(lua_State* L) {
     return 0;
 }
 
+/* Applies up to WPE_MAX_CLIP_PLANES planes (world-space points and normals, the first `count`) and a cap to
+ * every mesh in the entity's subtree, kept in the entity's space so they move with it. */
+static void wpe__apply_clip_planes(lua_State* L, const char* name, WPE_Entity entity, const WPE_Vec3* points,
+                                   const WPE_Vec3* normals, uint32_t count, WPE_Vec4 cap) {
+    WPE_Ecs* ecs = wpe__script_host_from(L)->ecs;
+    WPE_Vec3 local_points[WPE_MAX_CLIP_PLANES] = {0}, local_normals[WPE_MAX_CLIP_PLANES] = {0};
+    if (count > 0) {
+        /* Into the entity's space: points by the inverse, normals by the transpose (n . Mx = M^T n . x). */
+        WPE_Mat4 world, inverse;
+        wpe_scene_compute_world_matrix(ecs, entity, &world);
+        if (!wpe_mat4_inverse(&world, &inverse)) luaL_errorL(L, "wpe.%s: the entity has a zero scale", name);
+        for (uint32_t p = 0; p < count; ++p) {
+            local_points[p] = wpe_mat4_transform_point(&inverse, points[p]);
+            const WPE_Vec3 n = normals[p];
+            for (int i = 0; i < 3; ++i)
+                local_normals[p].v[i] = world.m[i][0] * n.x + world.m[i][1] * n.y + world.m[i][2] * n.z;
+        }
+    }
+    WPE_MeshRenderer* meshes[WPE__TREE_MESHES];
+    const uint32_t mesh_count = wpe__tree_meshes(ecs, entity, meshes);
+    for (uint32_t i = 0; i < mesh_count; ++i) {
+        meshes[i]->clip_space = entity;
+        memcpy(meshes[i]->clip_point, local_points, sizeof local_points);
+        memcpy(meshes[i]->clip_normal, local_normals, sizeof local_normals);
+        meshes[i]->cap_color = count > 0 ? cap : wpe_vec4(0, 0, 0, 0);
+    }
+}
+
 /* wpe.set_clip_plane(entity, [point, normal, [cap_color]]): every mesh in the subtree is drawn only on the
  * side `normal` points to of the plane through `point` (both in world space now), kept in the entity's space
- * so it moves with the entity. nil (or no point) clears it. */
+ * so it moves with the entity. nil (or no point) clears it (and any other planes). */
 static int wpe__api_set_clip_plane(lua_State* L) {
     const WPE_Entity entity = wpe__check_entity(L, 1);
     WPE_Vec3 point = wpe_vec3(0, 0, 0), normal = wpe_vec3(0, 0, 0);
     WPE_Vec4 cap = wpe_vec4(0, 0, 0, 0);
-    WPE_Ecs* ecs = wpe__script_host_from(L)->ecs;
+    uint32_t count = 0;
     if (!lua_isnoneornil(L, 2)) {
         point = wpe__check_vec3(L, 2);
         normal = wpe__check_vec3(L, 3);
         if (!(wpe_vec3_length_sq(normal) > 1e-12f))
             luaL_errorL(L, "wpe.set_clip_plane: the normal must not be zero");
         if (!lua_isnoneornil(L, 4)) cap = wpe_color_to_vec4(wpe__opt_color(L, 4));
-        /* Into the entity's space: points by the inverse, normals by the transpose (n . Mx = M^T n . x). */
-        WPE_Mat4 world, inverse;
-        wpe_scene_compute_world_matrix(ecs, entity, &world);
-        if (!wpe_mat4_inverse(&world, &inverse))
-            luaL_errorL(L, "wpe.set_clip_plane: the entity has a zero scale");
-        point = wpe_mat4_transform_point(&inverse, point);
-        const WPE_Vec3 n = normal;
-        for (int i = 0; i < 3; ++i)
-            normal.v[i] = world.m[i][0] * n.x + world.m[i][1] * n.y + world.m[i][2] * n.z;
+        count = 1;
     }
-    WPE_MeshRenderer* meshes[WPE__TREE_MESHES];
-    const uint32_t count = wpe__tree_meshes(ecs, entity, meshes);
-    for (uint32_t i = 0; i < count; ++i) {
-        meshes[i]->clip_space = entity;
-        meshes[i]->clip_point = point;
-        meshes[i]->clip_normal = normal;
-        meshes[i]->cap_color = cap;
+    wpe__apply_clip_planes(L, "set_clip_plane", entity, &point, &normal, count, cap);
+    return 0;
+}
+
+/* wpe.set_clip_planes(entity, {{point, normal}, ...}, [cap_color]): up to WPE_MAX_CLIP_PLANES planes at once;
+ * only what is in front of all of them is drawn (a wedge, a chunk). An empty list (or nil) clears them. */
+static int wpe__api_set_clip_planes(lua_State* L) {
+    const WPE_Entity entity = wpe__check_entity(L, 1);
+    WPE_Vec3 points[WPE_MAX_CLIP_PLANES] = {0}, normals[WPE_MAX_CLIP_PLANES] = {0};
+    uint32_t count = 0;
+    if (!lua_isnoneornil(L, 2)) {
+        luaL_checktype(L, 2, LUA_TTABLE);
+        const int n = lua_objlen(L, 2);
+        if (n > (int)WPE_MAX_CLIP_PLANES)
+            luaL_errorL(L, "wpe.set_clip_planes: at most %u planes", WPE_MAX_CLIP_PLANES);
+        for (int i = 1; i <= n; ++i) {
+            lua_rawgeti(L, 2, i);
+            if (!lua_istable(L, -1))
+                luaL_errorL(L, "wpe.set_clip_planes: plane %d must be {point, normal}", i);
+            lua_rawgeti(L, -1, 1);
+            lua_rawgeti(L, -2, 2);
+            if (!lua_isvector(L, -2) || !lua_isvector(L, -1))
+                luaL_errorL(L, "wpe.set_clip_planes: plane %d must be {point, normal}", i);
+            points[count] = wpe__check_vec3(L, -2);
+            normals[count] = wpe__check_vec3(L, -1);
+            if (!(wpe_vec3_length_sq(normals[count]) > 1e-12f))
+                luaL_errorL(L, "wpe.set_clip_planes: plane %d's normal must not be zero", i);
+            ++count;
+            lua_pop(L, 3);
+        }
     }
+    const WPE_Vec4 cap =
+        lua_isnoneornil(L, 3) ? wpe_vec4(0, 0, 0, 0) : wpe_color_to_vec4(wpe__opt_color(L, 3));
+    wpe__apply_clip_planes(L, "set_clip_planes", entity, points, normals, count, cap);
     return 0;
 }
 
@@ -4603,6 +4649,7 @@ static const luaL_Reg wpe__api[] = {
     {"set_overlay", wpe__api_set_overlay},
     {"set_transparency", wpe__api_set_transparency},
     {"set_clip_plane", wpe__api_set_clip_plane},
+    {"set_clip_planes", wpe__api_set_clip_planes},
     {"set_uv_scroll", wpe__api_set_uv_scroll},
     {"get_uv_scroll", wpe__api_get_uv_scroll},
     {"set_uv_offset", wpe__api_set_uv_offset},

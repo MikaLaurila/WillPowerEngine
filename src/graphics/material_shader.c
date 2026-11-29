@@ -18,23 +18,34 @@ enum {
     WPE__V_DISTANCE = 19, /* 1: view distance (fog) */
     WPE__V_SUN_TS = 20,   /* 3: sun direction in tangent space (normal-mapped only) */
     WPE__V_HALF_TS = 23,  /* 3: sun half vector in tangent space (normal-mapped only) */
-    WPE__V_CLIP = 26,     /* 1: signed distance to the clip plane (scaled; only its sign matters) */
-    WPE__V_COUNT = 27,
-    /* The depth programs use UV0..COLOR, then the clip distance. */
+    WPE__V_CLIP = 26,     /* 3: signed distances to the clip planes (scaled; only their signs matter) */
+    WPE__V_COUNT = WPE__V_CLIP + WPE_MAX_CLIP_PLANES,
+    /* The depth programs use UV0..COLOR, then the clip distances. */
     WPE__V_DEPTH_CLIP = WPE__V_COLOR + 4,
-    WPE__V_DEPTH_COUNT = WPE__V_DEPTH_CLIP + 1,
+    WPE__V_DEPTH_COUNT = WPE__V_DEPTH_CLIP + WPE_MAX_CLIP_PLANES,
 };
 
 static_assert(WPE__V_COUNT <= WPE_MAX_VARYINGS, "material varyings exceed the renderer limit");
 
 static bool wpe__clipping(const WPE_MaterialUniforms* u) {
-    return u->clip_plane.x != 0.0f || u->clip_plane.y != 0.0f || u->clip_plane.z != 0.0f;
+    return u->clip_plane_count > 0;
 }
 
-static float wpe__clip_distance(const WPE_MaterialUniforms* u, WPE_Vec3 world_position) {
-    if (!wpe__clipping(u)) return 1.0f;
-    return u->clip_plane.x * world_position.x + u->clip_plane.y * world_position.y +
-           u->clip_plane.z * world_position.z + u->clip_plane.w;
+/* The signed distances to the clip planes into out[0..WPE_MAX_CLIP_PLANES) (1 for unused ones). */
+static void wpe__clip_distances(const WPE_MaterialUniforms* u, WPE_Vec3 world_position, float* out) {
+    for (uint32_t i = 0; i < WPE_MAX_CLIP_PLANES; ++i) {
+        const WPE_Vec4 p = u->clip_planes[i];
+        out[i] = i < u->clip_plane_count
+                     ? p.x * world_position.x + p.y * world_position.y + p.z * world_position.z + p.w
+                     : 1.0f;
+    }
+}
+
+/* Whether a pixel is behind any clip plane (cut away). */
+static bool wpe__clipped(const WPE_MaterialUniforms* u, const float* distances) {
+    for (uint32_t i = 0; i < u->clip_plane_count; ++i)
+        if (distances[i] < 0.0f) return true;
+    return false;
 }
 
 static const char* const wpe__filtering_names[] = {"material", "nearest", "bilinear", "three_point"};
@@ -218,7 +229,7 @@ static void wpe__material_vs(const void* uniforms, const void* vertex, WPE_Vec4*
         out[WPE__V_COLOR + i] = v->color[i] * (i < 3 ? brightness : 1.0f);
     for (int i = WPE__V_DIFFUSE; i < WPE__V_COUNT; ++i)
         out[i] = 0.0f;
-    out[WPE__V_CLIP] = wpe__clip_distance(u, world_position);
+    wpe__clip_distances(u, world_position, &out[WPE__V_CLIP]);
 
     const WPE_Vec3 to_camera = wpe_vec3_sub(u->camera_position, world_position);
     out[WPE__V_DISTANCE] = wpe_vec3_length(to_camera);
@@ -427,7 +438,7 @@ static bool wpe__material_fs(const void* uniforms, const WPE_FragmentInput* in, 
     const WPE_Material* m = u->material;
     const float* v = in->varyings;
     const WPE_Vec4 one = wpe_vec4(1, 1, 1, 1);
-    if (wpe__clipping(u) && v[WPE__V_CLIP] < 0.0f) return false; /* Cut away. */
+    if (wpe__clipping(u) && wpe__clipped(u, &v[WPE__V_CLIP])) return false; /* Cut away. */
     if (u->cap_color.w > 0.0f && in->front_facing == u->mirrored) {
         /* The inside of a cut (a back face): flat, with fog, overlay and transparency as usual. */
         WPE_Vec3 cap = wpe_vec3(u->cap_color.x, u->cap_color.y, u->cap_color.z);
@@ -556,14 +567,14 @@ static void wpe__depth_vs(const void* uniforms, const void* vertex, WPE_Vec4* ou
     }
     for (int i = 0; i < 4; ++i)
         out[WPE__V_COLOR + i] = v->color[i];
-    out[WPE__V_DEPTH_CLIP] = wpe__clip_distance(u, world_position);
+    wpe__clip_distances(u, world_position, &out[WPE__V_DEPTH_CLIP]);
 }
 
 /* Alpha-tested or clipped casters: discard where the material would be cut out, or the clip plane cuts. */
 static bool wpe__depth_mask_fs(const void* uniforms, const WPE_FragmentInput* in, WPE_Vec4* out_color) {
     const WPE_MaterialUniforms* u = uniforms;
     const WPE_Material* m = u->material;
-    if (wpe__clipping(u) && in->varyings[WPE__V_DEPTH_CLIP] < 0.0f) return false; /* Cut away. */
+    if (wpe__clipping(u) && wpe__clipped(u, &in->varyings[WPE__V_DEPTH_CLIP])) return false; /* Cut away. */
     if (m->alpha_mode == WPE_ALPHA_OPAQUE) {
         *out_color = wpe_vec4(0, 0, 0, 1);
         return true;

@@ -473,7 +473,7 @@ static void test_script_api_transforms_lights_prefabs(void) {
     it = wpe_ecs_query(f.ecs, (WPE_EcsQuery){.all = WPE_ECS_MASK(WPE_COMP_MESH)});
     while (wpe_ecs_iter_next(&it)) {
         const WPE_MeshRenderer* mesh = wpe_ecs_iter_get(&it, WPE_COMP_MESH);
-        if (mesh->clip_space == e && mesh->clip_normal.y > 0.0f && mesh->cap_color.x == 1.0f &&
+        if (mesh->clip_space == e && mesh->clip_normal[0].y > 0.0f && mesh->cap_color.x == 1.0f &&
             mesh->cap_color.w == 1.0f)
             ++cut;
     }
@@ -482,7 +482,36 @@ static void test_script_api_transforms_lights_prefabs(void) {
     it = wpe_ecs_query(f.ecs, (WPE_EcsQuery){.all = WPE_ECS_MASK(WPE_COMP_MESH)});
     while (wpe_ecs_iter_next(&it)) {
         const WPE_MeshRenderer* mesh = wpe_ecs_iter_get(&it, WPE_COMP_MESH);
-        WPE_TEST_ASSERT(mesh->clip_normal.y == 0.0f && mesh->cap_color.w == 0.0f);
+        WPE_TEST_ASSERT(mesh->clip_normal[0].y == 0.0f && mesh->cap_color.w == 0.0f);
+    }
+    /* wpe.set_clip_planes: up to three at once (a fourth, a zero normal or a bad entry refused); nil clears.
+     */
+    WPE_TEST_ASSERT_OK(wpe_script_host_run(
+        f.host, "dice",
+        "local root = wpe.find('ok')\n"
+        "local o, x, y, z = vector.create(0, 0, 0), vector.create(1, 0, 0), vector.create(0, 1, 0),"
+        " vector.create(0, 0, 1)\n"
+        "wpe.set_clip_planes(root, {{o, x}, {o, y}, {o, -z}}, wpe.color(1, 0, 0))\n"
+        "assert(not pcall(wpe.set_clip_planes, root, {{o, x}, {o, y}, {o, z}, {o, -x}}))\n"
+        "assert(not pcall(wpe.set_clip_planes, root, {{o, vector.create(0, 0, 0)}}))\n"
+        "assert(not pcall(wpe.set_clip_planes, root, {{o}}))\n"));
+    uint32_t diced = 0;
+    it = wpe_ecs_query(f.ecs, (WPE_EcsQuery){.all = WPE_ECS_MASK(WPE_COMP_MESH)});
+    while (wpe_ecs_iter_next(&it)) {
+        const WPE_MeshRenderer* mesh = wpe_ecs_iter_get(&it, WPE_COMP_MESH);
+        if (mesh->clip_space == e && mesh->clip_normal[0].x > 0.0f && mesh->clip_normal[1].y > 0.0f &&
+            mesh->clip_normal[2].z < 0.0f && mesh->cap_color.w == 1.0f)
+            ++diced;
+    }
+    WPE_TEST_ASSERT_EQ_UINT(before + 2, diced);
+    WPE_TEST_ASSERT_OK(wpe_script_host_run(f.host, "undice", "wpe.set_clip_planes(wpe.find('ok'), nil)"));
+    it = wpe_ecs_query(f.ecs, (WPE_EcsQuery){.all = WPE_ECS_MASK(WPE_COMP_MESH)});
+    while (wpe_ecs_iter_next(&it)) {
+        const WPE_MeshRenderer* mesh = wpe_ecs_iter_get(&it, WPE_COMP_MESH);
+        for (uint32_t i = 0; i < WPE_MAX_CLIP_PLANES; ++i)
+            WPE_TEST_ASSERT(mesh->clip_normal[i].x == 0.0f && mesh->clip_normal[i].y == 0.0f &&
+                            mesh->clip_normal[i].z == 0.0f);
+        WPE_TEST_ASSERT(mesh->cap_color.w == 0.0f);
     }
 
     /* wpe.set_shadows reaches them too, changing only the fields given. */

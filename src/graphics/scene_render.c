@@ -34,9 +34,10 @@ typedef struct wpe__MeshInstance {
     WPE_WindUniforms winds;
     float cull_margin; /* Object-space padding of the bounds for culling (how far waves and wind move
                           vertices). */
-    WPE_Vec4
-        clip_plane; /* The mesh's clip plane in world space (WPE_MaterialUniforms.clip_plane), or zero. */
-    bool capped;    /* Clipped with a cap color: back faces drawn too. */
+    /* The mesh's clip planes in world space (WPE_MaterialUniforms.clip_planes), the first clip_count. */
+    WPE_Vec4 clip_planes[WPE_MAX_CLIP_PLANES];
+    uint32_t clip_count;
+    bool capped; /* Clipped with a cap color: back faces drawn too. */
 } wpe__MeshInstance;
 
 WPE_SceneRenderSettings wpe_scene_render_settings_default(void) {
@@ -253,22 +254,34 @@ static WPE_Mat4* wpe__build_palette(WPE_SceneRenderer* sr, const WPE_Ecs* ecs, c
     return palette;
 }
 
-/* The mesh's clip plane (kept in its clip_space entity's space) in world space, or zero for none. */
-static WPE_Vec4 wpe__world_clip_plane(const WPE_Ecs* ecs, const WPE_MeshRenderer* mesh) {
-    const WPE_Vec3 n = mesh->clip_normal;
-    if (n.x == 0.0f && n.y == 0.0f && n.z == 0.0f) return wpe_vec4(0, 0, 0, 0);
+/* The mesh's clip planes (kept in its clip_space entity's space) in world space, the used slots packed
+ * first; returns how many. */
+static uint32_t wpe__world_clip_planes(const WPE_Ecs* ecs, const WPE_MeshRenderer* mesh,
+                                       WPE_Vec4 out[WPE_MAX_CLIP_PLANES]) {
+    bool any = false;
+    for (uint32_t i = 0; i < WPE_MAX_CLIP_PLANES; ++i) {
+        const WPE_Vec3 n = mesh->clip_normal[i];
+        any |= n.x != 0.0f || n.y != 0.0f || n.z != 0.0f;
+    }
+    if (!any) return 0;
     const WPE_Transform* space = mesh->clip_space != WPE_ENTITY_NULL
                                      ? wpe_ecs_get_component(ecs, mesh->clip_space, WPE_COMP_TRANSFORM)
                                      : NULL;
     const WPE_Mat4 world = space ? space->world : wpe_mat4_identity();
     WPE_Mat4 inverse;
-    if (!wpe_mat4_inverse(&world, &inverse)) return wpe_vec4(0, 0, 0, 0);
-    /* Normals go through the inverse transpose; only the plane's side matters, so no normalizing. */
-    WPE_Vec3 normal;
-    for (int i = 0; i < 3; ++i)
-        normal.v[i] = inverse.m[i][0] * n.x + inverse.m[i][1] * n.y + inverse.m[i][2] * n.z;
-    const WPE_Vec3 point = wpe_mat4_transform_point(&world, mesh->clip_point);
-    return wpe_vec4(normal.x, normal.y, normal.z, -wpe_vec3_dot(normal, point));
+    if (!wpe_mat4_inverse(&world, &inverse)) return 0;
+    uint32_t count = 0;
+    for (uint32_t p = 0; p < WPE_MAX_CLIP_PLANES; ++p) {
+        const WPE_Vec3 n = mesh->clip_normal[p];
+        if (n.x == 0.0f && n.y == 0.0f && n.z == 0.0f) continue;
+        /* Normals go through the inverse transpose; only the plane's side matters, so no normalizing. */
+        WPE_Vec3 normal;
+        for (int i = 0; i < 3; ++i)
+            normal.v[i] = inverse.m[i][0] * n.x + inverse.m[i][1] * n.y + inverse.m[i][2] * n.z;
+        const WPE_Vec3 point = wpe_mat4_transform_point(&world, mesh->clip_point[p]);
+        out[count++] = wpe_vec4(normal.x, normal.y, normal.z, -wpe_vec3_dot(normal, point));
+    }
+    return count;
 }
 
 /* Collects visible mesh entities with their world matrices, palettes and bounding spheres. */
@@ -291,9 +304,8 @@ static WPE_Result wpe__gather_meshes(WPE_SceneRenderer* sr, const WPE_Ecs* ecs,
         if (!mesh->visible || !mesh->model || mesh->mesh >= mesh->model->mesh_count) continue;
         wpe__MeshInstance* inst = &instances[count];
         *inst = (wpe__MeshInstance){.mesh = mesh, .world = world};
-        inst->clip_plane = wpe__world_clip_plane(ecs, mesh);
-        inst->capped = mesh->cap_color.w > 0.0f && (inst->clip_plane.x != 0.0f ||
-                                                    inst->clip_plane.y != 0.0f || inst->clip_plane.z != 0.0f);
+        inst->clip_count = wpe__world_clip_planes(ecs, mesh, inst->clip_planes);
+        inst->capped = mesh->cap_color.w > 0.0f && inst->clip_count > 0;
         const WPE_Aabb bounds = mesh->model->meshes[mesh->mesh].bounds;
         const WPE_Vec3 local_center = wpe_vec3_scale(wpe_vec3_add(bounds.min, bounds.max), 0.5f);
         const float local_radius = wpe_vec3_length(wpe_vec3_sub(bounds.max, local_center));
@@ -530,18 +542,17 @@ static WPE_Result wpe__render_shadow_map(WPE_SceneRenderer* sr, WPE_JobSystem* j
             state.cull = material->double_sided || inst->mesh->double_sided ? WPE_CULL_NONE
                          : mirrored                                         ? WPE_CULL_BACK
                                                                             : WPE_CULL_FRONT;
-            const bool clipped =
-                inst->clip_plane.x != 0.0f || inst->clip_plane.y != 0.0f || inst->clip_plane.z != 0.0f;
-            const bool masked = material->alpha_mode != WPE_ALPHA_OPAQUE || clipped;
+            const bool masked = material->alpha_mode != WPE_ALPHA_OPAQUE || inst->clip_count > 0;
             if (inst->capped) state.cull = WPE_CULL_NONE; /* The cap's inside casts as well. */
             WPE_MaterialUniforms uniforms = {.mvp = mvp,
                                              .world = inst->world,
-                                             .clip_plane = inst->clip_plane,
+                                             .clip_plane_count = inst->clip_count,
                                              .model = model,
                                              .material = material,
                                              .texture_filtering = settings->texture_filtering,
                                              .joint_palette = inst->palette,
                                              .joint_count = inst->palette ? inst->mesh->joint_count : 0};
+            memcpy(uniforms.clip_planes, inst->clip_planes, sizeof uniforms.clip_planes);
             wpe__surface_uniforms(inst, light_view_projection, &uniforms);
             result =
                 wpe_renderer_submit(sr->shadow_pass, &(WPE_DrawDesc){
@@ -1081,13 +1092,14 @@ WPE_Result wpe_scene_render(WPE_SceneRenderer* sr, WPE_Renderer* renderer, const
             .double_sided = inst->mesh->double_sided,
             .overlay = inst->mesh->overlay,
             .transparency = inst->mesh->transparency,
-            .clip_plane = inst->clip_plane,
+            .clip_plane_count = inst->clip_count,
             .cap_color = inst->capped ? inst->mesh->cap_color : wpe_vec4(0, 0, 0, 0),
             .mirrored = inst->mirrored,
             .texture_filtering = settings->texture_filtering,
             .joint_palette = inst->palette,
             .joint_count = inst->palette ? inst->mesh->joint_count : 0,
         };
+        memcpy(uniforms.clip_planes, inst->clip_planes, sizeof uniforms.clip_planes);
         wpe__surface_uniforms(inst, &view_projection, &uniforms);
         uniforms.light_count = wpe__select_lights(lights, light_count, inst->sphere_center,
                                                   inst->sphere_radius, uniforms.lights);

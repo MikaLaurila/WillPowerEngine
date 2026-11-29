@@ -1221,8 +1221,8 @@ static void test_graphics_mesh_clip_plane(void) {
 
     /* Through the middle, keeping the top: white above the middle, black below. */
     mesh->clip_space = box;
-    mesh->clip_point = wpe_vec3(0, 0, 0);
-    mesh->clip_normal = wpe_vec3(0, 1, 0);
+    mesh->clip_point[0] = wpe_vec3(0, 0, 0);
+    mesh->clip_normal[0] = wpe_vec3(0, 1, 0);
     const WPE_Framebuffer* fb = render_sky(renderer, sr, ecs, camera, &settings);
     WPE_TEST_ASSERT_EQ_UINT(0xFFFFFFFFu, fb->color[above * fb->width + cx]);
     WPE_TEST_ASSERT_EQ_UINT(0xFF000000u, fb->color[below * fb->width + cx]);
@@ -1236,7 +1236,7 @@ static void test_graphics_mesh_clip_plane(void) {
     transform->rotation = wpe_quat_identity();
 
     /* Keeping the far half: the near face is cut away and the inside shows nothing (back faces culled)... */
-    mesh->clip_normal = wpe_vec3(0, 0, -1);
+    mesh->clip_normal[0] = wpe_vec3(0, 0, -1);
     WPE_TEST_ASSERT_EQ_UINT(0xFF000000u, center_pixel(render_sky(renderer, sr, ecs, camera, &settings)));
     /* ...until a cap color fills it, mirrored or not. */
     mesh->cap_color = wpe_vec4(1, 0, 0, 1);
@@ -1245,8 +1245,33 @@ static void test_graphics_mesh_clip_plane(void) {
     WPE_TEST_ASSERT_EQ_UINT(0xFFFF0000u, center_pixel(render_sky(renderer, sr, ecs, camera, &settings)));
     transform->scale = wpe_vec3(1, 1, 1);
     /* Uncut, the cap changes nothing; a zero normal is off. */
-    mesh->clip_normal = wpe_vec3(0, 0, 0);
+    mesh->clip_normal[0] = wpe_vec3(0, 0, 0);
+    mesh->cap_color = wpe_vec4(0, 0, 0, 0);
     WPE_TEST_ASSERT_EQ_UINT(0xFFFFFFFFu, center_pixel(render_sky(renderer, sr, ecs, camera, &settings)));
+
+    /* Several planes keep only what is in front of all of them: the top right quarter (any slots, the
+     * unused one between them skipped)... */
+    const uint32_t left = 32 - 4, right = 32 + 4;
+    mesh->clip_normal[0] = wpe_vec3(0, 1, 0);
+    mesh->clip_normal[2] = wpe_vec3(1, 0, 0);
+    fb = render_sky(renderer, sr, ecs, camera, &settings);
+    WPE_TEST_ASSERT_EQ_UINT(0xFFFFFFFFu, fb->color[above * fb->width + right]);
+    WPE_TEST_ASSERT_EQ_UINT(0xFF000000u, fb->color[above * fb->width + left]);
+    WPE_TEST_ASSERT_EQ_UINT(0xFF000000u, fb->color[below * fb->width + right]);
+    WPE_TEST_ASSERT_EQ_UINT(0xFF000000u, fb->color[below * fb->width + left]);
+    /* ...a third makes a chunk (here cutting the near face: the inside capped, in the kept quarter only)...
+     */
+    mesh->clip_normal[1] = wpe_vec3(0, 0, -1);
+    mesh->cap_color = wpe_vec4(1, 0, 0, 1);
+    fb = render_sky(renderer, sr, ecs, camera, &settings);
+    WPE_TEST_ASSERT_EQ_UINT(0xFFFF0000u, fb->color[above * fb->width + right]);
+    WPE_TEST_ASSERT_EQ_UINT(0xFF000000u, fb->color[above * fb->width + left]);
+    WPE_TEST_ASSERT_EQ_UINT(0xFF000000u, fb->color[below * fb->width + right]);
+    /* ...and they all move with the clip space: turned upside down, the kept chunk is bottom left. */
+    transform->rotation = wpe_quat_from_axis_angle(wpe_vec3(0, 0, 1), WPE_PI);
+    fb = render_sky(renderer, sr, ecs, camera, &settings);
+    WPE_TEST_ASSERT_EQ_UINT(0xFFFF0000u, fb->color[below * fb->width + left]);
+    WPE_TEST_ASSERT_EQ_UINT(0xFF000000u, fb->color[above * fb->width + right]);
 
     wpe_scene_renderer_destroy(sr);
     wpe_renderer_destroy(renderer);
