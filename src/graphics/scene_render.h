@@ -49,6 +49,29 @@ typedef enum WPE_SkyMode {
 
 /* The background where no geometry is: drawn behind everything, at the far plane. Colors are sRGB
  * (0..1). With fog, give the horizon the fog's color so distant geometry fades into the sky. */
+/* A layer of clouds over the gradient or panorama sky (not the color mode): generated noise on a flat
+ * ceiling `height` meters above the camera, so clouds overhead look big and those near the horizon small
+ * and packed, and they slide past with parallax as the camera moves sideways. They drift with the wind's
+ * direction (+X when there is none) at `speed`, on the game's clock. Thick parts take the `shade` color,
+ * edges facing the sun brighten, and they cover the sun's disc. */
+typedef struct WPE_SkyClouds {
+    float coverage; /* 0..1: how much of the sky they cover (0: no clouds, the default). */
+    float height;   /* Meters above the camera (> 0). */
+    float scale;    /* Meters across a typical cloud (> 0). */
+    float softness; /* 0..1: 0 hard edges, 1 wispy. */
+    float opacity;  /* 0..1: how solid the thickest parts are. */
+    float speed;    /* Meters per second they drift (negative: against the wind). */
+    float fade;     /* Meters away (along the ceiling) where they have dissolved into the sky (> 0). */
+    WPE_Vec3 color; /* Thin parts and sunlit edges. */
+    WPE_Vec3 shade; /* Thick undersides. */
+    WPE_Vec2
+        drift; /* Runtime: how far they have drifted, world X and Z (wpe_sky_clouds_advance); not saved. */
+} WPE_SkyClouds;
+
+/** @return No clouds (coverage 0), with a fair-weather look ready: white over grey-blue, 200 m up, 150 m
+ * across, drifting 8 m/s. @thread_safety Any thread */
+WPE_SkyClouds wpe_sky_clouds_default(void);
+
 typedef struct WPE_SkySettings {
     WPE_SkyMode mode;
     WPE_Vec3 zenith;  /* Straight up. */
@@ -63,6 +86,7 @@ typedef struct WPE_SkySettings {
     float sun_size;
     WPE_Vec3 sun_color;
     float sun_glow;
+    WPE_SkyClouds clouds;
 } WPE_SkySettings;
 
 /** @return The color mode, with a daylight gradient and a warm sun ready for the other modes. @thread_safety
@@ -93,6 +117,11 @@ WPE_WindSettings wpe_wind_default(void);
 /** Moves the wind's clock by `dt` seconds (wrapped after an hour; negative or non-finite dt is ignored).
  * @thread_safety Not thread-safe on the same settings */
 void wpe_wind_advance(WPE_WindSettings* wind, float dt);
+
+/** Moves the clouds `speed` * `dt` meters along the wind's direction (+X when `wind` is NULL or has none),
+ * wrapped where the cloud pattern repeats so the numbers stay small. Negative or non-finite dt is ignored.
+ * @thread_safety Not thread-safe on the same settings */
+void wpe_sky_clouds_advance(WPE_SkyClouds* clouds, const WPE_WindSettings* wind, float speed, float dt);
 
 typedef struct WPE_SceneRenderSettings {
     WPE_Vec3 ambient;

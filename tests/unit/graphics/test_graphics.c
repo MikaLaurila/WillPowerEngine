@@ -1121,6 +1121,95 @@ static bool near_color(WPE_Color a, WPE_Vec3 expected) {
     return true;
 }
 
+/* Pixels of `fb` within 2 per channel of `expected`. */
+static uint32_t count_near(const WPE_Framebuffer* fb, WPE_Vec3 expected) {
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < fb->width * fb->height; ++i)
+        n += near_color(fb->color[i], expected) ? 1u : 0u;
+    return n;
+}
+
+/* Pixels of `fb` within 2 per channel of the same pixel of `frame`. */
+static uint32_t count_near_frame(const WPE_Framebuffer* fb, const WPE_Color* frame) {
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < fb->width * fb->height; ++i) {
+        const WPE_Vec4 c = wpe_color_to_vec4(frame[i]);
+        n += near_color(fb->color[i], wpe_vec3(c.x, c.y, c.z)) ? 1u : 0u;
+    }
+    return n;
+}
+
+static void test_graphics_sky_clouds(void) {
+    WPE_TestAssets t = wpe_test_assets_create(NULL, 0);
+    WPE_Ecs* ecs = make_world(t.assets);
+    WPE_Renderer* renderer = NULL;
+    WPE_TEST_ASSERT_OK(wpe_renderer_create(&(WPE_RendererDesc){.width = 64, .height = 48}, &renderer));
+    WPE_SceneRenderer* sr = NULL;
+    WPE_TEST_ASSERT_OK(wpe_scene_renderer_create(&sr));
+    WPE_SceneRenderSettings settings = wpe_scene_render_settings_default();
+    settings.sky.mode = WPE_SKY_GRADIENT;
+    settings.sky.zenith = settings.sky.horizon = wpe_vec3(0.0f, 0.0f, 1.0f);
+    settings.sky.ground = wpe_vec3(1.0f, 0.0f, 0.0f);
+    settings.default_sun_direction = wpe_vec3(0.0f, -1.0f, 0.0f); /* Overhead: no lit edges, no disc. */
+    WPE_SkyClouds* clouds = &settings.sky.clouds;
+    WPE_TEST_ASSERT(clouds->coverage == 0.0f); /* None by default. */
+    clouds->color = clouds->shade = wpe_vec3(1.0f, 1.0f, 1.0f);
+    clouds->softness = 0.0f;
+    clouds->opacity = 1.0f;
+    const uint32_t all = 64u * 48u;
+
+    const WPE_Entity camera =
+        spawn_camera(ecs, wpe_vec3(0, 0, 0), wpe_quat_from_axis_angle(wpe_vec3(1, 0, 0), WPE_PI * 0.5f));
+    WPE_Transform* transform = wpe_ecs_get_component(ecs, camera, WPE_COMP_TRANSFORM);
+    const WPE_Vec3 white = wpe_vec3(1.0f, 1.0f, 1.0f);
+    WPE_TEST_ASSERT_EQ_UINT(all, count_near(render_sky(renderer, sr, ecs, camera, &settings),
+                                            settings.sky.zenith)); /* Coverage 0: clear. */
+    clouds->coverage = 1.0f;                                       /* Overcast: (nearly) all cloud. */
+    WPE_TEST_ASSERT(count_near(render_sky(renderer, sr, ecs, camera, &settings), white) > all * 95 / 100);
+    clouds->coverage = 0.5f; /* Broken: both. */
+    const WPE_Framebuffer* fb = render_sky(renderer, sr, ecs, camera, &settings);
+    const uint32_t cloudy = count_near(fb, white), clear = count_near(fb, settings.sky.zenith);
+    WPE_TEST_ASSERT_MSG(cloudy > all / 10 && clear > all / 10, "%u cloud, %u clear", cloudy, clear);
+    WPE_Color before[64 * 48];
+    memcpy(before, fb->color, sizeof before);
+
+    /* They sit above the camera: moving sideways slides them. */
+    transform->position.x = 40.0f;
+    WPE_TEST_ASSERT(memcmp(render_sky(renderer, sr, ecs, camera, &settings)->color, before, sizeof before) !=
+                    0);
+    /* The pattern repeats every 256 scales (shifted by a drift of that much, so the camera's float precision
+     * plays no part). */
+    transform->position.x = 0.0f;
+    clouds->drift.x = 256.0f * clouds->scale;
+    WPE_TEST_ASSERT_EQ_UINT(all, count_near_frame(render_sky(renderer, sr, ecs, camera, &settings), before));
+    clouds->drift.x = 0.0f;
+
+    /* Drifting moves them the same way; the camera following the drift sees the same sky. */
+    wpe_sky_clouds_advance(clouds, NULL, 10.0f, 2.0f); /* No wind: toward +X. */
+    WPE_TEST_ASSERT(clouds->drift.x == 20.0f && clouds->drift.y == 0.0f);
+    transform->position.x = 20.0f;
+    WPE_TEST_ASSERT_EQ_UINT(all, count_near_frame(render_sky(renderer, sr, ecs, camera, &settings), before));
+    WPE_WindSettings wind = wpe_wind_default();
+    wind.direction = (WPE_Vec2){.x = 0.0f, .y = -3.0f}; /* Normalized: toward -Z. */
+    wpe_sky_clouds_advance(clouds, &wind, 5.0f, 1.0f);
+    WPE_TEST_ASSERT(clouds->drift.x == 20.0f && clouds->drift.y == -5.0f);
+    wpe_sky_clouds_advance(clouds, &wind, 5.0f, -1.0f); /* Ignored. */
+    WPE_TEST_ASSERT(clouds->drift.y == -5.0f);
+    wpe_sky_clouds_advance(clouds, NULL, 256.0f * clouds->scale, 1.0f); /* Wraps at the period. */
+    WPE_TEST_ASSERT(fabsf(clouds->drift.x - 20.0f) < 0.01f);
+
+    /* Only above the horizon: looking down shows the ground. */
+    clouds->coverage = 1.0f;
+    transform->rotation = wpe_quat_from_axis_angle(wpe_vec3(1, 0, 0), -WPE_PI * 0.5f);
+    fb = render_sky(renderer, sr, ecs, camera, &settings);
+    WPE_TEST_ASSERT(near_color(center_pixel(fb), settings.sky.ground) && count_near(fb, white) == 0);
+
+    wpe_scene_renderer_destroy(sr);
+    wpe_renderer_destroy(renderer);
+    wpe_ecs_destroy(ecs);
+    wpe_test_assets_destroy(&t);
+}
+
 static void test_graphics_sky_gradient_sun_and_occlusion(void) {
     WPE_TestAssets t = wpe_test_assets_create(NULL, 0);
     WPE_Ecs* ecs = make_world(t.assets);
@@ -2808,7 +2897,8 @@ WPE_TEST_MAIN(
     WPE_TEST_CASE(test_graphics_animation_crossfade),
     WPE_TEST_CASE(test_graphics_animation_crossfade_between_clips),
     WPE_TEST_CASE(test_graphics_animation_layer), WPE_TEST_CASE(test_graphics_animation_unkeyed_nodes_rest),
-    WPE_TEST_CASE(test_graphics_sky_gradient_sun_and_occlusion), WPE_TEST_CASE(test_graphics_sky_panorama),
+    WPE_TEST_CASE(test_graphics_sky_gradient_sun_and_occlusion), WPE_TEST_CASE(test_graphics_sky_clouds),
+    WPE_TEST_CASE(test_graphics_sky_panorama),
     WPE_TEST_CASE(test_graphics_instantiate_validates_and_cleans_up),
     WPE_TEST_CASE(test_graphics_material_vertex_shader_skinning),
     WPE_TEST_CASE(test_graphics_material_projected_uvs), WPE_TEST_CASE(test_graphics_shininess_range),

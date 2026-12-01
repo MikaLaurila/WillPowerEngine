@@ -1369,6 +1369,7 @@ static void test_engine_grade_and_zones(void) {
         "               \"env_zone\": {\"shape\": \"sphere\", \"radius\": 5, \"blend\": 0,\n"
         "                            \"sky\": {\"zenith\": [0, 0, 1], \"horizon\": [0, 0, 1], "
         "\"ground\": [0, 0, 1]},\n"
+        "                            \"clouds\": {\"coverage\": 0, \"speed\": 30},\n"
         "                            \"grade\": {\"lut\": null}}},\n"
         "              {\"id\": 3, \"name\": \"hero\", \"transform\": {\"position\": [0, 0, 31]}}]}\n");
     WPE_Engine* engine = NULL;
@@ -1403,9 +1404,15 @@ static void test_engine_grade_and_zones(void) {
     t->position = wpe_vec3(0, 0, 0);
     WPE_TEST_ASSERT_OK(wpe_engine_frame(engine, 1.0 / 30.0));
     WPE_TEST_ASSERT_EQ_UINT(0xFF0000FFu, wpe_renderer_framebuffer(renderer)->color[0]);
-    /* At half strength, halfway between: red and blue mixed, half inverted, comes out gray. */
+    /* At half strength, halfway between: red and blue mixed, half inverted, comes out gray. The clouds
+     * drift at the speed the zone gave them last frame (along the default wind, +X), on the scene's
+     * settings. */
     ((WPE_EnvZone*)wpe_ecs_get_component(ecs, zone, WPE_COMP_ENV_ZONE))->strength = 0.5f;
+    const WPE_SkyClouds* clouds = &wpe_engine_environment(engine)->render.sky.clouds;
+    const float drift = clouds->drift.x;
     WPE_TEST_ASSERT_OK(wpe_engine_frame(engine, 1.0 / 30.0));
+    WPE_TEST_ASSERT_NEAR(1.0, clouds->drift.x - drift, 1e-4);
+    WPE_TEST_ASSERT(clouds->speed == wpe_sky_clouds_default().speed);
     const WPE_Color gray = wpe_renderer_framebuffer(renderer)->color[0];
     for (int c = 0; c < 3; ++c)
         WPE_TEST_ASSERT_NEAR(128, (gray >> (8 * c)) & 0xFFu, 3);

@@ -1,8 +1,8 @@
 /**
  * @file env_zone.h
  * @brief Environment zones: volumes that give an area its own look. Each frame the zones around the camera
- *        blend their settings over the scene's (ambient light, distance fog, height fog, sky colors, the
- *        sun's tint, the color grade and the wind), fading in over a distance outside the volume, so walking
+ *        blend their settings over the scene's (ambient light, distance fog, height fog, sky colors, clouds,
+ * the sun's tint, the color grade and the wind), fading in over a distance outside the volume, so walking
  *        from a meadow into a forge warms and darkens the picture over a few meters.
  *
  * - WPE_COMP_ENV_ZONE (WPE_EnvZone): a box or sphere in the entity's space (its transform places, turns and
@@ -53,6 +53,10 @@ typedef struct WPE_EnvZone {
 
     bool sky_enabled; /* The gradient sky's colors (and the clear color, toward the horizon). */
     WPE_Vec3 sky_zenith, sky_horizon, sky_ground;
+    bool
+        clouds_enabled; /* The sky's clouds: coverage, softness, opacity, speed, color and shade (their
+                           height, scale and fade stay the scene's: blending those would slide the clouds). */
+    WPE_SkyClouds clouds;
 
     bool sun_enabled;
     WPE_Vec3 sun_tint; /* Multiplies the sun's color. */

@@ -107,6 +107,7 @@ struct WPE_Engine {
     WPE_ColorGrader* grader;            /* Mixes the grade with the zones' into one table each frame. */
     WPE_WindSettings look_wind; /* The wind as the last frame's zones blended it (particles drift in it)... */
     bool look_wind_valid;       /* ...once a frame has rendered since the scene loaded. */
+    float look_cloud_speed;     /* The clouds' speed as the same zones blended it (valid with the wind). */
     WPE_Entity zone_focus;      /* Zones blend by its position (WPE_ENTITY_NULL: the camera's). */
     WPE_Session* session;       /* Multiplayer, when started (wpe_engine_net_start). */
     WPE_Replication* replication; /* Networked entities (works with the session). */
@@ -1481,6 +1482,9 @@ static WPE_Result wpe__simulate(WPE_Engine* engine, double real_dt) {
     if (result == WPE_RESULT_OK) wpe_billboard_update(engine->ecs, (float)dt);
     if (result == WPE_RESULT_OK) wpe_surface_update(engine->ecs, (float)dt);
     wpe_wind_advance(&engine->environment.render.wind, (float)dt); /* Game time: it stops with the game. */
+    WPE_SkyClouds* clouds = &engine->environment.render.sky.clouds;
+    wpe_sky_clouds_advance(clouds, &engine->environment.render.wind,
+                           engine->look_wind_valid ? engine->look_cloud_speed : clouds->speed, (float)dt);
     wpe_postfx_advance(engine->environment.postfx, engine->environment.postfx_count, (float)dt);
     /* Before transforms: a slash's head entity moves, and emitters on it emit from there this frame. */
     if (result == WPE_RESULT_OK) wpe_slash_update(engine->ecs, (float)dt);
@@ -1642,6 +1646,7 @@ static const WPE_ColorLut* wpe__current_look(WPE_Engine* engine, WPE_Entity came
         (void)wpe_env_zones_blend(engine->ecs, wpe_vec3(t->world.m[3][0], t->world.m[3][1], t->world.m[3][2]),
                                   out_render, out_clear, &grade, out_haze);
     engine->look_wind = out_render->wind;
+    engine->look_cloud_speed = out_render->sky.clouds.speed;
     engine->look_wind_valid = true;
     return wpe_color_grader_update(engine->grader, engine->assets, &grade);
 }

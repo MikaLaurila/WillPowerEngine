@@ -28,6 +28,12 @@ WPE_EnvZone wpe_env_zone_default(void) {
         .sky_zenith = d.sky.zenith,
         .sky_horizon = d.sky.horizon,
         .sky_ground = d.sky.ground,
+        .clouds = {.coverage = 0.75f, /* Overcast, as a starting point. */
+                   .softness = 0.5f,
+                   .opacity = 0.95f,
+                   .speed = d.sky.clouds.speed,
+                   .color = wpe_vec3(0.85f, 0.86f, 0.88f),
+                   .shade = wpe_vec3(0.45f, 0.47f, 0.52f)},
         .sun_tint = wpe_vec3(1.0f, 1.0f, 1.0f),
         .grade_strength = 1.0f,
         .wind_strength = d.wind.strength,
@@ -171,6 +177,15 @@ static void wpe__apply_zone(const WPE_EnvZone* z, float w, WPE_SceneRenderSettin
         r->sky.horizon = wpe_vec3_lerp(r->sky.horizon, z->sky_horizon, w);
         r->sky.ground = wpe_vec3_lerp(r->sky.ground, z->sky_ground, w);
         *clear = wpe_vec3_lerp(*clear, z->sky_horizon, w);
+    }
+    if (z->clouds_enabled) {
+        WPE_SkyClouds* c = &r->sky.clouds;
+        c->coverage += (z->clouds.coverage - c->coverage) * w;
+        c->softness += (z->clouds.softness - c->softness) * w;
+        c->opacity += (z->clouds.opacity - c->opacity) * w;
+        c->speed += (z->clouds.speed - c->speed) * w;
+        c->color = wpe_vec3_lerp(c->color, z->clouds.color, w);
+        c->shade = wpe_vec3_lerp(c->shade, z->clouds.shade, w);
     }
     if (z->sun_enabled) {
         const WPE_Vec3 tint = r->sun_tinted ? r->sun_tint : wpe_vec3(1.0f, 1.0f, 1.0f);

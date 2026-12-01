@@ -752,11 +752,14 @@ WPE_Result wpe_editor_frame(WPE_Editor* editor, double dt) {
      * and play starts from them). */
     WPE_Result result = editing ? wpe_physics_sync(wpe_engine_physics(editor->engine)) : WPE_RESULT_OK;
     if (result == WPE_RESULT_OK && editing) result = wpe__editor_preview_particles(editor, dt);
-    /* Scrolling textures, water and wind move while editing too (their runtime state is never saved). */
+    /* Scrolling textures, water, wind and clouds move while editing too (their runtime state is never saved).
+     */
     if (editing) {
         wpe_surface_update(wpe_engine_ecs(editor->engine), (float)dt);
-        wpe_wind_advance(&wpe_engine_environment(editor->engine)->render.wind, (float)dt);
         WPE_SceneEnvironment* environment = wpe_engine_environment(editor->engine);
+        wpe_wind_advance(&environment->render.wind, (float)dt);
+        WPE_SkyClouds* clouds = &environment->render.sky.clouds;
+        wpe_sky_clouds_advance(clouds, &environment->render.wind, clouds->speed, (float)dt);
         wpe_postfx_advance(environment->postfx, environment->postfx_count, (float)dt);
     }
     wpe__editor_nav_frame(editor, dt);

@@ -1187,7 +1187,7 @@ WPE_Result wpe_scene_render(WPE_SceneRenderer* sr, WPE_Renderer* renderer, const
     }
     if (result == WPE_RESULT_OK)
         result = wpe__render_sky(renderer, &settings->sky, &view_projection, sun.present, sun.direction, &fog,
-                                 wpe__sky_distance(ecs, camera));
+                                 wpe__sky_distance(ecs, camera), camera_position);
     if (result == WPE_RESULT_OK && (wpe_ecs_component_count(ecs, WPE_COMP_BILLBOARD) > 0 ||
                                     wpe_ecs_component_count(ecs, WPE_COMP_PARTICLES) > 0 ||
                                     wpe_ecs_component_count(ecs, WPE_COMP_TRAIL) > 0 ||

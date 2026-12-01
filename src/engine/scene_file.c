@@ -258,6 +258,21 @@ static void wpe__save_environment(WPE_JsonWriter* w, const WPE_SceneEnvironment*
     wpe__write_number(w, "sun_size", r->sky.sun_size);
     wpe__write_vec3(w, "sun_color", r->sky.sun_color);
     wpe__write_number(w, "sun_glow", r->sky.sun_glow);
+    const WPE_SkyClouds* clouds = &r->sky.clouds;
+    if (all || clouds->coverage > 0.0f) {
+        wpe_json_write_key(w, "clouds");
+        wpe_json_write_object_begin(w);
+        wpe__write_number(w, "coverage", clouds->coverage);
+        wpe__write_number(w, "height", clouds->height);
+        wpe__write_number(w, "scale", clouds->scale);
+        wpe__write_number(w, "softness", clouds->softness);
+        wpe__write_number(w, "opacity", clouds->opacity);
+        wpe__write_number(w, "speed", clouds->speed);
+        wpe__write_number(w, "fade", clouds->fade);
+        wpe__write_vec3(w, "color", clouds->color);
+        wpe__write_vec3(w, "shade", clouds->shade);
+        wpe_json_write_object_end(w);
+    }
     wpe_json_write_object_end(w);
     wpe_json_write_key(w, "shadows");
     wpe_json_write_object_begin(w);
@@ -1102,6 +1117,14 @@ static void wpe__save_env_zone(wpe__Saver* s, WPE_Entity e) {
     wpe__write_vec3(w, "horizon", z->sky_horizon);
     wpe__write_vec3(w, "ground", z->sky_ground);
     wpe_json_write_object_end(w);
+    wpe__zone_section(w, "clouds", z->clouds_enabled);
+    wpe__write_number(w, "coverage", z->clouds.coverage);
+    wpe__write_number(w, "softness", z->clouds.softness);
+    wpe__write_number(w, "opacity", z->clouds.opacity);
+    wpe__write_number(w, "speed", z->clouds.speed);
+    wpe__write_vec3(w, "color", z->clouds.color);
+    wpe__write_vec3(w, "shade", z->clouds.shade);
+    wpe_json_write_object_end(w);
     wpe__zone_section(w, "sun", z->sun_enabled);
     wpe__write_vec3(w, "tint", z->sun_tint);
     wpe_json_write_object_end(w);
@@ -1137,13 +1160,26 @@ static bool wpe__read_height_fog(wpe__Loader* l, const WPE_JsonValue* v, WPE_Hei
            wpe__json_read_vec3(&l->r, v, "color", &h->color);
 }
 
+/* The sky's "clouds" (the keys checked by the caller). */
+static bool wpe__read_clouds(wpe__Loader* l, const WPE_JsonValue* v, WPE_SkyClouds* c) {
+    return wpe__json_read_float(&l->r, v, "coverage", 0, 1, &c->coverage) &&
+           wpe__json_read_float(&l->r, v, "height", 1, 1e5, &c->height) &&
+           wpe__json_read_float(&l->r, v, "scale", 1, 1e5, &c->scale) &&
+           wpe__json_read_float(&l->r, v, "softness", 0, 1, &c->softness) &&
+           wpe__json_read_float(&l->r, v, "opacity", 0, 1, &c->opacity) &&
+           wpe__json_read_float(&l->r, v, "speed", -1000, 1000, &c->speed) &&
+           wpe__json_read_float(&l->r, v, "fade", 1, 1e6, &c->fade) &&
+           wpe__json_read_vec3(&l->r, v, "color", &c->color) &&
+           wpe__json_read_vec3(&l->r, v, "shade", &c->shade);
+}
+
 static bool wpe__load_env_zone(wpe__Loader* l, WPE_Entity e, const WPE_JsonValue* v) {
     WPE_EnvZone z = wpe_env_zone_default();
     uint32_t shape = z.shape;
     double priority = 0.0;
     if (!WPE__JSON_CHECK_OBJECT(&l->r, v, "env_zone", "shape", "size", "radius", "blend", "priority",
-                                "strength", "ambient", "fog", "height_fog", "sky", "sun", "grade", "wind",
-                                "heat_haze") ||
+                                "strength", "ambient", "fog", "height_fog", "sky", "clouds", "sun", "grade",
+                                "wind", "heat_haze") ||
         !wpe__json_read_enum(&l->r, v, "shape", wpe__zone_shapes, WPE__COUNT(wpe__zone_shapes), &shape) ||
         !wpe__json_read_vec3(&l->r, v, "size", &z.size) ||
         !wpe__json_read_float(&l->r, v, "radius", 0, 1e6, &z.radius) ||
@@ -1194,6 +1230,17 @@ static bool wpe__load_env_zone(wpe__Loader* l, WPE_Entity e, const WPE_JsonValue
          !wpe__json_read_vec3(&l->r, section, "zenith", &z.sky_zenith) ||
          !wpe__json_read_vec3(&l->r, section, "horizon", &z.sky_horizon) ||
          !wpe__json_read_vec3(&l->r, section, "ground", &z.sky_ground)))
+        return false;
+    section = wpe_json_get(v, "clouds");
+    if (section && (!WPE__JSON_CHECK_OBJECT(&l->r, section, "clouds", "enabled", "coverage", "softness",
+                                            "opacity", "speed", "color", "shade") ||
+                    !wpe__zone_enabled(l, section, &z.clouds_enabled) ||
+                    !wpe__json_read_float(&l->r, section, "coverage", 0, 1, &z.clouds.coverage) ||
+                    !wpe__json_read_float(&l->r, section, "softness", 0, 1, &z.clouds.softness) ||
+                    !wpe__json_read_float(&l->r, section, "opacity", 0, 1, &z.clouds.opacity) ||
+                    !wpe__json_read_float(&l->r, section, "speed", -1000, 1000, &z.clouds.speed) ||
+                    !wpe__json_read_vec3(&l->r, section, "color", &z.clouds.color) ||
+                    !wpe__json_read_vec3(&l->r, section, "shade", &z.clouds.shade)))
         return false;
     section = wpe_json_get(v, "sun");
     if (section && (!WPE__JSON_CHECK_OBJECT(&l->r, section, "sun", "enabled", "tint") ||
@@ -1260,7 +1307,7 @@ static bool wpe__load_sky(wpe__Loader* l, const WPE_JsonValue* v, WPE_SceneEnvir
     WPE_SkySettings* sky = &env->render.sky;
     uint32_t mode = sky->mode;
     if (!WPE__JSON_CHECK_OBJECT(&l->r, v, "sky", "mode", "zenith", "horizon", "ground", "curve", "image",
-                                "rotation", "sun_size", "sun_color", "sun_glow") ||
+                                "rotation", "sun_size", "sun_color", "sun_glow", "clouds") ||
         !wpe__json_read_enum(&l->r, v, "mode", wpe__sky_modes, WPE__COUNT(wpe__sky_modes), &mode) ||
         !wpe__json_read_vec3(&l->r, v, "zenith", &sky->zenith) ||
         !wpe__json_read_vec3(&l->r, v, "horizon", &sky->horizon) ||
@@ -1270,6 +1317,11 @@ static bool wpe__load_sky(wpe__Loader* l, const WPE_JsonValue* v, WPE_SceneEnvir
         !wpe__json_read_float(&l->r, v, "sun_size", 0.0f, 45.0f, &sky->sun_size) ||
         !wpe__json_read_vec3(&l->r, v, "sun_color", &sky->sun_color) ||
         !wpe__json_read_float(&l->r, v, "sun_glow", 0.0f, 1.0f, &sky->sun_glow))
+        return false;
+    const WPE_JsonValue* clouds = wpe_json_get(v, "clouds");
+    if (clouds && (!WPE__JSON_CHECK_OBJECT(&l->r, clouds, "clouds", "coverage", "height", "scale", "softness",
+                                           "opacity", "speed", "fade", "color", "shade") ||
+                   !wpe__read_clouds(l, clouds, &sky->clouds)))
         return false;
     sky->mode = (WPE_SkyMode)mode;
     const WPE_JsonValue* image = wpe_json_get(v, "image");

@@ -335,6 +335,10 @@ static void test_environment_zones_blend(void) {
     red.sun_tint = wpe_vec3(1, 0.5f, 0.5f);
     red.wind_enabled = true;
     red.wind_strength = 2.0f;
+    red.clouds_enabled = true;
+    red.clouds.coverage = 0.8f;
+    red.clouds.speed = 20.0f;
+    red.clouds.shade = wpe_vec3(0, 0, 0);
     red.heat_haze_enabled = true;
     red.heat_haze.strength_pixels = 3.0f;
     red.heat_haze.size_pixels = 20.0f;
@@ -358,6 +362,12 @@ static void test_environment_zones_blend(void) {
     WPE_TEST_ASSERT(render.sun_tinted);
     assert_color(wpe_vec3(1, 0.5f, 0.5f), render.sun_tint, 1e-6);
     WPE_TEST_ASSERT_NEAR(2.0, render.wind.strength, 1e-6);
+    /* Clouds: the zone's coverage, speed and colors; height and scale stay the scene's. */
+    WPE_TEST_ASSERT_NEAR(0.8, render.sky.clouds.coverage, 1e-6);
+    WPE_TEST_ASSERT_NEAR(20.0, render.sky.clouds.speed, 1e-5);
+    assert_color(wpe_vec3(0, 0, 0), render.sky.clouds.shade, 1e-6);
+    WPE_TEST_ASSERT(render.sky.clouds.height == base.sky.clouds.height &&
+                    render.sky.clouds.scale == base.sky.clouds.scale);
     WPE_TEST_ASSERT_EQ_UINT(1, grade.count);
     WPE_TEST_ASSERT_NEAR(0.5, grade.weights[0], 1e-5);
 
@@ -366,7 +376,8 @@ static void test_environment_zones_blend(void) {
     grade = (WPE_ColorGradeMix){0};
     WPE_HeatHazeParams haze = {.time = 7.0f};
     WPE_TEST_ASSERT_EQ_UINT(1, wpe_env_zones_blend(ecs, wpe_vec3(-6, 0, 0), &render, &clear, &grade, &haze));
-    WPE_TEST_ASSERT_NEAR(1.5, haze.strength_pixels, 1e-5); /* Fading in, with the zone's ripples... */
+    WPE_TEST_ASSERT_NEAR(0.4, render.sky.clouds.coverage, 1e-5); /* Half the way from none. */
+    WPE_TEST_ASSERT_NEAR(1.5, haze.strength_pixels, 1e-5);       /* Fading in, with the zone's ripples... */
     WPE_TEST_ASSERT_NEAR(20.0, haze.size_pixels, 0);
     WPE_TEST_ASSERT_NEAR(7.0, haze.time, 0); /* ...on the clock it was given. */
     WPE_TEST_ASSERT_NEAR(20.0, render.fog.start, 1e-4);

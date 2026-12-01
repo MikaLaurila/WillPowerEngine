@@ -2907,6 +2907,22 @@ static int wpe__api_set_sky(lua_State* L) {
     sky.sun_size = wpe__field_ranged(L, 1, "set_sky", "sun_size", 0.0f, 45.0f, sky.sun_size);
     sky.sun_color = wpe__field_vec3(L, 1, "sun_color", sky.sun_color);
     sky.sun_glow = wpe__field_ranged(L, 1, "set_sky", "sun_glow", 0.0f, 1.0f, sky.sun_glow);
+    lua_getfield(L, 1, "clouds");
+    if (!lua_isnil(L, -1)) {
+        luaL_argcheck(L, lua_istable(L, -1), 1, "set_sky: 'clouds' must be a table");
+        const int at = lua_gettop(L);
+        WPE_SkyClouds* c = &sky.clouds;
+        c->coverage = wpe__field_ranged(L, at, "set_sky", "coverage", 0.0f, 1.0f, c->coverage);
+        c->height = wpe__field_ranged(L, at, "set_sky", "height", 1.0f, 1e5f, c->height);
+        c->scale = wpe__field_ranged(L, at, "set_sky", "scale", 1.0f, 1e5f, c->scale);
+        c->softness = wpe__field_ranged(L, at, "set_sky", "softness", 0.0f, 1.0f, c->softness);
+        c->opacity = wpe__field_ranged(L, at, "set_sky", "opacity", 0.0f, 1.0f, c->opacity);
+        c->speed = wpe__field_ranged(L, at, "set_sky", "speed", -1000.0f, 1000.0f, c->speed);
+        c->fade = wpe__field_ranged(L, at, "set_sky", "fade", 1.0f, 1e6f, c->fade);
+        c->color = wpe__field_vec3(L, at, "color", c->color);
+        c->shade = wpe__field_vec3(L, at, "shade", c->shade);
+    }
+    lua_pop(L, 1);
     settings->sky = sky;
     return 0;
 }
@@ -2934,6 +2950,23 @@ static int wpe__api_get_sky(lua_State* L) {
     lua_setfield(L, -2, "sun_size");
     lua_pushnumber(L, sky.sun_glow);
     lua_setfield(L, -2, "sun_glow");
+    const WPE_SkyClouds* c = &sky.clouds;
+    lua_createtable(L, 0, 9);
+    const struct {
+        const char* key;
+        float value;
+    } numbers[] = {{"coverage", c->coverage}, {"height", c->height},   {"scale", c->scale},
+                   {"softness", c->softness}, {"opacity", c->opacity}, {"speed", c->speed},
+                   {"fade", c->fade}};
+    for (size_t i = 0; i < sizeof numbers / sizeof numbers[0]; ++i) {
+        lua_pushnumber(L, numbers[i].value);
+        lua_setfield(L, -2, numbers[i].key);
+    }
+    wpe__push_vec3(L, c->color);
+    lua_setfield(L, -2, "color");
+    wpe__push_vec3(L, c->shade);
+    lua_setfield(L, -2, "shade");
+    lua_setfield(L, -2, "clouds");
     return 1;
 }
 

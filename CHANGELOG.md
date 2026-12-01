@@ -5,6 +5,12 @@ All notable changes to WillPowerEngine are recorded here. Backward-incompatible 
 ## [Unreleased]
 
 ### Added
+- Clouds: the sky's `clouds` (gradient and panorama skies) lay a layer of drifting clouds on a ceiling above
+  the camera, with perspective (big overhead, packed toward the horizon) and parallax as the camera moves.
+  They drift with the wind's direction at their own `speed`, their thick parts darken, edges facing the sun
+  light up and the sun shines through thin parts. `coverage` (0 none .. 1 overcast), `height`, `scale`,
+  `softness`, `opacity`, `speed`, `fade`, `color`, `shade`. Environment zones have a `clouds` part (an
+  overcast or stormy area); `wpe.set_sky({clouds = {...}})`. C: `WPE_SkyClouds`, `wpe_sky_clouds_advance`.
 - Falling leaves: particle emitters can `tumble` (each particle flips over at its own rate, edge-on and
   back), drift in the scene's `wind` and gusts (as zones make it), `land` at a ground height (`land_y`) and
   lie there, and show a `random_frame` of their sprite sheet each. The sample project has a leaf sheet
