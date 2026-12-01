@@ -434,6 +434,7 @@ static wpe__AssetKind wpe__field_asset_kind(const char* component, const char* k
         {"sprite", "image", WPE__ASSET_IMAGE},    {"billboard", "image", WPE__ASSET_IMAGE},
         {"particles", "image", WPE__ASSET_IMAGE}, {"sky", "image", WPE__ASSET_IMAGE},
         {"text", "font", WPE__ASSET_IMAGE},       {"script", "path", WPE__ASSET_SCRIPT},
+        {"grade", "lut", WPE__ASSET_IMAGE},       {"env_zone", "lut", WPE__ASSET_IMAGE},
     };
     for (size_t i = 0; i < sizeof table / sizeof table[0]; ++i) {
         if (strcmp(table[i].component, component) == 0 && strcmp(table[i].key, key) == 0)
@@ -557,6 +558,7 @@ static const char* const* wpe__choices(const char* component, const char* key, u
                                                   "disk_edge", "line",   "curve", "sphere_edge"};
     static const char* const skies[] = {"color", "gradient", "panorama"};
     static const char* const texture_filters[] = {"material", "nearest", "bilinear", "three_point"};
+    static const char* const zone_shapes[] = {"box", "sphere"};
     const struct {
         const char* component;
         const char* key;
@@ -579,6 +581,8 @@ static const char* const* wpe__choices(const char* component, const char* key, u
         {"particles", "shape", particle_shapes, 9},
         {"trail", "blend", billboard_blends, 3},
         {"slash", "blend", billboard_blends, 3},
+        {"env_zone", "shape", zone_shapes, 2},
+        {"env_zone", "mode", fogs, 3}, /* A zone's sections keep the zone's name (wpe__draw_value). */
     };
     for (size_t i = 0; i < sizeof table / sizeof table[0]; ++i) {
         if (strcmp(table[i].component, component) == 0 && strcmp(table[i].key, key) == 0) {
@@ -592,9 +596,9 @@ static const char* const* wpe__choices(const char* component, const char* key, u
 /* Optional asset references (null when there is none), by component and key. */
 static bool wpe__is_asset_key(const char* component, const char* key) {
     static const char* const table[][2] = {
-        {"mesh", "model"},         {"animator", "model"},  {"collider", "model"},
-        {"audio_source", "sound"}, {"sprite", "image"},    {"text", "font"},
-        {"billboard", "image"},    {"particles", "image"}, {"sky", "image"}};
+        {"mesh", "model"},   {"animator", "model"}, {"collider", "model"},  {"audio_source", "sound"},
+        {"sprite", "image"}, {"text", "font"},      {"billboard", "image"}, {"particles", "image"},
+        {"sky", "image"},    {"grade", "lut"},      {"env_zone", "lut"}};
     for (size_t i = 0; i < sizeof table / sizeof table[0]; ++i) {
         if (strcmp(table[i][0], component) == 0 && strcmp(table[i][1], key) == 0) return true;
     }
@@ -2860,10 +2864,10 @@ static void wpe__ui_inspector(WPE_EditorUi* ui) {
         wpe__ui_entity_command(ui, "fit_collider", entity);
     /* Adding a component: those needing an asset take the path typed here. */
     static const char* const addable[] = {
-        "transform",  "mesh",     "camera",    "light",     "billboard",    "particles",
-        "rigidbody",  "collider", "character", "nav_agent", "nav_obstacle", "audio_source",
-        "ui",         "sprite",   "text",      "button",    "toggle",       "slider",
-        "text_input", "trail",    "slash",     "water",     "net",          "script"};
+        "transform", "mesh",      "camera",    "light",        "billboard",    "particles", "rigidbody",
+        "collider",  "character", "nav_agent", "nav_obstacle", "audio_source", "ui",        "sprite",
+        "text",      "button",    "toggle",    "slider",       "text_input",   "trail",     "slash",
+        "water",     "env_zone",  "net",       "script"};
     igSetNextItemWidth(-1.0f);
     igInputText("##asset_path", ui->add_path, sizeof ui->add_path, 0, NULL, NULL);
     (void)wpe__asset_drop(WPE__ASSET_ANY, ui->add_path,
@@ -2936,6 +2940,23 @@ static void wpe__ui_environment(WPE_EditorUi* ui) {
     igPopItemWidth();
     if (changed) wpe__ui_apply_edit(ui, WPE_ENTITY_NULL, "environment", root, &edit);
     wpe_json_free(doc);
+    /* A starting point for a grade: graded in an image editor, then named in "grade" or a zone. */
+    if (igButton("Write a neutral LUT", (ImVec2_c){0, 0})) {
+        char path[64] = "luts/neutral.png";
+        const WPE_Vfs* vfs = wpe_engine_vfs(wpe_editor_engine(ui->editor));
+        for (int i = 2; wpe_vfs_exists(vfs, path) && i < 100; ++i)
+            snprintf(path, sizeof path, "luts/neutral_%d.png", i);
+        WPE_JsonWriter* w = wpe__ui_begin("neutral_lut");
+        if (w) {
+            wpe_json_write_key(w, "path");
+            wpe_json_write_string(w, path);
+            wpe__ui_send(ui, w);
+        }
+    }
+    if (igIsItemHovered(0))
+        igSetTooltip(
+            "Writes luts/neutral.png (32 squares of 32x32): grade it together with a screenshot in an "
+            "image editor, then use it as the grade's \"lut\" or a zone's");
     igEnd();
 }
 

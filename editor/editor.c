@@ -3,12 +3,14 @@
  * log of recent messages. Commands live in editor_commands.c.
  */
 #define WPE_LOG_MODULE "editor"
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
 #include "core/alloc.h"
 #include "core/debug.h"
 #include "editor/editor_internal.h"
+#include "graphics/env_zone.h"
 #include "graphics/graphics.h"
 #include "platform/platform.h"
 #include "scene/scene.h"
@@ -656,6 +658,72 @@ static void wpe__editor_draw_probe(WPE_EngineLineFn line, void* line_data, void*
              line_data);
 }
 
+/* A zone's outline through its world matrix: its shape grown by `grow` meters (roughly, under a scaled
+ * transform), so the blend distance shows as a second, dimmer outline. */
+static void wpe__editor_zone_outline(const WPE_EnvZone* zone, const WPE_Mat4* world, float grow,
+                                     uint32_t color, WPE_EngineLineFn line, void* line_data) {
+    WPE_Vec3 scale;
+    for (int i = 0; i < 3; ++i) {
+        const float length = wpe_vec3_length(wpe_vec3(world->m[i][0], world->m[i][1], world->m[i][2]));
+        scale.v[i] = length > 1e-6f ? length : 1.0f;
+    }
+    if (zone->shape == WPE_ENV_ZONE_SPHERE) {
+        enum { SEGMENTS = 32 };
+        for (int axis = 0; axis < 3; ++axis) {
+            WPE_Vec3 previous = {0};
+            for (int k = 0; k <= SEGMENTS; ++k) {
+                const float angle = (float)k * 2.0f * WPE_PI / (float)SEGMENTS;
+                WPE_Vec3 local = wpe_vec3(0, 0, 0);
+                local.v[(axis + 1) % 3] = cosf(angle) * (zone->radius + grow / scale.v[(axis + 1) % 3]);
+                local.v[(axis + 2) % 3] = sinf(angle) * (zone->radius + grow / scale.v[(axis + 2) % 3]);
+                const WPE_Vec3 point = wpe_mat4_transform_point(world, local);
+                if (k > 0) line(previous, point, color, line_data);
+                previous = point;
+            }
+        }
+        return;
+    }
+    WPE_Vec3 corners[8];
+    for (int k = 0; k < 8; ++k) {
+        WPE_Vec3 local;
+        for (int i = 0; i < 3; ++i) {
+            const float half = 0.5f * zone->size.v[i] + grow / scale.v[i];
+            local.v[i] = (k >> i) & 1 ? half : -half;
+        }
+        corners[k] = wpe_mat4_transform_point(world, local);
+    }
+    for (int k = 0; k < 8; ++k) {
+        for (int i = 0; i < 3; ++i) {
+            const int other = k | (1 << i);
+            if (other != k) line(corners[k], corners[other], color, line_data);
+        }
+    }
+}
+
+/* Edit mode's extra lines: the navigation test path, and the outlines of the selected zones. */
+static void wpe__editor_draw_extras(WPE_EngineLineFn line, void* line_data, void* user_data) {
+    const WPE_Editor* editor = user_data;
+    if (editor->nav_probe_count > 1) wpe__editor_draw_probe(line, line_data, user_data);
+    const WPE_Ecs* ecs = wpe_engine_ecs(editor->engine);
+    for (uint32_t i = 0; i < editor->selected_count; ++i) {
+        const WPE_Entity e = editor->selected[i];
+        const WPE_EnvZone* zone = wpe_ecs_get_component(ecs, e, WPE_COMP_ENV_ZONE);
+        const WPE_Transform* t = wpe_ecs_get_component(ecs, e, WPE_COMP_TRANSFORM);
+        if (!zone || !t) continue;
+        wpe__editor_zone_outline(zone, &t->world, 0.0f, 0x40E0C8u, line, line_data);
+        if (zone->blend > 0.0f)
+            wpe__editor_zone_outline(zone, &t->world, zone->blend, 0x2A7A70u, line, line_data);
+    }
+}
+
+/* Whether a selected entity has a zone (its outline is drawn). */
+static bool wpe__editor_zone_selected(const WPE_Editor* editor) {
+    for (uint32_t i = 0; i < editor->selected_count; ++i)
+        if (wpe_ecs_has_component(wpe_engine_ecs(editor->engine), editor->selected[i], WPE_COMP_ENV_ZONE))
+            return true;
+    return false;
+}
+
 /* Edit mode with the navigation view on: the grid follows the edits, once they rest for a moment (dragging
  * a wall doesn't rebuild every frame). Turning the view on shows a current grid at once. */
 static void wpe__editor_nav_frame(WPE_Editor* editor, double dt) {
@@ -692,14 +760,15 @@ WPE_Result wpe_editor_frame(WPE_Editor* editor, double dt) {
         wpe_postfx_advance(environment->postfx, environment->postfx_count, (float)dt);
     }
     wpe__editor_nav_frame(editor, dt);
-    const bool probe = editing && editor->nav_probe_count > 1;
+    const bool extras = editing && !editor->view.view_2d &&
+                        (editor->nav_probe_count > 1 || wpe__editor_zone_selected(editor));
     wpe_engine_set_debug_draw(
         editor->engine, &(WPE_EngineDebugDraw){.physics = editor->view.physics,
                                                .grid = editor->view.grid && editing && !editor->view.view_2d,
                                                .grid_spacing = editor->view.grid_spacing,
                                                .network = editor->view.network,
                                                .navigation = editor->view.navigation && !editor->view.view_2d,
-                                               .extra_lines = probe ? wpe__editor_draw_probe : NULL,
+                                               .extra_lines = extras ? wpe__editor_draw_extras : NULL,
                                                .extra_lines_user_data = editor});
     const WPE_Result frame = wpe_engine_frame(editor->engine, dt);
     if (result == WPE_RESULT_OK) result = frame;

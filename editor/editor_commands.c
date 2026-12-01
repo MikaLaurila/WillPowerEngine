@@ -11,6 +11,7 @@
 
 #include "core/alloc.h"
 #include "editor/editor_internal.h"
+#include "graphics/color_grade.h"
 #include "graphics/graphics.h"
 #include "platform/platform.h"
 #include "scene/scene.h"
@@ -63,30 +64,17 @@ static const char* wpe__string_arg(const wpe__Call* call, const char* key) {
 /* ---- Queries ---------------------------------------------------------------------------------------- */
 
 static const char* const wpe__component_keys[] = {
-    "transform", "mesh",     "camera",    "light",     "billboard",    "particles",    "animator",
-    "rigidbody", "collider", "character", "nav_agent", "nav_obstacle", "audio_source", "ui",
-    "sprite",    "text",     "button",    "toggle",    "slider",       "text_input",   "script"};
-static const WPE_ComponentType wpe__component_types[] = {WPE_COMP_TRANSFORM,
-                                                         WPE_COMP_MESH,
-                                                         WPE_COMP_CAMERA,
-                                                         WPE_COMP_LIGHT,
-                                                         WPE_COMP_BILLBOARD,
-                                                         WPE_COMP_PARTICLES,
-                                                         WPE_COMP_ANIMATOR,
-                                                         WPE_COMP_PHYSICS_RIGIDBODY,
-                                                         WPE_COMP_PHYSICS_COLLIDER,
-                                                         WPE_COMP_CHARACTER,
-                                                         WPE_COMP_NAV_AGENT,
-                                                         WPE_COMP_NAV_OBSTACLE,
-                                                         WPE_COMP_AUDIO_SOURCE,
-                                                         WPE_COMP_UI,
-                                                         WPE_COMP_SPRITE,
-                                                         WPE_COMP_TEXT,
-                                                         WPE_COMP_BUTTON,
-                                                         WPE_COMP_TOGGLE,
-                                                         WPE_COMP_SLIDER,
-                                                         WPE_COMP_TEXT_INPUT,
-                                                         WPE_COMP_SCRIPT};
+    "transform",    "mesh",       "camera",   "light",     "billboard", "particles",
+    "animator",     "rigidbody",  "collider", "character", "nav_agent", "nav_obstacle",
+    "audio_source", "ui",         "sprite",   "text",      "button",    "toggle",
+    "slider",       "text_input", "env_zone", "script"};
+static const WPE_ComponentType wpe__component_types[] = {
+    WPE_COMP_TRANSFORM,        WPE_COMP_MESH,      WPE_COMP_CAMERA,    WPE_COMP_LIGHT,
+    WPE_COMP_BILLBOARD,        WPE_COMP_PARTICLES, WPE_COMP_ANIMATOR,  WPE_COMP_PHYSICS_RIGIDBODY,
+    WPE_COMP_PHYSICS_COLLIDER, WPE_COMP_CHARACTER, WPE_COMP_NAV_AGENT, WPE_COMP_NAV_OBSTACLE,
+    WPE_COMP_AUDIO_SOURCE,     WPE_COMP_UI,        WPE_COMP_SPRITE,    WPE_COMP_TEXT,
+    WPE_COMP_BUTTON,           WPE_COMP_TOGGLE,    WPE_COMP_SLIDER,    WPE_COMP_TEXT_INPUT,
+    WPE_COMP_ENV_ZONE,         WPE_COMP_SCRIPT};
 static_assert(sizeof wpe__component_keys / sizeof wpe__component_keys[0] ==
                   sizeof wpe__component_types / sizeof wpe__component_types[0],
               "one type per component key");
@@ -532,6 +520,40 @@ static WPE_Result wpe__cmd_new_script(wpe__Call* call) {
     snprintf(call->editor->open_script, sizeof call->editor->open_script, "%s", path);
     call->editor->open_script_line = 0;
     call->editor->open_script_column = 0;
+    wpe_json_write_object_begin(call->w);
+    wpe_json_write_key(call->w, "path");
+    wpe_json_write_string(call->w, path);
+    wpe_json_write_object_end(call->w);
+    return WPE_RESULT_OK;
+}
+
+/* A neutral color grading LUT (graphics/color_grade.h) to grade in an image editor. */
+static WPE_Result wpe__cmd_neutral_lut(wpe__Call* call) {
+    const char* path = wpe__string_arg(call, "path");
+    const double size = wpe_json_number(wpe_json_get(call->args, "size"), 32.0);
+    if (!path || !wpe_vfs_path_is_valid(path) || !wpe__ends_with(path, ".png"))
+        return wpe__null(call, wpe__fail(call, WPE_RESULT_ERROR_INVALID_ARG,
+                                         "\"path\" must be the asset path of a .png image"));
+    if (!(size >= 2.0 && size <= WPE_COLOR_LUT_MAX_SOURCE) || size != floor(size))
+        return wpe__null(call, wpe__fail(call, WPE_RESULT_ERROR_INVALID_ARG, "\"size\" must be 2..%u",
+                                         WPE_COLOR_LUT_MAX_SOURCE));
+    if (wpe_vfs_exists(wpe_engine_vfs(call->editor->engine), path))
+        return wpe__null(call, wpe__fail(call, WPE_RESULT_ERROR_INVALID_ARG, "'%s' already exists", path));
+    char os_path[2048], folder[2048];
+    if (snprintf(os_path, sizeof os_path, "%s/%s", call->editor->project_dir, path) >= (int)sizeof os_path)
+        return wpe__null(call, wpe__fail(call, WPE_RESULT_ERROR_INVALID_ARG, "the path is too long"));
+    memcpy(folder, os_path, sizeof folder);
+    char* slash = strrchr(folder, '/');
+    if (slash) *slash = '\0';
+    const uint32_t n = (uint32_t)size;
+    uint32_t* pixels = wpe_alloc((size_t)n * n * n * sizeof *pixels);
+    if (!pixels) return wpe__null(call, WPE_RESULT_ERROR_OUT_OF_MEMORY);
+    (void)wpe_color_lut_neutral_pixels(n, pixels); /* The size was checked. */
+    WPE_Result result = wpe_directory_create(folder);
+    if (result == WPE_RESULT_OK) result = wpe_image_save_png(os_path, n * n, n, pixels);
+    wpe_free(pixels);
+    if (result != WPE_RESULT_OK) return wpe__null(call, wpe__fail(call, result, "cannot write '%s'", path));
+    wpe_log_info("saved %s", path);
     wpe_json_write_object_begin(call->w);
     wpe_json_write_key(call->w, "path");
     wpe_json_write_string(call->w, path);
@@ -2444,6 +2466,9 @@ static const struct {
     {"new_script", wpe__cmd_new_script,
      "{path, template = \"behavior\"|\"physics\"|\"ui\"|\"module\"} -> {path}: a script from a template, "
      "opened in the Script panel (refused when the file exists)"},
+    {"neutral_lut", wpe__cmd_neutral_lut,
+     "{path, size = 32} -> {path}: write a neutral color grading LUT (size*size by size pixels) to grade in "
+     "an image editor (refused when the file exists)"},
     {"reload_assets", wpe__cmd_reload_assets,
      "{} -> {reloaded}: load again the models, images and sounds whose files changed (in edit mode the scene "
      "is rebuilt to show them; ids change). Hot reload does it twice a second, and play always does"},

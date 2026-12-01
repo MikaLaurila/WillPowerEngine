@@ -6,6 +6,7 @@
 #include "core/log.h"
 #include "graphics/anim_states.h"
 #include "graphics/billboard_internal.h"
+#include "graphics/env_zone_internal.h"
 
 /* ---- Hooks ---------------------------------------------------------------------------------------- */
 
@@ -172,6 +173,13 @@ WPE_Result wpe_graphics_register_components(WPE_Ecs* ecs, WPE_AssetManager* asse
           .alignment = alignof(WPE_AnimStates),
           .on_add = wpe__anim_states_on_add,
           .on_remove = wpe__anim_states_on_remove}},
+        {WPE_COMP_ENV_ZONE,
+         {.name = "EnvZone",
+          .size = sizeof(WPE_EnvZone),
+          .alignment = alignof(WPE_EnvZone),
+          .on_add = wpe__env_zone_on_add,
+          .on_remove = wpe__env_zone_on_remove,
+          .hook_user_data = assets}},
     };
     for (size_t i = 0; i < sizeof components / sizeof components[0]; ++i) {
         const WPE_Result result = wpe_ecs_register_component(ecs, components[i].type, &components[i].desc);

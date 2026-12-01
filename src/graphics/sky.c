@@ -30,6 +30,8 @@ typedef struct wpe__SkyUniforms {
     float cos_edge, cos_core; /* The disc fades from its edge to 80 % of its radius. */
     WPE_Vec3 sun_color;
     float glow;
+    WPE_FogParams fog; /* Its height fog only. */
+    float distance;
 } wpe__SkyUniforms;
 
 typedef struct wpe__SkyVertex {
@@ -93,6 +95,10 @@ static bool wpe__sky_fs(const void* uniforms, const WPE_FragmentInput* in, WPE_V
         }
         color = wpe_vec3_lerp(color, u->sun_color, wpe__smoothstep(u->cos_edge, u->cos_core, facing));
     }
+    if (u->fog.height.density > 0.0f) {
+        const float mist = wpe_height_fog_factor(&u->fog, u->distance, u->fog.camera_y + d.y * u->distance);
+        color = wpe_vec3_lerp(color, u->fog.height.color, mist);
+    }
     *out_color = wpe_vec4(color.x, color.y, color.z, 1.0f);
     return true;
 }
@@ -101,7 +107,8 @@ static const WPE_ShaderProgram wpe__sky_program = {
     .vertex = wpe__sky_vs, .fragment = wpe__sky_fs, .varying_count = 3};
 
 WPE_Result wpe__render_sky(WPE_Renderer* renderer, const WPE_SkySettings* sky,
-                           const WPE_Mat4* view_projection, bool has_sun, WPE_Vec3 sun_direction) {
+                           const WPE_Mat4* view_projection, bool has_sun, WPE_Vec3 sun_direction,
+                           const WPE_FogParams* fog, float distance) {
     if (sky->mode == WPE_SKY_COLOR || (sky->mode == WPE_SKY_PANORAMA && !sky->panorama)) return WPE_RESULT_OK;
     wpe__SkyUniforms u = {
         .mode = sky->mode,
@@ -115,6 +122,8 @@ WPE_Result wpe__render_sky(WPE_Renderer* renderer, const WPE_SkySettings* sky,
         .to_sun = wpe_vec3_scale(wpe_vec3_normalize(sun_direction), -1.0f),
         .sun_color = sky->sun_color,
         .glow = sky->sun_glow,
+        .fog = *fog,
+        .distance = distance,
     };
     if (!wpe_mat4_inverse(view_projection, &u.inverse_view_projection))
         return WPE_RESULT_OK; /* Degenerate. */

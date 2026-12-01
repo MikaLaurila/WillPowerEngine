@@ -1,6 +1,7 @@
 #include "wpe_test.h"
 #include "wpe_test_assets.h"
 
+#include <math.h>
 #include <stdio.h>
 
 #include "assets/procedural.h"
@@ -262,6 +263,67 @@ static void test_lighting_fog_and_default_sun(void) {
         (WPE_FogParams){.mode = WPE_FOG_LINEAR, .color = wpe_vec3(1, 0, 0), .start = 0.0f, .end = 1.0f};
     fb = render_scene(&s, &settings, NULL);
     WPE_TEST_ASSERT_EQ_UINT(0xFFFF0000u, fb->color[(S / 2) * S + S / 2]);
+    scene_free(&s);
+}
+
+static void test_lighting_height_fog(void) {
+    /* The mist along a line of sight: level lines inside the layer see its full density, as exponential fog;
+     * lines high above it see almost none; a camera above sees low ground through more mist than high
+     * ground. */
+    WPE_FogParams fog = {
+        .height = {.density = 0.5f, .height = 1.0f, .falloff = 0.5f, .color = wpe_vec3(1, 1, 1)}};
+    wpe_fog_set_camera(&fog, 0.0f);
+    WPE_TEST_ASSERT_NEAR(1.0 - exp(-0.5 * 4.0), wpe_height_fog_factor(&fog, 4.0f, 0.0f), 1e-4);
+    WPE_TEST_ASSERT_NEAR(0.0, wpe_height_fog_factor(&fog, 0.0f, 0.0f), 0);
+    wpe_fog_set_camera(&fog, 20.0f);
+    WPE_TEST_ASSERT(wpe_height_fog_factor(&fog, 10.0f, 20.0f) < 1e-6f);
+    const float low = wpe_height_fog_factor(&fog, 20.0f, 0.0f),
+                high = wpe_height_fog_factor(&fog, 18.0f, 2.0f);
+    WPE_TEST_ASSERT_MSG(low > high && high > 0.0f, "low %g high %g", (double)low, (double)high);
+    /* Straight down through the layer: 1 m below its top at density 0.5, plus the thin part above it, which
+     * adds up to falloff (0.5) meters of full density: 1.5 m at 0.5 in all. */
+    WPE_TEST_ASSERT_NEAR(1.0 - exp(-0.5 * 1.5), low, 1e-4);
+    /* No density: none, whatever the rest. */
+    fog.height.density = 0.0f;
+    WPE_TEST_ASSERT_NEAR(0.0, wpe_height_fog_factor(&fog, 100.0f, -50.0f), 0);
+
+    /* Rendered: ground under a dense layer, seen from above it, turns toward the mist's color, and so do
+     * particles' and billboards' pixels (they share the fog). Without it, the ground stays as lit. */
+    TestScene s;
+    scene_init(&s);
+    add_model(&s, make_ground(400.0f, 4), wpe_vec3(0, 0, 0));
+    add_top_camera(&s, 6.0f);
+    WPE_SceneRenderSettings settings = dark_settings();
+    settings.ambient = wpe_vec3(1, 1, 1);
+    const WPE_Vec4 plain = wpe_color_to_vec4(render_scene(&s, &settings, NULL)->color[(S / 2) * S + S / 2]);
+    settings.fog.height =
+        (WPE_HeightFog){.density = 4.0f, .height = 1.0f, .falloff = 0.2f, .color = wpe_vec3(1, 0, 0)};
+    const WPE_Vec4 misted = wpe_color_to_vec4(render_scene(&s, &settings, NULL)->color[(S / 2) * S + S / 2]);
+    WPE_TEST_ASSERT_MSG(misted.x > 0.9f && misted.y < 0.2f && plain.y > 0.9f, "plain %g %g, misted %g %g",
+                        (double)plain.x, (double)plain.y, (double)misted.x, (double)misted.y);
+    scene_free(&s);
+}
+
+static void test_lighting_sun_tint(void) {
+    /* A tint multiplies the sun's light (environment zones set it); untinted settings leave it alone. */
+    TestScene s;
+    scene_init(&s);
+    add_model(&s, make_ground(400.0f, 4), wpe_vec3(0, 0, 0));
+    add_top_camera(&s, 6.0f);
+    WPE_SceneRenderSettings settings = wpe_scene_render_settings_default();
+    settings.ambient = wpe_vec3(0, 0, 0);
+    settings.subdivision_levels = 0;
+    settings.shadows.enabled = false;
+    settings.default_sun_color = wpe_vec3(1, 1, 1);
+    const WPE_Vec4 white = wpe_color_to_vec4(render_scene(&s, &settings, NULL)->color[(S / 2) * S + S / 2]);
+    settings.sun_tint = wpe_vec3(1, 0.5f, 0);
+    const WPE_Vec4 same = wpe_color_to_vec4(render_scene(&s, &settings, NULL)->color[(S / 2) * S + S / 2]);
+    settings.sun_tinted = true;
+    const WPE_Vec4 tinted = wpe_color_to_vec4(render_scene(&s, &settings, NULL)->color[(S / 2) * S + S / 2]);
+    WPE_TEST_ASSERT(white.x > 0.3f && fabsf(same.y - white.y) < 1e-6f);
+    WPE_TEST_ASSERT_NEAR(white.x, tinted.x, 0.01);
+    WPE_TEST_ASSERT_NEAR(white.y * 0.5, tinted.y, 0.02);
+    WPE_TEST_ASSERT_NEAR(0.0, tinted.z, 0.01);
     scene_free(&s);
 }
 
@@ -1059,8 +1121,8 @@ WPE_TEST_MAIN(WPE_TEST_CASE(test_lighting_attenuation_shape),
               WPE_TEST_CASE(test_lighting_point_light_pool), WPE_TEST_CASE(test_lighting_spot_cone),
               WPE_TEST_CASE(test_lighting_more_lights_than_object_limit),
               WPE_TEST_CASE(test_lighting_directional_shadow),
-              WPE_TEST_CASE(test_lighting_fog_and_default_sun),
-              WPE_TEST_CASE(test_lighting_subdivision_near_camera),
+              WPE_TEST_CASE(test_lighting_fog_and_default_sun), WPE_TEST_CASE(test_lighting_height_fog),
+              WPE_TEST_CASE(test_lighting_sun_tint), WPE_TEST_CASE(test_lighting_subdivision_near_camera),
               WPE_TEST_CASE(test_lighting_procedural_models),
               WPE_TEST_CASE(test_lighting_generated_tangents_are_orthonormal),
               WPE_TEST_CASE(test_lighting_postfx_color_effects),

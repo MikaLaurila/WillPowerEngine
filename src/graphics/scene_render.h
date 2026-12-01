@@ -111,6 +111,9 @@ typedef struct WPE_SceneRenderSettings {
     WPE_Vec3 default_sun_direction;
     WPE_Vec3 default_sun_color;
     WPE_WindSettings wind; /* How meshes with a `wind` amount sway. */
+    /* The sun's color is multiplied by `sun_tint` when `sun_tinted` (environment zones set it; not saved). */
+    bool sun_tinted;
+    WPE_Vec3 sun_tint;
 } WPE_SceneRenderSettings;
 
 typedef struct WPE_SceneRenderStats {

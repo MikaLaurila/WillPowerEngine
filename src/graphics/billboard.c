@@ -117,7 +117,8 @@ enum {
     WPE__BV_LIGHT = 7,    /* 3: ambient and point/spot lights (1 when unlit) */
     WPE__BV_SUN = 10,     /* 1: the sun's wrapped N.L */
     WPE__BV_SHADOW = 11,  /* 3: shadow-map coordinates */
-    WPE__BV_COUNT = 14,
+    WPE__BV_WORLD_Y = 14, /* 1: world height (height fog) */
+    WPE__BV_COUNT = 15,
 };
 
 static const WPE_Sampler wpe__billboard_sampler = {.mag_filter = WPE_FILTER_NEAREST,
@@ -141,6 +142,7 @@ static void wpe__billboard_vs(const void* uniforms, const void* vertex, WPE_Vec4
         out[WPE__BV_COLOR + i] = v->color[i];
     const WPE_Vec3 to_camera = wpe_vec3_sub(u->camera_position, p);
     out[WPE__BV_DISTANCE] = wpe_vec3_length(to_camera);
+    out[WPE__BV_WORLD_Y] = p.y;
     for (int i = 0; i < 3; ++i)
         out[WPE__BV_LIGHT + i] = 1.0f;
     out[WPE__BV_SUN] = 0.0f;
@@ -201,11 +203,16 @@ static bool wpe__billboard_fs(const void* uniforms, const WPE_FragmentInput* in,
         for (int i = 0; i < 3; ++i)
             color.v[i] *= v[WPE__BV_LIGHT + i] + u->sun_color.v[i] * v[WPE__BV_SUN] * shadow;
     }
-    const float fog = wpe_fog_factor(&u->fog, v[WPE__BV_DISTANCE]);
-    if (fog > 0.0f) {
+    if (u->additive) {
+        /* Fog hides additive light rather than coloring it. */
+        const float clear = (1.0f - wpe_fog_factor(&u->fog, v[WPE__BV_DISTANCE])) *
+                            (1.0f - wpe_height_fog_factor(&u->fog, v[WPE__BV_DISTANCE], v[WPE__BV_WORLD_Y]));
         for (int i = 0; i < 3; ++i)
-            color.v[i] =
-                u->additive ? color.v[i] * (1.0f - fog) : color.v[i] + (u->fog.color.v[i] - color.v[i]) * fog;
+            color.v[i] *= clear;
+    } else {
+        const WPE_Vec3 fogged = wpe_fog_apply(&u->fog, wpe_vec3(color.x, color.y, color.z),
+                                              v[WPE__BV_DISTANCE], v[WPE__BV_WORLD_Y]);
+        color = wpe_vec4(fogged.x, fogged.y, fogged.z, color.w);
     }
     if (u->cutout) color.w = 1.0f;
     *out_color = color;

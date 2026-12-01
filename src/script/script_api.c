@@ -15,11 +15,13 @@
 #include "core/log.h"
 #include "graphics/anim_states.h"
 #include "graphics/animation.h"
+#include "graphics/env_zone.h"
 #include "graphics/graphics.h"
 #include "graphics/scene_render.h"
 #include "platform/platform.h"
 #include "scene/scene.h"
 #include "script/script_internal.h"
+#include "vfs/vfs.h"
 
 /* ---- Argument helpers ------------------------------------------------------------------------------- */
 
@@ -2969,6 +2971,64 @@ static int wpe__api_get_wind(lua_State* L) {
     return 1;
 }
 
+static int wpe__api_set_height_fog(lua_State* L) {
+    WPE_SceneRenderSettings* settings = wpe__render_settings(L, "set_height_fog");
+    luaL_checktype(L, 1, LUA_TTABLE);
+    WPE_HeightFog h = settings->fog.height;
+    h.density = wpe__field_ranged(L, 1, "set_height_fog", "density", 0.0f, 100.0f, h.density);
+    h.height = wpe__field_ranged(L, 1, "set_height_fog", "height", -1e6f, 1e6f, h.height);
+    h.falloff = wpe__field_ranged(L, 1, "set_height_fog", "falloff", 0.01f, 1e4f, h.falloff);
+    h.color = wpe__field_vec3(L, 1, "color", h.color);
+    settings->fog.height = h;
+    return 0;
+}
+
+static int wpe__api_get_height_fog(lua_State* L) {
+    const WPE_HeightFog h = wpe__render_settings(L, "get_height_fog")->fog.height;
+    lua_createtable(L, 0, 4);
+    lua_pushnumber(L, h.density);
+    lua_setfield(L, -2, "density");
+    lua_pushnumber(L, h.height);
+    lua_setfield(L, -2, "height");
+    lua_pushnumber(L, h.falloff);
+    lua_setfield(L, -2, "falloff");
+    wpe__push_vec3(L, h.color);
+    lua_setfield(L, -2, "color");
+    return 1;
+}
+
+static char* wpe__color_grade(lua_State* L, const char* function, float** out_strength) {
+    const WPE_ScriptApp* app = wpe__app(L, wpe__script_host_from(L)->app.color_grade != NULL, function);
+    return app->color_grade(app->user_data, out_strength);
+}
+
+/* The grade's LUT (nil: none) and strength (nil: 1). The engine loads the image when it next renders. */
+static int wpe__api_set_color_grade(lua_State* L) {
+    float* strength_out = NULL;
+    char* lut = wpe__color_grade(L, "set_color_grade", &strength_out);
+    const char* path = lua_isnoneornil(L, 1) ? NULL : luaL_checkstring(L, 1);
+    const double strength = lua_isnoneornil(L, 2) ? 1.0 : luaL_checknumber(L, 2);
+    if (!(strength >= 0.0 && strength <= 1.0))
+        luaL_errorL(L, "wpe.set_color_grade: the strength must be 0..1");
+    if (path && (!wpe_vfs_path_is_valid(path) || strlen(path) >= WPE_VFS_PATH_MAX))
+        luaL_errorL(L, "wpe.set_color_grade: '%s' is not an asset path", path);
+    snprintf(lut, WPE_VFS_PATH_MAX, "%s", path ? path : "");
+    *strength_out = (float)strength;
+    return 0;
+}
+
+static int wpe__api_get_color_grade(lua_State* L) {
+    float* strength = NULL;
+    const char* lut = wpe__color_grade(L, "get_color_grade", &strength);
+    if (lut[0]) {
+        lua_pushstring(L, lut);
+    } else {
+        lua_pushnil(L);
+    }
+    lua_pushnumber(L, *strength);
+    return 2;
+}
+
 /* ---- Game feel: time scale, slow motion, hit-stop, shakes ---------------------------------------------- */
 
 static WPE_GameFeel* wpe__game_feel(lua_State* L, const char* function) {
@@ -4314,6 +4374,49 @@ static int wpe__api_remove_water(lua_State* L) {
     return 0;
 }
 
+/* ---- Environment zones -------------------------------------------------------------------------------- */
+
+/* A zone's strength, priority and blend distance (the rest is set in the editor or the scene file). */
+static int wpe__api_set_env_zone(lua_State* L) {
+    const WPE_Entity entity = wpe__check_entity(L, 1);
+    luaL_checktype(L, 2, LUA_TTABLE);
+    WPE_ScriptHost* host = wpe__script_host_from(L);
+    const WPE_EnvZone* found = wpe_ecs_get_component(host->ecs, entity, WPE_COMP_ENV_ZONE);
+    if (!found) luaL_errorL(L, "wpe.set_env_zone: the entity has no environment zone");
+    const float strength = wpe__field_ranged(L, 2, "set_env_zone", "strength", 0.0f, 1.0f, found->strength);
+    const float blend = wpe__field_ranged(L, 2, "set_env_zone", "blend", 0.0f, 1e6f, found->blend);
+    const float priority =
+        wpe__field_ranged(L, 2, "set_env_zone", "priority", -1e6f, 1e6f, (float)found->priority);
+    if (priority != floorf(priority)) luaL_errorL(L, "wpe.set_env_zone: priority must be a whole number");
+    WPE_EnvZone* zone = wpe_ecs_get_component(host->ecs, entity, WPE_COMP_ENV_ZONE); /* Re-fetch. */
+    zone->strength = strength;
+    zone->blend = blend;
+    zone->priority = (int32_t)priority;
+    return 0;
+}
+
+static int wpe__api_get_env_zone(lua_State* L) {
+    const WPE_Entity entity = wpe__check_entity(L, 1);
+    const WPE_EnvZone* found =
+        wpe_ecs_get_component(wpe__script_host_from(L)->ecs, entity, WPE_COMP_ENV_ZONE);
+    if (!found) {
+        lua_pushnil(L);
+        return 1;
+    }
+    const WPE_EnvZone z = *found; /* Copy before pushing. */
+    const struct {
+        const char* key;
+        double value;
+    } numbers[] = {
+        {"strength", z.strength}, {"blend", z.blend}, {"priority", z.priority}, {"weight", z.weight}};
+    lua_createtable(L, 0, (int)(sizeof numbers / sizeof numbers[0]));
+    for (size_t i = 0; i < sizeof numbers / sizeof numbers[0]; ++i) {
+        lua_pushnumber(L, numbers[i].value);
+        lua_setfield(L, -2, numbers[i].key);
+    }
+    return 1;
+}
+
 /* ---- UI -------------------------------------------------------------------------------------------- */
 
 /* The entity's UI component of `type`; raises when it has none. */
@@ -4663,6 +4766,8 @@ static const luaL_Reg wpe__api[] = {
     {"anim_play", wpe__api_anim_play},
     {"set_water", wpe__api_set_water},
     {"get_water", wpe__api_get_water},
+    {"set_env_zone", wpe__api_set_env_zone},
+    {"get_env_zone", wpe__api_get_env_zone},
     {"remove_water", wpe__api_remove_water},
     {"play_animation", wpe__api_play_animation},
     {"stop_animation", wpe__api_stop_animation},
@@ -4796,6 +4901,10 @@ static const luaL_Reg wpe__api[] = {
     {"get_sky", wpe__api_get_sky},
     {"set_wind", wpe__api_set_wind},
     {"get_wind", wpe__api_get_wind},
+    {"set_height_fog", wpe__api_set_height_fog},
+    {"get_height_fog", wpe__api_get_height_fog},
+    {"set_color_grade", wpe__api_set_color_grade},
+    {"get_color_grade", wpe__api_get_color_grade},
     {"set_affine_textures", wpe__api_set_affine_textures},
     {"get_affine_textures", wpe__api_get_affine_textures},
     {"color", wpe__api_color},

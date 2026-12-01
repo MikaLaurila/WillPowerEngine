@@ -588,6 +588,8 @@ The scene's post effects (its file's `postfx` list, see [scenes.md](scenes.md)) 
 | `wpe.set_ambient(color)` / `wpe.get_ambient() -> vector` | The scene's ambient light (a vector of 0..1 channels). |
 | `wpe.set_sky({zenith, horizon, ground, curve, sun_size, sun_color, sun_glow})` / `wpe.get_sky() -> table` | The sky's colors and sun disc (the scene file's `sky`; `get_sky` also reports its `mode`). The mode and panorama image stay as the scene set them; a `"color"` sky shows the scene's `clear_color`, so use a gradient for skies that change. |
 | `wpe.set_wind({direction, strength, gust_speed, gust_size, flutter})` / `wpe.get_wind() -> table` | The scene's wind, which sways meshes with a `wind` amount: `direction` is a vector (its X and Z; Y is ignored). Its gusts carry on where they were, so a storm can rise smoothly. |
+| `wpe.set_height_fog({density, height, falloff, color})` / `wpe.get_height_fog() -> table` | The scene's height fog, mist lying low (the scene file's `height_fog`): `density` per meter below `height` (0 turns it off), thinning by a factor e every `falloff` meters above it. Fields given change, others keep their values; lasts until the scene is loaded again. |
+| `wpe.set_color_grade(lut?, [strength = 1])` / `wpe.get_color_grade() -> lut?, strength` | The scene's color grade (the scene file's `grade`): a LUT image's asset path (nil: none) mixed in by `strength` (0..1). Tween the strength for a flashback or a curse coming over the player. |
 | `wpe.get_affine_textures() -> on` | Whether affine texture mapping is on. |
 | `wpe.capture_screen([slot = 1]) -> path` | Keeps this frame, as the scene renders it (before post effects, the UI and 2D drawing), in a slot 1..8, and returns its image asset path (`"capture/1"`). Use it as any image (billboards, sprites) or break it with a `shatter` effect (`capture = 1`). Capturing a slot again replaces its picture. |
 
@@ -719,6 +721,23 @@ Every mesh can scroll its textures (`uv_scroll` in [scenes.md](scenes.md), in te
 
 ```lua
 wpe.set_water(lagoon, { amplitude = 0.3 * storm + 0.05, speed = 1 + 2 * storm })
+```
+
+### Environment zones
+
+Zones (`env_zone` in scene files, see [scenes.md](scenes.md#environment-zones)) blend their look over the scene's around the camera. They are placed in the editor; scripts read and fade them.
+
+| Function | Description |
+|---|---|
+| `wpe.get_env_zone(entity) -> table?` | The zone's `strength`, `blend`, `priority` and `weight`: how much it showed in the last frame (0..1, its strength included), or nil without a zone. Use the weight for things zones don't do themselves, such as an area's ambient sound. |
+| `wpe.set_env_zone(entity, {strength, blend, priority})` | Changes the fields given. `strength` (0..1) fades the whole zone: a room whose torches go out, a curse spreading. |
+
+```lua
+-- The forge hums louder the deeper the player walks in.
+function Forge:update(dt)
+    local zone = wpe.get_env_zone(self.entity)
+    wpe.set_sound_volume(self.hum, zone and zone.weight or 0)
+end
 ```
 
 ### UI

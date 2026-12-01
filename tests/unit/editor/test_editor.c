@@ -10,6 +10,7 @@
 #include "editor/editor_internal.h"
 #include "editor/editor_ui.h"
 #include "engine/engine.h"
+#include "graphics/env_zone.h"
 #include "platform/platform.h"
 #include "scene/scene.h"
 #include "script/script.h"
@@ -1048,6 +1049,59 @@ static void test_editor_new_script(void) {
     wpe_editor_destroy(editor);
 }
 
+/* neutral_lut writes a LUT image that grades nothing; zones and the environment's grade take it. */
+static void test_editor_neutral_lut_and_zones(void) {
+    remove(ROOT "/project/luts/neutral.png");
+    WPE_Editor* editor = open_editor();
+    WPE_JsonDocument* reply =
+        run(editor, "{\"cmd\": \"neutral_lut\", \"path\": \"luts/neutral.png\", \"size\": 8}", true);
+    WPE_TEST_ASSERT_EQ_STR("luts/neutral.png", wpe_json_string(wpe_json_get(result_of(reply), "path")));
+    wpe_json_free(reply);
+    WPE_Image image = {0};
+    WPE_TEST_ASSERT_OK(wpe_image_load_png(ROOT "/project/luts/neutral.png", &image));
+    WPE_TEST_ASSERT(image.width == 64 && image.height == 8);
+    WPE_TEST_ASSERT_EQ_UINT(0xFFFFFFFFu,
+                            image.pixels[7 * 64 + 63]); /* The last square's bottom right: white. */
+    wpe_image_free(&image);
+    wpe_json_free(
+        run(editor, "{\"cmd\": \"neutral_lut\", \"path\": \"luts/neutral.png\"}", false)); /* Kept. */
+    wpe_json_free(run(editor, "{\"cmd\": \"neutral_lut\", \"path\": \"luts/x.png\", \"size\": 65}", false));
+    wpe_json_free(run(editor, "{\"cmd\": \"neutral_lut\", \"path\": \"luts/x.jpg\"}", false));
+
+    /* A zone from "Add component" starts with every part off; parts switch on by editing them, and the LUT
+     * is an image asset. */
+    run_ok(editor, "{\"cmd\": \"create_entity\", \"entity\": {\"name\": \"cave\", \"transform\": {}}}");
+    const WPE_Entity cave = wpe_editor_selection(editor);
+    char command[512];
+    snprintf(command, sizeof command,
+             "{\"cmd\": \"set_component\", \"id\": %u, \"component\": \"env_zone\", \"value\": {}}", cave);
+    run_ok(editor, command);
+    const WPE_EnvZone* zone = wpe_ecs_get_component(wpe_engine_ecs(editor->engine), cave, WPE_COMP_ENV_ZONE);
+    WPE_TEST_ASSERT(zone && !zone->ambient_enabled && !zone->grade_enabled && zone->strength == 1.0f);
+    snprintf(command, sizeof command,
+             "{\"cmd\": \"set_component\", \"id\": %u, \"component\": \"env_zone\", \"value\": "
+             "{\"grade\": {\"enabled\": true, \"lut\": \"luts/neutral.png\", \"strength\": 0.5}}}",
+             cave);
+    run_ok(editor, command);
+    zone = wpe_ecs_get_component(wpe_engine_ecs(editor->engine), cave, WPE_COMP_ENV_ZONE);
+    WPE_TEST_ASSERT(zone->grade_enabled && zone->grade_lut != WPE_ASSET_NONE && zone->grade_strength == 0.5f);
+    snprintf(command, sizeof command, "{\"cmd\": \"get_entity\", \"id\": %u}", cave);
+    reply = run(editor, command, true);
+    const WPE_JsonValue* saved = wpe_json_get(result_of(reply), "env_zone");
+    WPE_TEST_ASSERT(saved && wpe_json_get(saved, "ambient") && wpe_json_get(saved, "wind")); /* Every part. */
+    WPE_TEST_ASSERT_EQ_STR("luts/neutral.png",
+                           wpe_json_string(wpe_json_get(wpe_json_get(saved, "grade"), "lut")));
+    wpe_json_free(reply);
+    run_ok(editor, "{\"cmd\": \"set_environment\", \"value\": {\"grade\": {\"lut\": \"luts/neutral.png\"}, "
+                   "\"height_fog\": {\"density\": 0.1}}}");
+    WPE_TEST_ASSERT_EQ_STR("luts/neutral.png", wpe_engine_environment(editor->engine)->grade_lut);
+    WPE_TEST_ASSERT_NEAR(0.1, wpe_engine_environment(editor->engine)->render.fog.height.density, 1e-6);
+    run_ok(editor, "{\"cmd\": \"frames\", \"count\": 2}");
+    run_ok(editor, "{\"cmd\": \"undo\"}");
+    WPE_TEST_ASSERT_EQ_STR("", wpe_engine_environment(editor->engine)->grade_lut);
+    wpe_editor_destroy(editor);
+}
+
 static bool has_string(const WPE_JsonValue* list, const char* text) {
     for (uint32_t i = 0; i < wpe_json_count(list); ++i)
         if (strcmp(wpe_json_string(wpe_json_at(list, i)), text) == 0) return true;
@@ -1835,8 +1889,9 @@ WPE_TEST_MAIN(
     WPE_TEST_CASE(test_editor_view_settings_and_overlays), WPE_TEST_CASE(test_editor_physics_follows_edits),
     WPE_TEST_CASE(test_editor_navigation), WPE_TEST_CASE(test_editor_hot_reloads_scripts),
     WPE_TEST_CASE(test_editor_script_files), WPE_TEST_CASE(test_editor_new_script),
-    WPE_TEST_CASE(test_editor_asset_files), WPE_TEST_CASE(test_editor_every_api_function_is_documented),
-    WPE_TEST_CASE(test_editor_script_properties), WPE_TEST_CASE(test_editor_opens_project_in_edit_mode),
+    WPE_TEST_CASE(test_editor_neutral_lut_and_zones), WPE_TEST_CASE(test_editor_asset_files),
+    WPE_TEST_CASE(test_editor_every_api_function_is_documented), WPE_TEST_CASE(test_editor_script_properties),
+    WPE_TEST_CASE(test_editor_opens_project_in_edit_mode),
     WPE_TEST_CASE(test_editor_edits_with_undo_and_redo), WPE_TEST_CASE(test_editor_duplicate_copies_children),
     WPE_TEST_CASE(test_editor_multi_selection), WPE_TEST_CASE(test_editor_multi_duplicate_and_delete),
     WPE_TEST_CASE(test_editor_gizmo_moves_the_selection), WPE_TEST_CASE(test_editor_set_parent_many),

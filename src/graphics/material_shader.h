@@ -35,12 +35,28 @@ typedef enum WPE_FogMode {
     WPE_FOG_EXPONENTIAL, /* 1 - exp(-density * distance). */
 } WPE_FogMode;
 
+/* Height fog (ground mist): a layer of fog lying low. Below `height` it is `density` thick; above, it
+ * thins by a factor e every `falloff` meters. How much of it covers a point is the mist along the whole
+ * line of sight from the camera, so a camera inside the layer looks through it in every direction, and one
+ * above it sees the mist pooled in low places. Zero-initialized: none. */
+typedef struct WPE_HeightFog {
+    float density;  /* Per meter inside the layer, like exponential fog's (0: no height fog). */
+    float height;   /* World Y of the layer's top. */
+    float falloff;  /* Meters above `height` over which it thins to 1/e (at least 0.01). */
+    WPE_Vec3 color; /* sRGB, 0..1. */
+} WPE_HeightFog;
+
 typedef struct WPE_FogParams {
     WPE_FogMode mode;
     WPE_Vec3 color;
     float start;
     float end;
     float density;
+    WPE_HeightFog height; /* On top of the distance fog. */
+    /* Runtime, set by wpe_fog_set_camera() (the scene renderer does it each frame): the camera's height and
+     * the share of the mist below it, which every pixel needs. */
+    float camera_y;
+    float camera_term;
 } WPE_FogParams;
 
 /** How material textures are filtered: as their samplers say, or one filter for every texture. */
@@ -159,6 +175,18 @@ const WPE_ShaderProgram* wpe_shader_material_depth(bool alpha_masked);
 /** @return How much fog covers a point `distance` from the camera, 0 (none) to 1. @thread_safety Any thread
  */
 float wpe_fog_factor(const WPE_FogParams* fog, float distance);
+
+/** Records the camera's height for wpe_height_fog_factor(). @thread_safety Not thread-safe on the same
+ * params */
+void wpe_fog_set_camera(WPE_FogParams* fog, float camera_y);
+
+/** @return How much height fog covers a point at height `world_y`, `distance` from the camera (set by
+ * wpe_fog_set_camera()), 0 (none) to 1. @thread_safety Any thread */
+float wpe_height_fog_factor(const WPE_FogParams* fog, float distance, float world_y);
+
+/** @return `color` (sRGB) with the distance fog and then the height fog laid over it. @thread_safety Any
+ * thread */
+WPE_Vec3 wpe_fog_apply(const WPE_FogParams* fog, WPE_Vec3 color, float distance, float world_y);
 
 /** @return The filtering's name in scene files and scripts ("material", "nearest", "bilinear",
  * "three_point"), or NULL for an invalid value. @thread_safety Any thread */

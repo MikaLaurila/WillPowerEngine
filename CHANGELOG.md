@@ -5,6 +5,19 @@ All notable changes to WillPowerEngine are recorded here. Backward-incompatible 
 ## [Unreleased]
 
 ### Added
+- Environment zones (`env_zone`, component 31): a box or sphere that gives an area its own look. Around the
+  camera, zones blend their ambient light, distance fog, height fog, sky colors, a sun tint, a color grade and
+  the wind over the scene's, fading in over a `blend` distance outside the shape; `priority` orders overlapping
+  ones and `strength` fades a zone (`wpe.set_env_zone`, `wpe.get_env_zone` with the zone's current `weight`).
+  The editor outlines the selected zone and its blend distance.
+- Height fog (ground mist): the environment's `height_fog` (`density`, `height`, `falloff`, `color`), the mist
+  along the line of sight, so it pools in low places seen from above and fills the view from inside. It covers
+  meshes, billboards, particles and the sky. `wpe.set_height_fog` / `get_height_fog`.
+- Color grading with lookup tables: the environment's `grade` (`lut`, `strength`) maps every color of the frame
+  through a LUT image (an N*N by N strip), before the post effects; zones' grades cross-fade with it.
+  `wpe.set_color_grade` / `get_color_grade`. The editor's **Write a neutral LUT** (Environment panel) and the
+  `neutral_lut` command write a neutral table to grade in an image editor. The sample project has three
+  (`luts/neutral.png`, `forge.png`, `crypt.png`), and the master test scene uses them with a mist zone.
 - Multi-selection in the editor: Ctrl+click (toggle) and Shift+click (add) in the viewport and the hierarchy,
   Shift+click ranges in the hierarchy, and box selection by dragging over empty space in the 3D view. The
   gizmo moves, rotates (around the primary selection) and scales every selected entity in one undo step, and

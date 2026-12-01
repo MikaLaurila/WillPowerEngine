@@ -175,6 +175,9 @@ typedef struct WPE_ScriptApp {
     WPE_PostFxConfig* (*postfx)(void* user_data, uint32_t** out_count);
     /* The scene's render settings, which scripts may change (wpe.set_texture_filter). */
     WPE_SceneRenderSettings* (*render_settings)(void* user_data);
+    /* The scene's color grade, which scripts may change (wpe.set_color_grade): its LUT image's asset path
+     * (a buffer of WPE_VFS_PATH_MAX bytes, "" for none) and, through out_strength, its strength. */
+    char* (*color_grade)(void* user_data, float** out_strength);
     /* The game clock's speed and shakes, which scripts drive (wpe.slow_motion, wpe.hit_stop, wpe.shake). */
     WPE_GameFeel* (*game_feel)(void* user_data);
     /* Captures this frame (as the scene renders it, before post effects and 2D) into slot 1..8, and

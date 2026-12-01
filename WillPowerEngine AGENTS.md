@@ -249,7 +249,8 @@ Output (SDL texture)
 - **Subdivision:** adaptive subdivision near the camera keeps vertex lighting smooth up close.
 - **Per pixel:** the sun's shadow (orthographic shadow map, texel-snapped, 3×3 PCF), plus normal-mapped sun lighting using tangent-space sun and half vectors.
 - **Materials:** traditional diffuse/specular/gloss. Metallic-roughness inputs are converted per pixel, and ambient is also reflected specularly as a uniform environment.
-- **Fog:** applied in the material shader.
+- **Fog:** applied in the material, billboard and sky shaders. Distance fog (linear or exponential) and height fog (`WPE_HeightFog`, ground mist): the mist along the line of sight, integrated analytically over height (full density below the layer's top, thinning exponentially above it), from the camera's height (`wpe_fog_set_camera`, per frame) to the pixel's world height (a varying). The sky takes it as if at the camera's far plane.
+- **Area looks (decided after v1.0):** environment zones (`WPE_EnvZone`, component 31, `graphics/env_zone.h`) blend their settings over a *copy* of the scene's render settings each frame at the camera's position (`wpe_env_zones_blend`; priority, then spawn order); the environment itself is never changed, so saving and scripts see the scene's own settings. Color grading is a lookup table (`graphics/color_grade.h`): the scene's grade and the zones' are mixed into one 32³ table by `WPE_ColorGrader` (rebaked only when the mix changes) and applied as the first post pass, before the scene's effects.
 - **Light falloff:** windowed and inverse-square-like, `(1 - (d/r)^4)^2 / (1 + (4d/r)^2)`. It is exactly zero at the light's range.
 - **Shadow limits:** only the main directional light casts shadows. Point and spot lights don't (NOTE: limitation).
 

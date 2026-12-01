@@ -23,6 +23,7 @@
 #include "engine/replication.h"
 #include "engine/scene_file_internal.h"
 #include "navigation/nav_agents.h"
+#include "graphics/env_zone.h"
 #include "graphics/graphics.h"
 #include "physics/physics.h"
 #include "platform/platform.h"
@@ -59,6 +60,7 @@ WPE_SceneEnvironment wpe_scene_environment_default(void) {
                                   .render = wpe_scene_render_settings_default(),
                                   .gravity = wpe_vec3(0.0f, -9.81f, 0.0f),
                                   .music_fade = 1.0f,
+                                  .grade_strength = 1.0f,
                                   .navigation = wpe_nav_settings_default()};
 }
 
@@ -144,10 +146,11 @@ static void wpe__write_ref(wpe__Saver* s, const char* key, WPE_Entity entity) {
     }
 }
 
-static void wpe__save_trail(wpe__Saver* s, WPE_Entity e); /* With the trail's loader, below. */
-static void wpe__save_slash(wpe__Saver* s, WPE_Entity e); /* Likewise. */
-static void wpe__save_water(wpe__Saver* s, WPE_Entity e); /* Likewise. */
-static void wpe__save_net(wpe__Saver* s, WPE_Entity e);   /* Likewise. */
+static void wpe__save_trail(wpe__Saver* s, WPE_Entity e);    /* With the trail's loader, below. */
+static void wpe__save_slash(wpe__Saver* s, WPE_Entity e);    /* Likewise. */
+static void wpe__save_water(wpe__Saver* s, WPE_Entity e);    /* Likewise. */
+static void wpe__save_env_zone(wpe__Saver* s, WPE_Entity e); /* Likewise. */
+static void wpe__save_net(wpe__Saver* s, WPE_Entity e);      /* Likewise. */
 
 static void wpe__write_refs(wpe__Saver* s, const char* key, const WPE_Entity* entities, uint32_t count) {
     wpe_json_write_key(s->w, key);
@@ -282,6 +285,31 @@ static void wpe__save_environment(WPE_JsonWriter* w, const WPE_SceneEnvironment*
     wpe_json_write_object_end(w);
     wpe__write_vec3(w, "gravity", env->gravity);
     wpe__save_wind(w, &r->wind, all);
+    /* Height fog and the grade: only when used, unless `all`. */
+    const WPE_HeightFog* h = &r->fog.height;
+    if (all || h->density > 0.0f) {
+        WPE_HeightFog d = *h;
+        if (!(d.falloff >= 0.01f)) d.falloff = 0.01f; /* (Settings made in code may leave it 0.) */
+        wpe_json_write_key(w, "height_fog");
+        wpe_json_write_object_begin(w);
+        wpe__write_number(w, "density", d.density);
+        wpe__write_number(w, "height", d.height);
+        wpe__write_number(w, "falloff", d.falloff);
+        wpe__write_vec3(w, "color", d.color);
+        wpe_json_write_object_end(w);
+    }
+    if (all || env->grade_lut[0]) {
+        wpe_json_write_key(w, "grade");
+        wpe_json_write_object_begin(w);
+        wpe_json_write_key(w, "lut");
+        if (env->grade_lut[0]) {
+            wpe_json_write_string(w, env->grade_lut);
+        } else {
+            wpe_json_write_null(w);
+        }
+        wpe__write_number(w, "strength", env->grade_strength);
+        wpe_json_write_object_end(w);
+    }
     wpe__save_navigation(w, &env->navigation, all);
     if (env->music[0]) {
         wpe_json_write_key(w, "music");
@@ -421,6 +449,7 @@ void wpe__save_entity(wpe__Saver* s, WPE_Entity e) {
     wpe__save_trail(s, e);
     wpe__save_slash(s, e);
     wpe__save_water(s, e);
+    wpe__save_env_zone(s, e);
     wpe__save_net(s, e);
     const WPE_Animator* animator = wpe_ecs_get_component(ecs, e, WPE_COMP_ANIMATOR);
     if (animator) {
@@ -1029,6 +1058,156 @@ static bool wpe__load_water(wpe__Loader* l, WPE_Entity e, const WPE_JsonValue* v
     return wpe__add(l, v, e, WPE_COMP_WATER, &water, "water");
 }
 
+static const char* const wpe__zone_shapes[] = {"box", "sphere"};
+static_assert(WPE__COUNT(wpe__zone_shapes) == WPE_ENV_ZONE_SPHERE + 1, "zone shape names");
+
+/* A zone section: {"enabled": ..., then its fields}. */
+static void wpe__zone_section(WPE_JsonWriter* w, const char* key, bool enabled) {
+    wpe_json_write_key(w, key);
+    wpe_json_write_object_begin(w);
+    wpe__write_bool(w, "enabled", enabled);
+}
+
+/* Every section is written, enabled or not, so the editor's inspector can switch each on. */
+static void wpe__save_env_zone(wpe__Saver* s, WPE_Entity e) {
+    const WPE_EnvZone* z = wpe_ecs_get_component(s->context->ecs, e, WPE_COMP_ENV_ZONE);
+    if (!z) return;
+    WPE_JsonWriter* w = s->w;
+    wpe_json_write_key(w, "env_zone");
+    wpe_json_write_object_begin(w);
+    wpe__write_string(w, "shape", wpe__zone_shapes[z->shape]);
+    wpe__write_vec3(w, "size", z->size);
+    wpe__write_number(w, "radius", z->radius);
+    wpe__write_number(w, "blend", z->blend);
+    wpe__write_integer(w, "priority", z->priority);
+    wpe__write_number(w, "strength", z->strength);
+    wpe__zone_section(w, "ambient", z->ambient_enabled);
+    wpe__write_vec3(w, "color", z->ambient);
+    wpe_json_write_object_end(w);
+    wpe__zone_section(w, "fog", z->fog_enabled);
+    wpe__write_string(w, "mode", wpe__fog_modes[z->fog_mode]);
+    wpe__write_vec3(w, "color", z->fog_color);
+    wpe__write_number(w, "start", z->fog_start);
+    wpe__write_number(w, "end", z->fog_end);
+    wpe__write_number(w, "density", z->fog_density);
+    wpe_json_write_object_end(w);
+    wpe__zone_section(w, "height_fog", z->height_fog_enabled);
+    wpe__write_number(w, "density", z->height_fog.density);
+    wpe__write_number(w, "height", z->height_fog.height);
+    wpe__write_number(w, "falloff", z->height_fog.falloff);
+    wpe__write_vec3(w, "color", z->height_fog.color);
+    wpe_json_write_object_end(w);
+    wpe__zone_section(w, "sky", z->sky_enabled);
+    wpe__write_vec3(w, "zenith", z->sky_zenith);
+    wpe__write_vec3(w, "horizon", z->sky_horizon);
+    wpe__write_vec3(w, "ground", z->sky_ground);
+    wpe_json_write_object_end(w);
+    wpe__zone_section(w, "sun", z->sun_enabled);
+    wpe__write_vec3(w, "tint", z->sun_tint);
+    wpe_json_write_object_end(w);
+    wpe__zone_section(w, "grade", z->grade_enabled);
+    wpe__write_asset(s, "lut", z->grade_lut);
+    wpe__write_number(w, "strength", z->grade_strength);
+    wpe_json_write_object_end(w);
+    wpe__zone_section(w, "wind", z->wind_enabled);
+    wpe__write_number(w, "strength", z->wind_strength);
+    wpe_json_write_object_end(w);
+    wpe_json_write_object_end(w);
+}
+
+/* A zone section's "enabled": true unless it says otherwise (a section written by hand switches its part
+ * on). */
+static bool wpe__zone_enabled(wpe__Loader* l, const WPE_JsonValue* section, bool* out) {
+    *out = true;
+    return wpe__json_read_bool(&l->r, section, "enabled", out);
+}
+
+/* "height_fog" of the environment or a zone. */
+static bool wpe__read_height_fog(wpe__Loader* l, const WPE_JsonValue* v, WPE_HeightFog* h) {
+    return wpe__json_read_float(&l->r, v, "density", 0, 100, &h->density) &&
+           wpe__json_read_float(&l->r, v, "height", -1e6, 1e6, &h->height) &&
+           wpe__json_read_float(&l->r, v, "falloff", 0.01, 1e4, &h->falloff) &&
+           wpe__json_read_vec3(&l->r, v, "color", &h->color);
+}
+
+static bool wpe__load_env_zone(wpe__Loader* l, WPE_Entity e, const WPE_JsonValue* v) {
+    WPE_EnvZone z = wpe_env_zone_default();
+    uint32_t shape = z.shape;
+    double priority = 0.0;
+    if (!WPE__JSON_CHECK_OBJECT(&l->r, v, "env_zone", "shape", "size", "radius", "blend", "priority",
+                                "strength", "ambient", "fog", "height_fog", "sky", "sun", "grade", "wind") ||
+        !wpe__json_read_enum(&l->r, v, "shape", wpe__zone_shapes, WPE__COUNT(wpe__zone_shapes), &shape) ||
+        !wpe__json_read_vec3(&l->r, v, "size", &z.size) ||
+        !wpe__json_read_float(&l->r, v, "radius", 0, 1e6, &z.radius) ||
+        !wpe__json_read_float(&l->r, v, "blend", 0, 1e6, &z.blend) ||
+        !wpe__json_read_double(&l->r, v, "priority", -1e6, 1e6, &priority) ||
+        !wpe__json_read_float(&l->r, v, "strength", 0, 1, &z.strength))
+        return false;
+    if (priority != floor(priority))
+        return wpe__json_fail(&l->r, wpe_json_get(v, "priority"), WPE_RESULT_ERROR_PARSE,
+                              "a zone's \"priority\" must be a whole number");
+    for (int i = 0; i < 3; ++i)
+        if (z.size.v[i] < 0.0f)
+            return wpe__json_fail(&l->r, v, WPE_RESULT_ERROR_PARSE, "a zone's \"size\" must not be negative");
+    z.shape = (WPE_EnvZoneShape)shape;
+    z.priority = (int32_t)priority;
+    const WPE_JsonValue* section = wpe_json_get(v, "ambient");
+    if (section && (!WPE__JSON_CHECK_OBJECT(&l->r, section, "ambient", "enabled", "color") ||
+                    !wpe__zone_enabled(l, section, &z.ambient_enabled) ||
+                    !wpe__json_read_vec3(&l->r, section, "color", &z.ambient)))
+        return false;
+    section = wpe_json_get(v, "fog");
+    if (section) {
+        uint32_t mode = z.fog_mode;
+        if (!WPE__JSON_CHECK_OBJECT(&l->r, section, "fog", "enabled", "mode", "color", "start", "end",
+                                    "density") ||
+            !wpe__zone_enabled(l, section, &z.fog_enabled) ||
+            !wpe__json_read_enum(&l->r, section, "mode", wpe__fog_modes, WPE__COUNT(wpe__fog_modes), &mode) ||
+            !wpe__json_read_vec3(&l->r, section, "color", &z.fog_color) ||
+            !wpe__json_read_float(&l->r, section, "start", 0, 1e9, &z.fog_start) ||
+            !wpe__json_read_float(&l->r, section, "end", 0, 1e9, &z.fog_end) ||
+            !wpe__json_read_float(&l->r, section, "density", 0, 1e3, &z.fog_density))
+            return false;
+        z.fog_mode = (WPE_FogMode)mode;
+        if (z.fog_mode == WPE_FOG_LINEAR && !(z.fog_end > z.fog_start))
+            return wpe__json_fail(&l->r, section, WPE_RESULT_ERROR_PARSE,
+                                  "linear fog needs \"end\" greater than \"start\"");
+    }
+    section = wpe_json_get(v, "height_fog");
+    if (section && (!WPE__JSON_CHECK_OBJECT(&l->r, section, "height_fog", "enabled", "density", "height",
+                                            "falloff", "color") ||
+                    !wpe__zone_enabled(l, section, &z.height_fog_enabled) ||
+                    !wpe__read_height_fog(l, section, &z.height_fog)))
+        return false;
+    section = wpe_json_get(v, "sky");
+    if (section &&
+        (!WPE__JSON_CHECK_OBJECT(&l->r, section, "sky", "enabled", "zenith", "horizon", "ground") ||
+         !wpe__zone_enabled(l, section, &z.sky_enabled) ||
+         !wpe__json_read_vec3(&l->r, section, "zenith", &z.sky_zenith) ||
+         !wpe__json_read_vec3(&l->r, section, "horizon", &z.sky_horizon) ||
+         !wpe__json_read_vec3(&l->r, section, "ground", &z.sky_ground)))
+        return false;
+    section = wpe_json_get(v, "sun");
+    if (section && (!WPE__JSON_CHECK_OBJECT(&l->r, section, "sun", "enabled", "tint") ||
+                    !wpe__zone_enabled(l, section, &z.sun_enabled) ||
+                    !wpe__json_read_vec3(&l->r, section, "tint", &z.sun_tint)))
+        return false;
+    section = wpe_json_get(v, "wind");
+    if (section && (!WPE__JSON_CHECK_OBJECT(&l->r, section, "wind", "enabled", "strength") ||
+                    !wpe__zone_enabled(l, section, &z.wind_enabled) ||
+                    !wpe__json_read_float(&l->r, section, "strength", 0, 100, &z.wind_strength)))
+        return false;
+    section = wpe_json_get(v, "grade");
+    if (section && (!WPE__JSON_CHECK_OBJECT(&l->r, section, "grade", "enabled", "lut", "strength") ||
+                    !wpe__zone_enabled(l, section, &z.grade_enabled) ||
+                    !wpe__json_read_float(&l->r, section, "strength", 0, 1, &z.grade_strength) ||
+                    !wpe__read_asset(l, section, "lut", WPE_ASSET_IMAGE, &z.grade_lut)))
+        return false;
+    const bool added = wpe__add(l, v, e, WPE_COMP_ENV_ZONE, &z, "environment zone");
+    wpe_asset_release(l->context->assets, z.grade_lut); /* The component holds its own reference. */
+    return added;
+}
+
 static void wpe__save_net(wpe__Saver* s, WPE_Entity e) {
     const WPE_NetIdentity* net = wpe_ecs_get_component(s->context->ecs, e, WPE_COMP_NET_IDENTITY);
     if (!net) return;
@@ -1093,8 +1272,29 @@ static bool wpe__load_environment(wpe__Loader* l, const WPE_JsonValue* v, WPE_Sc
     if (!WPE__JSON_CHECK_OBJECT(&l->r, v, "environment", "clear_color", "ambient", "fog", "sky", "shadows",
                                 "dither_transparency", "texture_filter", "frustum_culling", "subdivision",
                                 "vertex_snap", "affine_textures", "default_sun", "gravity", "wind",
-                                "navigation", "music", "postfx"))
+                                "height_fog", "grade", "navigation", "music", "postfx"))
         return false;
+    const WPE_JsonValue* height_fog = wpe_json_get(v, "height_fog");
+    if (height_fog &&
+        (!WPE__JSON_CHECK_OBJECT(&l->r, height_fog, "height_fog", "density", "height", "falloff", "color") ||
+         !wpe__read_height_fog(l, height_fog, &env->render.fog.height)))
+        return false;
+    const WPE_JsonValue* grade = wpe_json_get(v, "grade");
+    if (grade) {
+        if (!WPE__JSON_CHECK_OBJECT(&l->r, grade, "grade", "lut", "strength") ||
+            !wpe__json_read_float(&l->r, grade, "strength", 0, 1, &env->grade_strength))
+            return false;
+        const WPE_JsonValue* lut = wpe_json_get(grade, "lut");
+        if (lut && wpe_json_type(lut) != WPE_JSON_NULL) {
+            const char* path = wpe_json_string(lut);
+            if (!path || !wpe_vfs_path_is_valid(path))
+                return wpe__json_fail(&l->r, lut, WPE_RESULT_ERROR_PARSE,
+                                      "the grade's \"lut\" must be an asset path or null");
+            snprintf(env->grade_lut, sizeof env->grade_lut, "%s", path);
+        } else if (lut) {
+            env->grade_lut[0] = '\0';
+        }
+    }
     const WPE_JsonValue* nav = wpe_json_get(v, "navigation");
     if (nav) {
         WPE_NavSettings* n = &env->navigation;
@@ -1748,11 +1948,12 @@ bool wpe__load_entities(wpe__Loader* l, const WPE_JsonValue* entities, WPE_Entit
     uint32_t id_count = l->ids.count;
     for (uint32_t i = 0; i < count; ++i) {
         const WPE_JsonValue* v = wpe_json_at(entities, i);
-        if (!WPE__JSON_CHECK_OBJECT(
-                &l->r, v, "entity", "id", "name", "parent", "transform", "instance", "mesh", "camera",
-                "light", "billboard", "particles", "trail", "slash", "water", "net", "animator", "rigidbody",
-                "collider", "character", "nav_agent", "nav_obstacle", "audio_source", "ui", "sprite", "text",
-                "button", "toggle", "slider", "text_input", "script", "components", "prefab"))
+        if (!WPE__JSON_CHECK_OBJECT(&l->r, v, "entity", "id", "name", "parent", "transform", "instance",
+                                    "mesh", "camera", "light", "billboard", "particles", "trail", "slash",
+                                    "water", "env_zone", "net", "animator", "rigidbody", "collider",
+                                    "character", "nav_agent", "nav_obstacle", "audio_source", "ui", "sprite",
+                                    "text", "button", "toggle", "slider", "text_input", "script",
+                                    "components", "prefab"))
             return false;
         uint32_t id = 0;
         if (!wpe__read_file_id(l, wpe_json_get(v, "id"), v, &id))
@@ -1819,6 +2020,7 @@ bool wpe__load_entities(wpe__Loader* l, const WPE_JsonValue* entities, WPE_Entit
         {"trail", wpe__load_trail},
         {"slash", wpe__load_slash},
         {"water", wpe__load_water},
+        {"env_zone", wpe__load_env_zone},
         {"net", wpe__load_net},
         {"animator", wpe__load_animator},
         {"rigidbody", wpe__load_rigidbody},
@@ -1982,6 +2184,7 @@ static const struct {
     {"trail", WPE_COMP_TRAIL, wpe__load_trail},
     {"slash", WPE_COMP_SLASH, wpe__load_slash},
     {"water", WPE_COMP_WATER, wpe__load_water},
+    {"env_zone", WPE_COMP_ENV_ZONE, wpe__load_env_zone},
     {"net", WPE_COMP_NET_IDENTITY, wpe__load_net},
     {"animator", WPE_COMP_ANIMATOR, wpe__load_animator},
     {"rigidbody", WPE_COMP_PHYSICS_RIGIDBODY, wpe__load_rigidbody},
@@ -2108,9 +2311,9 @@ WPE_Result wpe_scene_create_entity(const WPE_SceneContext* context, const WPE_Js
     /* "id" is accepted and ignored, so a saved entity (wpe_scene_save_entity) can be fed back as a copy. */
     if (!WPE__JSON_CHECK_OBJECT(&l.r, description, "entity", "id", "name", "parent", "transform", "instance",
                                 "mesh", "camera", "light", "billboard", "particles", "trail", "slash",
-                                "water", "net", "animator", "rigidbody", "collider", "character", "nav_agent",
-                                "nav_obstacle", "audio_source", "ui", "sprite", "text", "button", "toggle",
-                                "slider", "text_input", "script", "components", "prefab"))
+                                "water", "env_zone", "net", "animator", "rigidbody", "collider", "character",
+                                "nav_agent", "nav_obstacle", "audio_source", "ui", "sprite", "text", "button",
+                                "toggle", "slider", "text_input", "script", "components", "prefab"))
         return l.r.result;
     /* A prefab instance starts from its prefab; the description's parts then replace the root's. */
     const WPE_JsonValue* prefab = wpe_json_get(description, "prefab");
@@ -2124,10 +2327,10 @@ WPE_Result wpe_scene_create_entity(const WPE_SceneContext* context, const WPE_Js
     }
     /* The scene-file order: identity first, then components, scripts last. */
     static const char* const order[] = {
-        "name",      "transform", "parent",    "instance",  "mesh",         "camera",       "light",
-        "billboard", "particles", "trail",     "slash",     "water",        "net",          "animator",
-        "rigidbody", "collider",  "character", "nav_agent", "nav_obstacle", "audio_source", "ui",
-        "sprite",    "text",      "button",    "toggle",    "slider",       "text_input"};
+        "name",      "transform", "parent",   "instance",  "mesh",      "camera",       "light",
+        "billboard", "particles", "trail",    "slash",     "water",     "env_zone",     "net",
+        "animator",  "rigidbody", "collider", "character", "nav_agent", "nav_obstacle", "audio_source",
+        "ui",        "sprite",    "text",     "button",    "toggle",    "slider",       "text_input"};
     bool ok = true;
     for (size_t i = 0; ok && i < sizeof order / sizeof order[0]; ++i) {
         const WPE_JsonValue* value = wpe_json_get(description, order[i]);

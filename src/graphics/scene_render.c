@@ -47,7 +47,9 @@ WPE_SceneRenderSettings wpe_scene_render_settings_default(void) {
                 .color = wpe_vec3(0.5f, 0.55f, 0.6f),
                 .start = 20.0f,
                 .end = 100.0f,
-                .density = 0.02f},
+                .density = 0.02f,
+                /* No height fog (density 0); the rest is ready for when it is turned on. */
+                .height = {.falloff = 1.0f, .color = {{0.75f, 0.78f, 0.8f}}}},
         .sky = wpe_sky_settings_default(),
         .shadows = {.enabled = true,
                     .map_size = 1024,
@@ -588,6 +590,7 @@ typedef struct wpe__BillboardPass {
     WPE_Mat4 camera_world; /* Rigid. */
     WPE_Vec3 camera_position;
     const WPE_SceneRenderSettings* settings;
+    const WPE_FogParams* fog; /* With the camera's height. */
     const wpe__Sun* sun;
     const WPE_ShaderLight* lights;
     uint32_t light_count;
@@ -631,7 +634,7 @@ static WPE_Result wpe__submit_quads(WPE_SceneRenderer* sr, WPE_Renderer* rendere
         .view_projection = *pass->view_projection,
         .camera_position = pass->camera_position,
         .texture = texture,
-        .fog = pass->settings->fog,
+        .fog = *pass->fog,
         .cutout = blend == WPE_BILLBOARD_CUTOUT,
         .additive = blend == WPE_BILLBOARD_ADDITIVE,
         .lit = lit,
@@ -1012,6 +1015,12 @@ static WPE_Result wpe__render_slashes(WPE_SceneRenderer* sr, WPE_Renderer* rende
 }
 /* ---- Main pass ------------------------------------------------------------------------------------ */
 
+/* How far away height fog takes the sky to be: the camera's far plane. */
+static float wpe__sky_distance(const WPE_Ecs* ecs, WPE_Entity camera) {
+    const WPE_Camera* c = wpe_ecs_get_component(ecs, camera, WPE_COMP_CAMERA);
+    return c && c->far_z > 0.0f ? c->far_z : 1000.0f;
+}
+
 WPE_Result wpe_scene_render(WPE_SceneRenderer* sr, WPE_Renderer* renderer, const WPE_Ecs* ecs,
                             WPE_Entity camera, const WPE_SceneRenderSettings* settings,
                             WPE_SceneRenderStats* out_stats) {
@@ -1042,6 +1051,11 @@ WPE_Result wpe_scene_render(WPE_SceneRenderer* sr, WPE_Renderer* renderer, const
     uint32_t light_count = 0;
     if (result == WPE_RESULT_OK) result = wpe__gather_lights(sr, ecs, settings, &sun, &lights, &light_count);
     stats.lights = light_count;
+    if (settings->sun_tinted)
+        sun.color = wpe_vec3(sun.color.x * settings->sun_tint.x, sun.color.y * settings->sun_tint.y,
+                             sun.color.z * settings->sun_tint.z);
+    WPE_FogParams fog = settings->fog;
+    wpe_fog_set_camera(&fog, camera_position.y);
 
     /* Sun shadow map. */
     WPE_Mat4 shadow_matrix = wpe_mat4_identity();
@@ -1086,7 +1100,7 @@ WPE_Result wpe_scene_render(WPE_SceneRenderer* sr, WPE_Renderer* renderer, const
             .sun_color = sun.color,
             .sun_shadow = sr->has_shadow && inst->mesh->receive_shadows ? &sr->shadow : NULL,
             .shadow_matrix = shadow_matrix,
-            .fog = settings->fog,
+            .fog = fog,
             .model = model,
             .unlit = inst->mesh->unlit,
             .double_sided = inst->mesh->double_sided,
@@ -1159,7 +1173,8 @@ WPE_Result wpe_scene_render(WPE_SceneRenderer* sr, WPE_Renderer* renderer, const
         }
     }
     if (result == WPE_RESULT_OK)
-        result = wpe__render_sky(renderer, &settings->sky, &view_projection, sun.present, sun.direction);
+        result = wpe__render_sky(renderer, &settings->sky, &view_projection, sun.present, sun.direction, &fog,
+                                 wpe__sky_distance(ecs, camera));
     if (result == WPE_RESULT_OK && (wpe_ecs_component_count(ecs, WPE_COMP_BILLBOARD) > 0 ||
                                     wpe_ecs_component_count(ecs, WPE_COMP_PARTICLES) > 0 ||
                                     wpe_ecs_component_count(ecs, WPE_COMP_TRAIL) > 0 ||
@@ -1168,6 +1183,7 @@ WPE_Result wpe_scene_render(WPE_SceneRenderer* sr, WPE_Renderer* renderer, const
                                    .view_projection = &view_projection,
                                    .camera_position = camera_position,
                                    .settings = settings,
+                                   .fog = &fog,
                                    .sun = &sun,
                                    .lights = lights,
                                    .light_count = light_count,

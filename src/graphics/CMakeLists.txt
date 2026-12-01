@@ -1,9 +1,11 @@
 add_library(wpe_graphics STATIC
     animation.c
     billboard.c
+    color_grade.c
     components.c
     debug_lines.c
     draw2d.c
+    env_zone.c
     material_shader.c
     particles.c
     postfx.c
@@ -21,5 +23,5 @@ wpe_configure_target(wpe_graphics)
 
 # Shaders run per vertex/pixel; keep them optimized in Debug builds as well.
 if(NOT MSVC)
-    set_source_files_properties(material_shader.c billboard.c draw2d.c postfx.c sky.c PROPERTIES COMPILE_OPTIONS "-O2")
+    set_source_files_properties(material_shader.c billboard.c color_grade.c draw2d.c postfx.c sky.c PROPERTIES COMPILE_OPTIONS "-O2")
 endif()

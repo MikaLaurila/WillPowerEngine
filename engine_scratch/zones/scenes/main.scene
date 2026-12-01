@@ -1,0 +1,7 @@
+{"format": "wpe.scene", "version": 1, "camera": 1,
+ "environment": {"clear_color": [1, 0, 0], "grade": {"lut": "luts/invert.png"}},
+ "entities": [{"id": 1, "name": "eye", "transform": {}, "camera": {}},
+              {"id": 2, "name": "zone", "transform": {"position": [0, 0, 30]},
+               "env_zone": {"shape": "sphere", "radius": 5, "blend": 0,
+                            "sky": {"zenith": [0, 0, 1], "horizon": [0, 0, 1], "ground": [0, 0, 1]},
+                            "grade": {"lut": null}}}]}

@@ -13,8 +13,10 @@
 #include "engine/replication.h"
 #include "graphics/anim_states.h"
 #include "graphics/animation.h"
+#include "graphics/color_grade.h"
 #include "graphics/debug_lines.h"
 #include "graphics/draw2d.h"
+#include "graphics/env_zone.h"
 #include "graphics/graphics.h"
 #include "graphics/postfx.h"
 #include "graphics/scene_render.h"
@@ -99,10 +101,13 @@ struct WPE_Engine {
     WPE_Texture* capture_textures[WPE__CAPTURE_SLOTS];
     uint32_t captures_pending; /* Slots to fill from this frame (bit per slot). */
     char capture_path[32];
-    char sky_image[WPE_VFS_PATH_MAX]; /* Its path. */
-    WPE_Session* session;             /* Multiplayer, when started (wpe_engine_net_start). */
-    WPE_Replication* replication;     /* Networked entities (works with the session). */
-    uint32_t session_generation;      /* Changes whenever the session is started or stopped. */
+    char sky_image[WPE_VFS_PATH_MAX];   /* Its path. */
+    WPE_AssetHandle grade;              /* The environment's grade LUT (wpe__resolve_grade)... */
+    char grade_image[WPE_VFS_PATH_MAX]; /* ...and its path. */
+    WPE_ColorGrader* grader;            /* Mixes the grade with the zones' into one table each frame. */
+    WPE_Session* session;               /* Multiplayer, when started (wpe_engine_net_start). */
+    WPE_Replication* replication;       /* Networked entities (works with the session). */
+    uint32_t session_generation;        /* Changes whenever the session is started or stopped. */
     WPE_EngineNetDesc
         net_defaults; /* What scripts' wpe.net_host/net_join use (wpe_engine_set_net_defaults). */
     WPE_DiscoveryBrowser* browser;   /* wpe.net_find_games, while looking. */
@@ -471,6 +476,11 @@ static WPE_SceneRenderSettings* wpe__app_render_settings(void* user_data) {
     WPE_Engine* engine = user_data;
     return &engine->environment.render;
 }
+static char* wpe__app_color_grade(void* user_data, float** out_strength) {
+    WPE_Engine* engine = user_data;
+    *out_strength = &engine->environment.grade_strength;
+    return engine->environment.grade_lut;
+}
 static WPE_GameFeel* wpe__app_game_feel(void* user_data) {
     WPE_Engine* engine = user_data;
     return &engine->feel;
@@ -542,6 +552,7 @@ static WPE_Result wpe__create_graphics(WPE_Engine* engine, const WPE_EngineDesc*
     }
     if (result == WPE_RESULT_OK) result = wpe_scene_renderer_create(&engine->scene_renderer);
     if (result == WPE_RESULT_OK) result = wpe_postfx_create(&engine->postfx);
+    if (result == WPE_RESULT_OK) result = wpe_color_grader_create(&engine->grader);
     if (result == WPE_RESULT_OK) result = wpe_draw2d_create(&engine->draw2d);
     if (result == WPE_RESULT_OK) result = wpe_debug_lines_create(&engine->debug_lines);
     return result;
@@ -645,6 +656,7 @@ static WPE_Result wpe__create_world(WPE_Engine* engine, const WPE_EngineDesc* de
                                    .save_directory = wpe__app_save_directory,
                                    .postfx = wpe__app_postfx,
                                    .render_settings = wpe__app_render_settings,
+                                   .color_grade = wpe__app_color_grade,
                                    .game_feel = wpe__app_game_feel,
                                    .capture_screen = wpe__app_capture_screen,
                                    .save_bindings = wpe__app_save_bindings,
@@ -754,6 +766,7 @@ void wpe_engine_destroy(WPE_Engine* engine) {
     wpe_prefab_cache_destroy(engine->prefabs);
     wpe_asset_release(engine->assets, engine->font);
     wpe_asset_release(engine->assets, engine->sky);
+    wpe_asset_release(engine->assets, engine->grade);
     for (uint32_t i = 0; i < WPE__CAPTURE_SLOTS; ++i)
         wpe_asset_release(engine->assets, engine->captures[i]); /* The asset owns the texture. */
     wpe_asset_manager_destroy(engine->assets);
@@ -762,6 +775,7 @@ void wpe_engine_destroy(WPE_Engine* engine) {
     wpe_draw2d_destroy(engine->draw2d);
     wpe_debug_lines_destroy(engine->debug_lines);
     wpe_postfx_destroy(engine->postfx);
+    wpe_color_grader_destroy(engine->grader);
     wpe_scene_renderer_destroy(engine->scene_renderer);
     wpe_window_destroy(engine->window);
     wpe_renderer_destroy(engine->renderer);
@@ -1581,6 +1595,38 @@ static void wpe__resolve_sky(WPE_Engine* engine) {
     env->render.sky.panorama = wpe_asset_image(engine->assets, engine->sky);
 }
 
+/* Loads the environment's grade LUT when it names a new one (a missing image is reported once and leaves the
+ * picture ungraded). */
+static void wpe__resolve_grade(WPE_Engine* engine) {
+    const WPE_SceneEnvironment* env = &engine->environment;
+    if (strcmp(env->grade_lut, engine->grade_image) == 0) return;
+    wpe_asset_release(engine->assets, engine->grade);
+    engine->grade = WPE_ASSET_NONE;
+    snprintf(engine->grade_image, sizeof engine->grade_image, "%s", env->grade_lut);
+    if (env->grade_lut[0] &&
+        wpe_asset_load(engine->assets, WPE_ASSET_IMAGE, env->grade_lut, &engine->grade) != WPE_RESULT_OK) {
+        wpe_log_warn("the color grade '%s' can't be loaded; the picture stays ungraded", env->grade_lut);
+        engine->grade = WPE_ASSET_NONE;
+    }
+}
+
+/* The scene's look where the camera is: the environment with the zones around it blended over it, and the
+ * grade they make together (NULL: none). */
+static const WPE_ColorLut* wpe__current_look(WPE_Engine* engine, WPE_Entity camera,
+                                             WPE_SceneRenderSettings* out_render, WPE_Vec3* out_clear) {
+    wpe__resolve_grade(engine);
+    const WPE_SceneEnvironment* env = &engine->environment;
+    *out_render = env->render;
+    *out_clear = env->clear_color;
+    WPE_ColorGradeMix grade = {0};
+    wpe_color_grade_mix_add(&grade, engine->grade, env->grade_strength, 1.0f);
+    const WPE_Transform* t = wpe_ecs_get_component(engine->ecs, camera, WPE_COMP_TRANSFORM);
+    if (t && wpe_ecs_component_count(engine->ecs, WPE_COMP_ENV_ZONE) > 0)
+        (void)wpe_env_zones_blend(engine->ecs, wpe_vec3(t->world.m[3][0], t->world.m[3][1], t->world.m[3][2]),
+                                  out_render, out_clear, &grade);
+    return wpe_color_grader_update(engine->grader, engine->assets, &grade);
+}
+
 /* Fills the capture slots scripts asked for with the frame as the scene rendered it, and gives shatter
  * effects the frames they name. */
 static void wpe__fill_captures(WPE_Engine* engine) {
@@ -1712,17 +1758,20 @@ static double wpe__ms_since(double* mark) {
 static WPE_Result wpe__render(WPE_Engine* engine, WPE_Entity camera) {
     wpe__resolve_sky(engine);
     const WPE_SceneEnvironment* env = &engine->environment;
-    const WPE_Color clear =
-        wpe_color_rgba8(wpe__channel(env->clear_color.x), wpe__channel(env->clear_color.y),
-                        wpe__channel(env->clear_color.z), 255);
+    WPE_SceneRenderSettings render;
+    WPE_Vec3 clear_color;
+    WPE_ColorLutParams grade = {.lut = wpe__current_look(engine, camera, &render, &clear_color),
+                                .strength = 1.0f};
+    const WPE_Color clear = wpe_color_rgba8(wpe__channel(clear_color.x), wpe__channel(clear_color.y),
+                                            wpe__channel(clear_color.z), 255);
     WPE_Result result = wpe_renderer_begin_frame(
         engine->renderer,
         &(WPE_ClearDesc){.clear_color = true, .color = clear, .clear_depth = true, .depth = 1.0f});
     if (result != WPE_RESULT_OK) return result;
     double mark = wpe_platform_time_seconds();
     if (camera != WPE_ENTITY_NULL)
-        result = wpe_scene_render(engine->scene_renderer, engine->renderer, engine->ecs, camera, &env->render,
-                                  NULL);
+        result =
+            wpe_scene_render(engine->scene_renderer, engine->renderer, engine->ecs, camera, &render, NULL);
     const WPE_Result ended = wpe_renderer_end_frame(engine->renderer);
     if (result == WPE_RESULT_OK) result = ended;
     engine->stats.scene = wpe_renderer_stats(engine->renderer); /* Before the overlay frame resets them. */
@@ -1732,8 +1781,9 @@ static WPE_Result wpe__render(WPE_Engine* engine, WPE_Entity camera) {
 
     const WPE_Camera* cam = wpe_ecs_get_component(engine->ecs, camera, WPE_COMP_CAMERA);
     if (result == WPE_RESULT_OK && cam) {
-        /* Slashes' distortions warp the scene first; the environment's effects follow. */
-        WPE_PostEffect effects[WPE__SLASH_DISTORTIONS + WPE_SCENE_MAX_POSTFX];
+        /* Slashes' distortions warp the scene first, the grade colors it, then the environment's effects
+         * follow. */
+        WPE_PostEffect effects[WPE__SLASH_DISTORTIONS + 1 + WPE_SCENE_MAX_POSTFX];
         WPE_CurveDistortParams distortions[WPE__SLASH_DISTORTIONS];
         float points[WPE__SLASH_DISTORTIONS * WPE_SLASH_DISTORTION_POINTS * 3];
         const WPE_Framebuffer* fb = wpe_renderer_framebuffer(engine->renderer);
@@ -1747,6 +1797,7 @@ static WPE_Result wpe__render(WPE_Engine* engine, WPE_Entity camera) {
             for (uint32_t i = 0; i < count; ++i)
                 effects[i] = wpe_postfx_curve_distort(&distortions[i]);
         }
+        if (grade.lut) effects[count++] = wpe_postfx_color_lut(&grade);
         count += wpe_scene_environment_effects(env, &effects[count]);
         const WPE_PostCamera post = {
             .near_z = cam->near_z, .far_z = cam->far_z, .orthographic = cam->orthographic};
@@ -1981,6 +2032,9 @@ uint32_t wpe_engine_reload_changed_assets(WPE_Engine* engine) {
     wpe_script_host_refresh_assets(engine->scripts);
     if (wpe_asset_is_outdated(engine->assets, engine->sky))
         engine->sky_image[0] = '\0'; /* wpe__resolve_sky loads it again. */
+    if (wpe_asset_is_outdated(engine->assets, engine->grade))
+        engine->grade_image[0] = '\0'; /* wpe__resolve_grade likewise. */
+    wpe_env_zones_refresh_assets(engine->ecs, engine->assets);
     /* NOTE(limitation): the project font stays as loaded (draw2d and the UI hold its pointer). */
     return reloaded;
 }

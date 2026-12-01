@@ -6,7 +6,10 @@
 #include <string.h>
 
 #include "core/version.h"
+#include "core/alloc.h"
 #include "engine/engine.h"
+#include "graphics/color_grade.h"
+#include "graphics/env_zone.h"
 #include "graphics/graphics.h"
 #include "scene/scene.h"
 
@@ -248,6 +251,10 @@ static void test_engine_scene_round_trip(void) {
     WPE_TEST_ASSERT_NEAR(0.5, env.render.wind.direction.y, 1e-6);
     WPE_TEST_ASSERT_NEAR(0.4, env.render.wind.strength, 1e-6);
     WPE_TEST_ASSERT_NEAR(0.5, env.render.wind.flutter, 1e-6);
+    WPE_TEST_ASSERT_NEAR(0.08, env.render.fog.height.density, 1e-6);
+    WPE_TEST_ASSERT_NEAR(2.0, env.render.fog.height.falloff, 1e-6);
+    WPE_TEST_ASSERT_EQ_STR("luts/forge.png", env.grade_lut);
+    WPE_TEST_ASSERT_NEAR(0.5, env.grade_strength, 1e-6);
     const WPE_ComponentType all[] = {WPE_COMP_TRANSFORM,
                                      WPE_COMP_HIERARCHY,
                                      WPE_COMP_NAME,
@@ -273,7 +280,8 @@ static void test_engine_scene_round_trip(void) {
                                      WPE_COMP_WATER,
                                      WPE_COMP_NAV_AGENT,
                                      WPE_COMP_NAV_OBSTACLE,
-                                     WPE_COMP_TEXT_INPUT};
+                                     WPE_COMP_TEXT_INPUT,
+                                     WPE_COMP_ENV_ZONE};
     for (size_t i = 0; i < sizeof all / sizeof all[0]; ++i)
         WPE_TEST_ASSERT_MSG(count_of(&a, all[i]) > 0, "no component of type %u", all[i]);
     WPE_TEST_ASSERT_EQ_UINT(2, count_of(&a, WPE_COMP_CAMERA));
@@ -283,6 +291,7 @@ static void test_engine_scene_round_trip(void) {
     WPE_TEST_ASSERT(strstr(first, "\"wind\": 0.5") != NULL);                   /* The pillar's sway. */
     WPE_TEST_ASSERT(strstr(first, "\"gust_size\": 8") != NULL);                /* The scene's wind. */
     WPE_TEST_ASSERT(strstr(first, "\"texture_offset\": [0.25, 0.5]") != NULL); /* The convex crate's. */
+    WPE_TEST_ASSERT(strstr(first, "\"lut\": \"luts/crypt.png\"") != NULL);     /* The mist zone's grade. */
     const uint32_t entities = wpe_ecs_entity_count(a.ecs);
 
     World b = make_world();
@@ -390,6 +399,15 @@ static void test_engine_scene_rejects_mistakes_and_rolls_back(void) {
         "{\"id\": 2, \"particles\": {\"columns\": 2, \"frame_count\": 3}}",
         "{\"id\": 2, \"particles\": {\"rate\": -1}}",
         "{\"id\": 2, \"particles\": {\"size\": [1]}}",
+        "{\"id\": 2, \"env_zone\": {\"shape\": \"cone\"}}",
+        "{\"id\": 2, \"env_zone\": {\"size\": [1, -1, 1]}}",
+        "{\"id\": 2, \"env_zone\": {\"priority\": 1.5}}",
+        "{\"id\": 2, \"env_zone\": {\"strength\": 2}}",
+        "{\"id\": 2, \"env_zone\": {\"fog\": {\"mode\": \"linear\", \"start\": 5, \"end\": 5}}}",
+        "{\"id\": 2, \"env_zone\": {\"height_fog\": {\"falloff\": 0}}}",
+        "{\"id\": 2, \"env_zone\": {\"grade\": {\"lut\": \"luts/missing.png\"}}}",
+        "{\"id\": 2, \"env_zone\": {\"grade\": {\"lut\": \"luts/forge.png\"}, \"sun\": {\"color\": [1, 1, "
+        "1]}}}",
     };
     World w = make_world();
     const WPE_SceneContext ctx = context_of(&w);
@@ -434,6 +452,12 @@ static void test_engine_scene_rejects_mistakes_and_rolls_back(void) {
         {"{\"format\": \"wpe.scene\", \"version\": 1, \"environment\": {\"navigation\": {\"cell_size\": 0}}}",
          WPE_RESULT_ERROR_PARSE},
         {"{\"format\": \"wpe.scene\", \"version\": 1, \"camera\": 1, \"entities\": [{\"id\": 1}]}",
+         WPE_RESULT_ERROR_PARSE},
+        {"{\"format\": \"wpe.scene\", \"version\": 1, \"environment\": {\"height_fog\": {\"density\": -1}}}",
+         WPE_RESULT_ERROR_PARSE},
+        {"{\"format\": \"wpe.scene\", \"version\": 1, \"environment\": {\"grade\": {\"lut\": \"../x.png\"}}}",
+         WPE_RESULT_ERROR_PARSE},
+        {"{\"format\": \"wpe.scene\", \"version\": 1, \"environment\": {\"grade\": {\"strength\": 2}}}",
          WPE_RESULT_ERROR_PARSE},
         {"{\"format\": \"wpe.scene\", \"version\": 1, \"entities\": {}}", WPE_RESULT_ERROR_PARSE},
         {"[1, 2]", WPE_RESULT_ERROR_PARSE},
@@ -1321,6 +1345,59 @@ static void test_engine_captures_the_frame_before_post_effects(void) {
     wpe_engine_destroy(engine);
 }
 
+/* The scene's grade colors the frame; a zone around the camera blends its own look over it, by its weight
+ * and strength. */
+static void test_engine_grade_and_zones(void) {
+    WPE_TEST_ASSERT_OK(wpe_directory_create(ROOT "/zones/scenes"));
+    WPE_TEST_ASSERT_OK(wpe_directory_create(ROOT "/zones/luts"));
+    write_text(ROOT "/zones/project.json",
+               "{\"format\": \"wpe.project\", \"version\": 1, \"name\": \"Zones\", \"start_scene\": "
+               "\"scenes/main.scene\", \"display\": {\"width\": 16, \"height\": 16}}\n");
+    enum { L = 8 };
+    uint32_t* pixels = wpe_alloc(L * L * L * sizeof *pixels);
+    WPE_TEST_ASSERT(pixels && wpe_color_lut_neutral_pixels(L, pixels));
+    for (uint32_t i = 0; i < L * L * L; ++i)
+        pixels[i] = 0xFF000000u | (~pixels[i] & 0xFFFFFFu); /* Inverted. */
+    WPE_TEST_ASSERT_OK(wpe_image_save_png(ROOT "/zones/luts/invert.png", L * L, L, pixels));
+    wpe_free(pixels);
+    write_text(ROOT "/zones/scenes/main.scene",
+               "{\"format\": \"wpe.scene\", \"version\": 1, \"camera\": 1,\n"
+               " \"environment\": {\"clear_color\": [1, 0, 0], \"grade\": {\"lut\": \"luts/invert.png\"}},\n"
+               " \"entities\": [{\"id\": 1, \"name\": \"eye\", \"transform\": {}, \"camera\": {}},\n"
+               "              {\"id\": 2, \"name\": \"zone\", \"transform\": {\"position\": [0, 0, 30]},\n"
+               "               \"env_zone\": {\"shape\": \"sphere\", \"radius\": 5, \"blend\": 0,\n"
+               "                            \"sky\": {\"zenith\": [0, 0, 1], \"horizon\": [0, 0, 1], "
+               "\"ground\": [0, 0, 1]},\n"
+               "                            \"grade\": {\"lut\": null}}}]}\n");
+    WPE_Engine* engine = NULL;
+    WPE_TEST_ASSERT_OK(wpe_engine_create(
+        &(WPE_EngineDesc){.project_dir = ROOT "/zones", .headless = true, .workers = 2}, &engine));
+    WPE_Ecs* ecs = wpe_engine_ecs(engine);
+    const WPE_Renderer* renderer = wpe_engine_renderer(engine);
+    /* Outside the zone: the red background, inverted by the grade. */
+    WPE_TEST_ASSERT_OK(wpe_engine_frame(engine, 1.0 / 30.0));
+    WPE_TEST_ASSERT_EQ_UINT(0xFF00FFFFu, wpe_renderer_framebuffer(renderer)->color[0]);
+    WPE_EcsIter it = wpe_ecs_query(ecs, (WPE_EcsQuery){.all = WPE_ECS_MASK(WPE_COMP_ENV_ZONE)});
+    WPE_TEST_ASSERT(wpe_ecs_iter_next(&it));
+    const WPE_Entity zone = it.entity;
+    const WPE_EnvZone* z = wpe_ecs_get_component(ecs, zone, WPE_COMP_ENV_ZONE);
+    WPE_TEST_ASSERT(z && z->weight == 0.0f && z->sky_enabled && z->grade_enabled && !z->ambient_enabled);
+    /* Inside: its blue background (the clear color follows its horizon), its grade (none) instead. */
+    WPE_Transform* t = wpe_ecs_get_component(ecs, zone, WPE_COMP_TRANSFORM);
+    t->position = wpe_vec3(0, 0, 0);
+    WPE_TEST_ASSERT_OK(wpe_engine_frame(engine, 1.0 / 30.0));
+    WPE_TEST_ASSERT_EQ_UINT(0xFF0000FFu, wpe_renderer_framebuffer(renderer)->color[0]);
+    /* At half strength, halfway between: red and blue mixed, half inverted, comes out gray. */
+    ((WPE_EnvZone*)wpe_ecs_get_component(ecs, zone, WPE_COMP_ENV_ZONE))->strength = 0.5f;
+    WPE_TEST_ASSERT_OK(wpe_engine_frame(engine, 1.0 / 30.0));
+    const WPE_Color gray = wpe_renderer_framebuffer(renderer)->color[0];
+    for (int c = 0; c < 3; ++c)
+        WPE_TEST_ASSERT_NEAR(128, (gray >> (8 * c)) & 0xFFu, 3);
+    WPE_TEST_ASSERT_NEAR(
+        0.5, ((const WPE_EnvZone*)wpe_ecs_get_component(ecs, zone, WPE_COMP_ENV_ZONE))->weight, 0);
+    wpe_engine_destroy(engine);
+}
+
 static uint32_t lit_pixels(const WPE_Engine* engine) {
     const WPE_Framebuffer* fb = wpe_renderer_framebuffer(wpe_engine_renderer(engine));
     uint32_t lit = 0;
@@ -1492,9 +1569,9 @@ WPE_TEST_MAIN(
     WPE_TEST_CASE(test_engine_scene_game_components), WPE_TEST_CASE(test_engine_scene_editing_functions),
     WPE_TEST_CASE(test_engine_scene_save_filter), WPE_TEST_CASE(test_engine_embedded_edit_mode),
     WPE_TEST_CASE(test_engine_captures_the_frame_before_post_effects),
-    WPE_TEST_CASE(test_engine_runs_scenes_headless), WPE_TEST_CASE(test_engine_navigation_grid),
-    WPE_TEST_CASE(test_engine_ui_clicks_reach_scripts), WPE_TEST_CASE(test_engine_player_bindings),
-    WPE_TEST_CASE(test_engine_profiler), WPE_TEST_CASE(test_engine_projects_get_the_claude_skill),
-    WPE_TEST_CASE(test_engine_hit_stop_and_shake), WPE_TEST_CASE(test_engine_scene_transition),
-    WPE_TEST_CASE(test_engine_falls_back_to_the_builtin_font),
+    WPE_TEST_CASE(test_engine_grade_and_zones), WPE_TEST_CASE(test_engine_runs_scenes_headless),
+    WPE_TEST_CASE(test_engine_navigation_grid), WPE_TEST_CASE(test_engine_ui_clicks_reach_scripts),
+    WPE_TEST_CASE(test_engine_player_bindings), WPE_TEST_CASE(test_engine_profiler),
+    WPE_TEST_CASE(test_engine_projects_get_the_claude_skill), WPE_TEST_CASE(test_engine_hit_stop_and_shake),
+    WPE_TEST_CASE(test_engine_scene_transition), WPE_TEST_CASE(test_engine_falls_back_to_the_builtin_font),
     WPE_TEST_CASE(test_engine_creates_new_projects), WPE_TEST_CASE(test_engine_export_embeds_the_project))

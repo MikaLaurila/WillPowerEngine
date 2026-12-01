@@ -482,7 +482,8 @@ WPE_Light wpe_light_default(WPE_LightType type);
 
 /**
  * Registers WPE_COMP_MESH, WPE_COMP_CAMERA, WPE_COMP_LIGHT, WPE_COMP_ANIMATOR, WPE_COMP_BILLBOARD and
- * WPE_COMP_PARTICLES, WPE_COMP_TRAIL, WPE_COMP_SLASH and WPE_COMP_WATER. Scene components
+ * WPE_COMP_PARTICLES, WPE_COMP_TRAIL, WPE_COMP_SLASH, WPE_COMP_WATER, WPE_COMP_ANIM_STATES and
+ * WPE_COMP_ENV_ZONE (graphics/env_zone.h). Scene components
  * must be registered too (wpe_scene_register_components()).
  *
  * @param assets Borrowed; must outlive the world (component hooks release model references).

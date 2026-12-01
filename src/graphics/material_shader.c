@@ -18,7 +18,8 @@ enum {
     WPE__V_DISTANCE = 19, /* 1: view distance (fog) */
     WPE__V_SUN_TS = 20,   /* 3: sun direction in tangent space (normal-mapped only) */
     WPE__V_HALF_TS = 23,  /* 3: sun half vector in tangent space (normal-mapped only) */
-    WPE__V_CLIP = 26,     /* 3: signed distances to the clip planes (scaled; only their signs matter) */
+    WPE__V_WORLD_Y = 26,  /* 1: world height (height fog) */
+    WPE__V_CLIP = 27,     /* 3: signed distances to the clip planes (scaled; only their signs matter) */
     WPE__V_COUNT = WPE__V_CLIP + WPE_MAX_CLIP_PLANES,
     /* The depth programs use UV0..COLOR, then the clip distances. */
     WPE__V_DEPTH_CLIP = WPE__V_COLOR + 4,
@@ -233,6 +234,7 @@ static void wpe__material_vs(const void* uniforms, const void* vertex, WPE_Vec4*
 
     const WPE_Vec3 to_camera = wpe_vec3_sub(u->camera_position, world_position);
     out[WPE__V_DISTANCE] = wpe_vec3_length(to_camera);
+    out[WPE__V_WORLD_Y] = world_position.y;
 
     if (u->sun_shadow) {
         const WPE_Vec3 s = wpe_mat4_transform_point(&u->shadow_matrix, world_position);
@@ -433,6 +435,48 @@ float wpe_fog_factor(const WPE_FogParams* fog, float distance) {
     }
 }
 
+/* The mist below height y (relative to the layer's top), integrated over height: 1 per meter inside the
+ * layer, e^(-y / falloff) above it. Continuous at 0, so the mist along a line is G(b) - G(a). */
+static float wpe__height_fog_integral(float y, float falloff) {
+    return y <= 0.0f ? y : falloff * (1.0f - expf(-y / falloff));
+}
+
+static float wpe__height_fog_falloff(const WPE_HeightFog* h) {
+    return h->falloff > 0.01f ? h->falloff : 0.01f;
+}
+
+void wpe_fog_set_camera(WPE_FogParams* fog, float camera_y) {
+    fog->camera_y = camera_y;
+    fog->camera_term =
+        wpe__height_fog_integral(camera_y - fog->height.height, wpe__height_fog_falloff(&fog->height));
+}
+
+float wpe_height_fog_factor(const WPE_FogParams* fog, float distance, float world_y) {
+    const WPE_HeightFog* h = &fog->height;
+    if (!(h->density > 0.0f) || !(distance > 0.0f)) return 0.0f;
+    const float falloff = wpe__height_fog_falloff(h);
+    const float a = fog->camera_y - h->height, b = world_y - h->height;
+    /* The average density along the line: the integral over height divided by the height crossed; a level
+     * line has the density at its height. */
+    float average;
+    if (fabsf(b - a) > 1e-3f) {
+        average = (wpe__height_fog_integral(b, falloff) - fog->camera_term) / (b - a);
+    } else {
+        const float y = 0.5f * (a + b);
+        average = y <= 0.0f ? 1.0f : expf(-y / falloff);
+    }
+    const float depth = h->density * distance * average;
+    return depth > 0.0f ? 1.0f - expf(-depth) : 0.0f;
+}
+
+WPE_Vec3 wpe_fog_apply(const WPE_FogParams* fog, WPE_Vec3 color, float distance, float world_y) {
+    const float amount = wpe_fog_factor(fog, distance);
+    if (amount > 0.0f) color = wpe_vec3_lerp(color, fog->color, amount);
+    const float mist = wpe_height_fog_factor(fog, distance, world_y);
+    if (mist > 0.0f) color = wpe_vec3_lerp(color, fog->height.color, mist);
+    return color;
+}
+
 static bool wpe__material_fs(const void* uniforms, const WPE_FragmentInput* in, WPE_Vec4* out_color) {
     const WPE_MaterialUniforms* u = uniforms;
     const WPE_Material* m = u->material;
@@ -442,8 +486,7 @@ static bool wpe__material_fs(const void* uniforms, const WPE_FragmentInput* in, 
     if (u->cap_color.w > 0.0f && in->front_facing == u->mirrored) {
         /* The inside of a cut (a back face): flat, with fog, overlay and transparency as usual. */
         WPE_Vec3 cap = wpe_vec3(u->cap_color.x, u->cap_color.y, u->cap_color.z);
-        const float fog = wpe_fog_factor(&u->fog, v[WPE__V_DISTANCE]);
-        if (fog > 0.0f) cap = wpe_vec3_lerp(cap, u->fog.color, fog);
+        cap = wpe_fog_apply(&u->fog, cap, v[WPE__V_DISTANCE], v[WPE__V_WORLD_Y]);
         if (u->overlay.w > 0.0f)
             cap = wpe_vec3_lerp(cap, wpe_vec3(u->overlay.x, u->overlay.y, u->overlay.z),
                                 fminf(u->overlay.w, 1.0f));
@@ -529,8 +572,7 @@ static bool wpe__material_fs(const void* uniforms, const WPE_FragmentInput* in, 
     for (int i = 0; i < 3; ++i)
         color.v[i] += m->emissive_factor.v[i] * emissive_tex.v[i];
 
-    const float fog = wpe_fog_factor(&u->fog, v[WPE__V_DISTANCE]);
-    if (fog > 0.0f) color = wpe_vec3_lerp(color, u->fog.color, fog);
+    color = wpe_fog_apply(&u->fog, color, v[WPE__V_DISTANCE], v[WPE__V_WORLD_Y]);
     if (u->overlay.w > 0.0f)
         color = wpe_vec3_lerp(color, wpe_vec3(u->overlay.x, u->overlay.y, u->overlay.z),
                               fminf(u->overlay.w, 1.0f));
