@@ -486,6 +486,100 @@ static void test_editor_gizmo_moves_the_selection(void) {
     wpe_editor_destroy(rig.editor);
 }
 
+static void children_of(WPE_Editor* editor, WPE_Entity parent, char* out, size_t size);
+
+/* Dragging a selected hierarchy row onto another entity moves the whole selection under it. */
+static void test_editor_hierarchy_drag_moves_the_selection(void) {
+    UiRig rig = {.editor = open_editor()};
+    WPE_TEST_ASSERT_OK(wpe_editor_ui_create(rig.editor, NULL, &rig.ui));
+    WPE_TEST_ASSERT_OK(wpe_renderer_create(&(WPE_RendererDesc){.width = 1280, .height = 720}, &rig.renderer));
+    /* Rows (default layout at 1280x720, 21 pixels apart): camera, box, a, b, target. */
+    const WPE_Entity a = create_named(rig.editor, "a", WPE_ENTITY_NULL);
+    const WPE_Entity b = create_named(rig.editor, "b", WPE_ENTITY_NULL);
+    const WPE_Entity target = create_named(rig.editor, "target", WPE_ENTITY_NULL);
+    char command[128];
+    snprintf(command, sizeof command, "{\"cmd\": \"select\", \"ids\": [%u, %u]}", a, b);
+    run_ok(rig.editor, command);
+    rig_frames(&rig, 2);
+    /* Pressing on a selected row keeps the selection (for a drag); a release without one selects it alone. */
+    rig_mouse(&rig, SDL_EVENT_MOUSE_MOTION, 60.0f, 174.0f);
+    rig_mouse(&rig, SDL_EVENT_MOUSE_BUTTON_DOWN, 60.0f, 174.0f);
+    WPE_TEST_ASSERT_EQ_UINT(2, wpe_editor_selected(rig.editor, NULL, 0));
+    rig_mouse(&rig, SDL_EVENT_MOUSE_BUTTON_UP, 60.0f, 174.0f);
+    WPE_TEST_ASSERT_EQ_UINT(1, wpe_editor_selected(rig.editor, NULL, 0));
+    WPE_TEST_ASSERT_EQ_UINT(b, wpe_editor_selection(rig.editor));
+    run_ok(rig.editor, command);
+    rig_frames(&rig, 2);
+    const uint32_t undo = wpe_editor_undo_count(rig.editor);
+    rig_mouse(&rig, SDL_EVENT_MOUSE_MOTION, 60.0f, 153.0f);
+    rig_mouse(&rig, SDL_EVENT_MOUSE_BUTTON_DOWN, 60.0f, 153.0f);
+    for (int step = 1; step <= 6; ++step)
+        rig_mouse(&rig, SDL_EVENT_MOUSE_MOTION, 60.0f, 153.0f + 7.0f * (float)step);
+    rig_mouse(&rig, SDL_EVENT_MOUSE_BUTTON_UP, 60.0f, 195.0f);
+    rig_frames(&rig, 1);
+    char names[64];
+    children_of(rig.editor, target, names, sizeof names);
+    WPE_TEST_ASSERT_EQ_STR("a b", names);
+    WPE_TEST_ASSERT_EQ_UINT(undo + 1, wpe_editor_undo_count(rig.editor));
+    wpe_renderer_destroy(rig.renderer);
+    wpe_editor_ui_destroy(rig.ui);
+    wpe_editor_destroy(rig.editor);
+}
+
+/* The children of `parent` in order, by name, joined with spaces. */
+static void children_of(WPE_Editor* editor, WPE_Entity parent, char* out, size_t size) {
+    WPE_Ecs* ecs = wpe_engine_ecs(wpe_editor_engine(editor));
+    const WPE_Hierarchy* h = wpe_ecs_get_component(ecs, parent, WPE_COMP_HIERARCHY);
+    out[0] = '\0';
+    for (WPE_Entity c = h ? h->first_child : WPE_ENTITY_NULL; c;) {
+        const size_t used = strlen(out);
+        snprintf(out + used, size - used, "%s%s", used ? " " : "", wpe_scene_get_name(ecs, c));
+        const WPE_Hierarchy* ch = wpe_ecs_get_component(ecs, c, WPE_COMP_HIERARCHY);
+        c = ch ? ch->next_sibling : WPE_ENTITY_NULL;
+    }
+}
+
+/* set_parent moves several entities in one undo step, in the order given from `index` on; a child listed with
+ * its parent comes along, and cycles are refused before anything changes. */
+static void test_editor_set_parent_many(void) {
+    WPE_Editor* editor = open_editor();
+    const WPE_Entity a = create_named(editor, "a", WPE_ENTITY_NULL);
+    const WPE_Entity b = create_named(editor, "b", WPE_ENTITY_NULL);
+    const WPE_Entity c = create_named(editor, "c", a);
+    const WPE_Entity q = create_named(editor, "q", WPE_ENTITY_NULL);
+    const WPE_Entity x = create_named(editor, "x", q);
+    create_named(editor, "y", q);
+    char command[192], names[128];
+    const uint32_t undo = wpe_editor_undo_count(editor);
+    snprintf(command, sizeof command,
+             "{\"cmd\": \"set_parent\", \"ids\": [%u, %u, %u], \"parent\": %u, \"index\": 1}", b, c, a, q);
+    run_ok(editor, command);
+    children_of(editor, q, names, sizeof names);
+    WPE_TEST_ASSERT_EQ_STR("x b a y", names);
+    children_of(editor, a, names, sizeof names);
+    WPE_TEST_ASSERT_EQ_STR("c", names);
+    WPE_TEST_ASSERT_EQ_UINT(undo + 1, wpe_editor_undo_count(editor));
+
+    /* Back to roots; then refused: under one of them (or inside one), and an index without a parent. */
+    snprintf(command, sizeof command, "{\"cmd\": \"set_parent\", \"ids\": [%u, %u], \"parent\": null}", a, b);
+    run_ok(editor, command);
+    WPE_Ecs* ecs = wpe_engine_ecs(wpe_editor_engine(editor));
+    WPE_TEST_ASSERT_EQ_UINT(WPE_ENTITY_NULL, wpe_scene_get_parent(ecs, a));
+    WPE_TEST_ASSERT_EQ_UINT(WPE_ENTITY_NULL, wpe_scene_get_parent(ecs, b));
+    const uint32_t before = wpe_editor_undo_count(editor);
+    snprintf(command, sizeof command, "{\"cmd\": \"set_parent\", \"ids\": [%u, %u], \"parent\": %u}", b, q,
+             x);
+    wpe_json_free(run(editor, command, false));
+    snprintf(command, sizeof command,
+             "{\"cmd\": \"set_parent\", \"ids\": [%u, %u], \"parent\": null, \"index\": 0}", a, b);
+    wpe_json_free(run(editor, command, false));
+    WPE_TEST_ASSERT_EQ_UINT(before, wpe_editor_undo_count(editor));
+    WPE_TEST_ASSERT_EQ_UINT(WPE_ENTITY_NULL, wpe_scene_get_parent(ecs, b));
+    children_of(editor, q, names, sizeof names);
+    WPE_TEST_ASSERT_EQ_STR("x y", names);
+    wpe_editor_destroy(editor);
+}
+
 static void test_editor_scenes_environment_and_screenshots(void) {
     WPE_Editor* editor = open_editor();
     run_ok(editor, "{\"cmd\": \"set_environment\", \"value\": {\"fog\": {\"mode\": \"linear\", \"start\": 2, "
@@ -1745,7 +1839,8 @@ WPE_TEST_MAIN(
     WPE_TEST_CASE(test_editor_script_properties), WPE_TEST_CASE(test_editor_opens_project_in_edit_mode),
     WPE_TEST_CASE(test_editor_edits_with_undo_and_redo), WPE_TEST_CASE(test_editor_duplicate_copies_children),
     WPE_TEST_CASE(test_editor_multi_selection), WPE_TEST_CASE(test_editor_multi_duplicate_and_delete),
-    WPE_TEST_CASE(test_editor_gizmo_moves_the_selection),
+    WPE_TEST_CASE(test_editor_gizmo_moves_the_selection), WPE_TEST_CASE(test_editor_set_parent_many),
+    WPE_TEST_CASE(test_editor_hierarchy_drag_moves_the_selection),
     WPE_TEST_CASE(test_editor_scenes_environment_and_screenshots),
     WPE_TEST_CASE(test_editor_play_mode_restores_the_scene),
     WPE_TEST_CASE(test_editor_reloads_changed_assets))

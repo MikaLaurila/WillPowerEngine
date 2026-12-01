@@ -1268,7 +1268,49 @@ static WPE_Result wpe__sibling_index_arg(wpe__Call* call, bool required, uint32_
     return WPE_RESULT_OK;
 }
 
+/* set_parent with "ids": every listed entity (but those with a listed ancestor, which come along) goes under
+ * the parent in the order given, at `index` and after (default: last). One undo step; all or nothing. */
+static WPE_Result wpe__set_parent_many(wpe__Call* call) {
+    WPE_Entity* entities = NULL;
+    uint32_t count = 0;
+    WPE_Entity parent = WPE_ENTITY_NULL;
+    WPE_Result result = wpe__ids_arg(call, &entities, &count);
+    const WPE_JsonValue* parent_value = wpe_json_get(call->args, "parent");
+    if (result == WPE_RESULT_OK && wpe_json_type(parent_value) != WPE_JSON_NULL && parent_value)
+        result = wpe__entity_arg(call, "parent", &parent);
+    const bool keep_world = wpe_json_bool(wpe_json_get(call->args, "keep_world"), true);
+    uint32_t index = UINT32_MAX;
+    if (result == WPE_RESULT_OK) result = wpe__sibling_index_arg(call, false, &index);
+    if (result == WPE_RESULT_OK && parent == WPE_ENTITY_NULL && index != UINT32_MAX)
+        result = wpe__fail(call, WPE_RESULT_ERROR_INVALID_ARG,
+                           "\"index\" needs a parent: roots keep the order they were created in");
+    if (result == WPE_RESULT_OK) count = wpe__editor_topmost(call->editor, entities, count);
+    for (uint32_t i = 0; i < count && result == WPE_RESULT_OK; ++i)
+        result = wpe__check_restructure(call, entities[i]);
+    /* A cycle is refused before anything changes: the parent may be none of them nor inside one. */
+    for (WPE_Entity up = parent; up && result == WPE_RESULT_OK; up = wpe_scene_get_parent(wpe__ecs(call), up))
+        for (uint32_t i = 0; i < count && result == WPE_RESULT_OK; ++i)
+            if (entities[i] == up)
+                result = wpe__fail(call, WPE_RESULT_ERROR_INVALID_ARG,
+                                   "entity %u can't go under itself or its own descendant %u", up, parent);
+    if (result == WPE_RESULT_OK) result = wpe__editor_begin_change(call->editor);
+    if (result != WPE_RESULT_OK) {
+        wpe_free(entities);
+        return wpe__null(call, result);
+    }
+    for (uint32_t i = 0; i < count && result == WPE_RESULT_OK; ++i) {
+        result = wpe_scene_set_parent(wpe__ecs(call), entities[i], parent, keep_world);
+        if (result == WPE_RESULT_OK && index != UINT32_MAX)
+            result = wpe_scene_set_sibling_index(wpe__ecs(call), entities[i],
+                                                 index > UINT32_MAX - 1u - i ? UINT32_MAX - 1u : index + i);
+    }
+    wpe_free(entities);
+    if (result != WPE_RESULT_OK) (void)wpe__editor_abort_change(call->editor, true);
+    return wpe__null(call, result);
+}
+
 static WPE_Result wpe__cmd_set_parent(wpe__Call* call) {
+    if (wpe_json_get(call->args, "ids")) return wpe__set_parent_many(call);
     WPE_Entity e = WPE_ENTITY_NULL, parent = WPE_ENTITY_NULL;
     WPE_Result result = wpe__entity_arg(call, "id", &e);
     const WPE_JsonValue* parent_value = wpe_json_get(call->args, "parent");
@@ -2321,8 +2363,7 @@ static const struct {
     {"remove_component", wpe__cmd_remove_component, "{id, component}"},
     {"set_parent", wpe__cmd_set_parent,
      "{id, parent: id|null, keep_world = true, index?}: index places it among the parent's children (0 = "
-     "first; "
-     "default last)"},
+     "first; default last). {ids, ...} moves several (in the order given, from index on; one undo step)"},
     {"set_sibling_index", wpe__cmd_set_sibling_index,
      "{id, index}: moves a child among its siblings (0 = first, past the end = last); child order is the "
      "UI's "

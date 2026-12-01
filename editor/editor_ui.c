@@ -101,6 +101,14 @@ struct WPE_EditorUi {
     uint32_t tree_row_count, tree_row_capacity;
     WPE_Entity tree_range_to;
     bool tree_range_add;
+    /* An entity dropped in the hierarchy, applied once every row is drawn (a selected one takes the
+     * selection along, in the rows' order): under `drop_parent` (NULL: a root), before (place -1) or after
+     * (1) `drop_target` among its children, or last (0). */
+    WPE_Entity tree_press; /* A plain press on a row of a several-entity selection: selects it alone on a
+                              release without a drag (pressing to drag must keep the selection). */
+    bool drop_pending;
+    WPE_Entity drop_child, drop_parent, drop_target;
+    int drop_place;
     /* Viewport box selection: a click on empty space, then a drag from (box_x, box_y). */
     bool box_pending;
     float box_x, box_y;
@@ -2099,7 +2107,19 @@ static void wpe__ui_place(WPE_EditorUi* ui, WPE_Entity child, WPE_Entity parent,
 
 /* Drops on a hierarchy row: the top or bottom quarter of a child's row places the dragged entity before or
  * after it (its sibling: child order is the UI's draw order), the rest makes it a child. */
+/* Whether a drag from `dragged` takes the whole selection along. */
+static bool wpe__drags_selection(const WPE_EditorUi* ui, WPE_Entity dragged) {
+    return wpe_editor_is_selected(ui->editor, dragged) && wpe_editor_selected(ui->editor, NULL, 0) > 1;
+}
+
 static void wpe__hierarchy_drop(WPE_EditorUi* ui, WPE_Entity e) {
+    /* The selection can't be dropped onto one of its own rows. */
+    const ImGuiPayload* dragging = igGetDragDropPayload();
+    if (dragging && dragging->DataSize == sizeof(WPE_Entity) && wpe_editor_is_selected(ui->editor, e)) {
+        WPE_Entity dragged;
+        memcpy(&dragged, dragging->Data, sizeof dragged);
+        if (wpe__drags_selection(ui, dragged)) return;
+    }
     if (!igBeginDragDropTarget()) return;
     const ImGuiPayload* payload =
         igAcceptDragDropPayload(WPE__ENTITY_PAYLOAD, ImGuiDragDropFlags_AcceptBeforeDelivery |
@@ -2122,18 +2142,83 @@ static void wpe__hierarchy_drop(WPE_EditorUi* ui, WPE_Entity e) {
             ImDrawList_AddLine(draw, (ImVec2_c){min.x, line}, (ImVec2_c){max.x, line}, color, 2.0f);
         }
         if (ImGuiPayload_IsDelivery((ImGuiPayload*)payload)) {
-            if (place == 0) {
-                wpe__ui_set_parent(ui, child, e);
-            } else {
-                /* Its place among the siblings once the dragged one has left them. */
-                uint32_t index = wpe_scene_sibling_index(ecs, e);
-                if (wpe_scene_get_parent(ecs, child) == parent && wpe_scene_sibling_index(ecs, child) < index)
-                    --index;
-                wpe__ui_place(ui, child, parent, place > 0 ? index + 1 : index);
-            }
+            ui->drop_pending = true;
+            ui->drop_child = child;
+            ui->drop_parent = place == 0 ? e : parent;
+            ui->drop_target = e;
+            ui->drop_place = place;
         }
     }
     igEndDragDropTarget();
+}
+
+/* Applies a hierarchy drop (see drop_pending) once the rows are known. */
+static void wpe__hierarchy_apply_drop(WPE_EditorUi* ui) {
+    ui->drop_pending = false;
+    WPE_Ecs* ecs = wpe__ui_ecs(ui);
+    const WPE_Entity child = ui->drop_child, parent = ui->drop_parent;
+    /* What moves: the dragged entity, or the selection in the order the rows show it (rows in closed
+     * branches after, in selection order). */
+    WPE_Entity one = child;
+    WPE_Entity* moved = &one;
+    uint32_t count = 1;
+    if (wpe__drags_selection(ui, child)) {
+        const uint32_t selected = wpe_editor_selected(ui->editor, NULL, 0);
+        WPE_Entity* list = wpe_alloc((size_t)selected * 2 * sizeof *list);
+        if (!list) return;
+        WPE_Entity* all = list + selected;
+        (void)wpe_editor_selected(ui->editor, all, selected);
+        count = 0;
+        for (uint32_t i = 0; i < ui->tree_row_count && count < selected; ++i)
+            if (wpe_editor_is_selected(ui->editor, ui->tree_rows[i])) list[count++] = ui->tree_rows[i];
+        for (uint32_t i = 0; i < selected && count < selected; ++i) {
+            bool listed = false;
+            for (uint32_t j = 0; j < count && !listed; ++j)
+                listed = list[j] == all[i];
+            if (!listed) list[count++] = all[i];
+        }
+        moved = list;
+    }
+    /* Before or after a sibling: its place among the children once the moved ones have left them. */
+    uint32_t index = UINT32_MAX;
+    if (ui->drop_place != 0) {
+        index = ui->drop_place > 0 ? 1u : 0u;
+        const WPE_Hierarchy* node = wpe_ecs_get_component(ecs, parent, WPE_COMP_HIERARCHY);
+        for (WPE_Entity c = node ? node->first_child : WPE_ENTITY_NULL; c && c != ui->drop_target;) {
+            bool moving = false;
+            for (uint32_t i = 0; i < count && !moving; ++i)
+                moving = moved[i] == c;
+            if (!moving) ++index;
+            const WPE_Hierarchy* h = wpe_ecs_get_component(ecs, c, WPE_COMP_HIERARCHY);
+            c = h ? h->next_sibling : WPE_ENTITY_NULL;
+        }
+    }
+    if (count == 1 && index == UINT32_MAX) {
+        wpe__ui_set_parent(ui, moved[0], parent);
+    } else if (count == 1) {
+        wpe__ui_place(ui, moved[0], parent, index);
+    } else {
+        WPE_JsonWriter* w = wpe__ui_begin("set_parent");
+        if (w) {
+            wpe_json_write_key(w, "ids");
+            wpe_json_write_array_begin(w, true);
+            for (uint32_t i = 0; i < count; ++i)
+                wpe_json_write_integer(w, moved[i]);
+            wpe_json_write_array_end(w);
+            wpe_json_write_key(w, "parent");
+            if (parent) {
+                wpe_json_write_integer(w, parent);
+            } else {
+                wpe_json_write_null(w);
+            }
+            if (index != UINT32_MAX) {
+                wpe_json_write_key(w, "index");
+                wpe_json_write_integer(w, index);
+            }
+            wpe__ui_send(ui, w);
+        }
+    }
+    if (moved != &one) wpe_free(moved);
 }
 
 /* Shift+click in the hierarchy: the rows from the primary selection to the clicked one become the selection
@@ -2193,9 +2278,18 @@ static void wpe__hierarchy_node(WPE_EditorUi* ui, WPE_Entity e) {
             /* A range from the primary selection: chosen once every row is drawn. */
             ui->tree_range_to = e;
             ui->tree_range_add = io->KeyCtrl;
+        } else if (!io->KeyCtrl && wpe__drags_selection(ui, e)) {
+            ui->tree_press = e;
         } else {
             wpe__ui_click_select(ui, e);
         }
+    }
+    if (ui->tree_press == e && igIsMouseReleased_Nil(ImGuiMouseButton_Left)) {
+        const ImGuiIO* io = igGetIO_Nil();
+        if (io->MouseDragMaxDistanceSqr[0] < io->MouseDragThreshold * io->MouseDragThreshold &&
+            igIsItemHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem))
+            wpe__ui_click_select(ui, e);
+        ui->tree_press = WPE_ENTITY_NULL;
     }
     /* Double-click: bring it into view. */
     if (igIsItemHovered(0) && igIsMouseDoubleClicked_Nil(ImGuiMouseButton_Left) &&
@@ -2203,7 +2297,11 @@ static void wpe__hierarchy_node(WPE_EditorUi* ui, WPE_Entity e) {
         wpe__ui_entity_command(ui, "focus", e);
     if (igBeginDragDropSource(0)) {
         igSetDragDropPayload(WPE__ENTITY_PAYLOAD, &e, sizeof e, 0);
-        igText("%s", name ? name : "entity");
+        if (wpe__drags_selection(ui, e)) {
+            igText("%u entities", wpe_editor_selected(ui->editor, NULL, 0));
+        } else {
+            igText("%s", name ? name : "entity");
+        }
         igEndDragDropSource();
     }
     wpe__hierarchy_drop(ui, e);
@@ -2340,6 +2438,9 @@ static void wpe__ui_hierarchy(WPE_EditorUi* ui) {
     if (roots) qsort(roots, n, sizeof *roots, wpe__compare_roots);
     ui->tree_row_count = 0;
     ui->tree_range_to = WPE_ENTITY_NULL;
+    ui->drop_pending = false;
+    if (!igIsMouseDown_Nil(ImGuiMouseButton_Left) && !igIsMouseReleased_Nil(ImGuiMouseButton_Left))
+        ui->tree_press = WPE_ENTITY_NULL; /* Its row wasn't drawn when the button came up. */
     for (uint32_t i = 0; i < n; ++i) {
         if (wpe_ecs_is_alive(ecs, roots[i].entity)) wpe__hierarchy_node(ui, roots[i].entity);
     }
@@ -2350,12 +2451,14 @@ static void wpe__ui_hierarchy(WPE_EditorUi* ui) {
     if (igBeginDragDropTarget()) {
         const ImGuiPayload* payload = igAcceptDragDropPayload(WPE__ENTITY_PAYLOAD, 0);
         if (payload && payload->DataSize == sizeof(WPE_Entity)) {
-            WPE_Entity child;
-            memcpy(&child, payload->Data, sizeof child);
-            wpe__ui_set_parent(ui, child, WPE_ENTITY_NULL);
+            ui->drop_pending = true;
+            memcpy(&ui->drop_child, payload->Data, sizeof ui->drop_child);
+            ui->drop_parent = ui->drop_target = WPE_ENTITY_NULL;
+            ui->drop_place = 0;
         }
         igEndDragDropTarget();
     }
+    if (ui->drop_pending) wpe__hierarchy_apply_drop(ui);
     igEnd();
 }
 
