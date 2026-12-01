@@ -5,6 +5,7 @@
 #include "core/alloc.h"
 #include "core/log.h"
 #include "graphics/billboard_internal.h"
+#include "graphics/scene_render.h"
 #include "scene/scene.h"
 
 #define WPE__PARTICLE_GRAIN 2048u /* Particles per job chunk; smaller emitters stay on this thread. */
@@ -202,6 +203,18 @@ static uint32_t wpe__emit(WPE_ParticleEmitter* e, const WPE_Mat4* world, uint32_
             /* (Drawn only when it flutters, so emitters without it play exactly as before.) */
             .flutter_phase = e->flutter != 0.0f ? wpe__unit(&e->random) * WPE__TWO_PI : 0.0f,
         };
+        if (e->random_frame) {
+            const uint32_t grid = (e->columns ? e->columns : 1) * (e->rows ? e->rows : 1);
+            const uint32_t frames = e->frame_count && e->frame_count < grid ? e->frame_count : grid;
+            e->particles[e->count - 1].frame = (uint32_t)(wpe__unit(&e->random) * (float)frames) % frames;
+        }
+        /* (Drawn only for tumbling emitters, likewise.) */
+        if (e->tumble_max > 0.0f) {
+            WPE_Particle* p = &e->particles[e->count - 1];
+            p->tumble = wpe__unit(&e->random) * WPE__TWO_PI;
+            p->tumble_rate = wpe__between(&e->random, e->tumble_min, e->tumble_max) * WPE__TWO_PI *
+                             (wpe__unit(&e->random) < 0.5f ? -1.0f : 1.0f);
+        }
     }
     return emitted;
 }
@@ -216,6 +229,11 @@ typedef struct wpe__Integrate {
     float damping; /* Velocity kept this step. */
     float flutter; /* Sway speed (units per second) and its angular rate (radians per second). */
     float flutter_omega;
+    /* The wind's drift (world space; only for world-space emitters): along (dir_x, dir_z) at `wind` meters
+     * per second, a quarter always and the rest in gusts. */
+    float wind, wind_dir_x, wind_dir_z, gust_k, gust_shift;
+    bool land;
+    float land_y;
     float dt;
 } wpe__Integrate;
 
@@ -235,6 +253,7 @@ static void wpe__integrate(void* context, uint32_t begin, uint32_t end, uint32_t
     for (uint32_t i = begin; i < end; ++i) {
         WPE_Particle* p = &s->particles[i];
         p->age += s->dt;
+        if (p->landed) continue; /* At rest for the rest of its life. */
         WPE_Vec3 acceleration = s->gravity;
         if (s->attraction != 0.0f) {
             const WPE_Vec3 to = wpe_vec3_sub(s->attractor, p->position);
@@ -253,6 +272,19 @@ static void wpe__integrate(void* context, uint32_t begin, uint32_t end, uint32_t
             const float z = 0.5f * cosf(1.7f * p->flutter_phase + 0.77f * s->flutter_omega * t);
             p->position = wpe_vec3_add(p->position, wpe_vec3_scale(wpe_vec3(x, 0.0f, z), s->flutter * s->dt));
         }
+        if (s->wind != 0.0f) {
+            const float along = p->position.x * s->wind_dir_x + p->position.z * s->wind_dir_z;
+            const float gust = 0.5f + 0.5f * sinf(s->gust_k * along - s->gust_shift);
+            const float drift = s->wind * (0.25f + 0.75f * gust) * s->dt;
+            p->position.x += s->wind_dir_x * drift;
+            p->position.z += s->wind_dir_z * drift;
+        }
+        p->tumble += p->tumble_rate * s->dt;
+        if (s->land && p->position.y <= s->land_y && from.y >= s->land_y) {
+            p->position.y = s->land_y;
+            p->velocity = wpe_vec3(0, 0, 0);
+            p->landed = true;
+        }
         /* Swallowed: anywhere along this step's path, so fast particles can't skip past the attractor. */
         if (s->attractor_radius > 0.0f && wpe__segment_distance_sq(from, p->position, s->attractor) <=
                                               s->attractor_radius * s->attractor_radius)
@@ -261,7 +293,8 @@ static void wpe__integrate(void* context, uint32_t begin, uint32_t end, uint32_t
     }
 }
 
-static WPE_Result wpe__advance(WPE_ParticleEmitter* e, const WPE_Mat4* world, WPE_JobSystem* jobs, float dt) {
+static WPE_Result wpe__advance(WPE_ParticleEmitter* e, const WPE_Mat4* world, WPE_JobSystem* jobs, float dt,
+                               const WPE_WindSettings* wind) {
     if (!(dt > 0.0f)) return WPE_RESULT_OK;
     if (!wpe__reserve(e)) return WPE_RESULT_ERROR_OUT_OF_MEMORY;
     /* Move what is alive (in order, chunk by chunk, so the result never depends on the threads)... */
@@ -275,7 +308,19 @@ static WPE_Result wpe__advance(WPE_ParticleEmitter* e, const WPE_Mat4* world, WP
                             .damping = fmaxf(0.0f, 1.0f - e->drag * dt),
                             .flutter = e->flutter,
                             .flutter_omega = e->flutter_rate * WPE__TWO_PI,
+                            .land = e->land && e->world_space,
+                            .land_y = e->land_y,
                             .dt = dt};
+        const float dir_length =
+            wind ? sqrtf(wind->direction.x * wind->direction.x + wind->direction.y * wind->direction.y)
+                 : 0.0f;
+        if (wind && e->wind != 0.0f && e->world_space && dir_length > 1e-6f && wind->strength > 0.0f) {
+            s.wind = e->wind * wind->strength;
+            s.wind_dir_x = wind->direction.x / dir_length;
+            s.wind_dir_z = wind->direction.y / dir_length;
+            s.gust_k = WPE__TWO_PI / fmaxf(wind->gust_size, 0.01f);
+            s.gust_shift = s.gust_k * wind->gust_speed * wind->time; /* The gusts roll as the meshes' do. */
+        }
         WPE_Mat4 inverse;
         if (!e->world_space && wpe_mat4_inverse(world, &inverse))
             s.gravity = wpe_mat4_transform_dir(&inverse, e->gravity);
@@ -323,16 +368,22 @@ static WPE_Mat4 wpe__world_of(const WPE_Ecs* ecs, WPE_Entity entity) {
     return t ? t->world : wpe_mat4_identity();
 }
 
-WPE_Result wpe_particles_update(WPE_Ecs* ecs, WPE_JobSystem* jobs, float dt) {
+WPE_Result wpe_particles_update_in_wind(WPE_Ecs* ecs, WPE_JobSystem* jobs, float dt,
+                                        const WPE_WindSettings* wind) {
     if (!ecs) return WPE_RESULT_ERROR_NULL_ARG;
     WPE_Result result = WPE_RESULT_OK;
     WPE_EcsIter it = wpe_ecs_query(ecs, (WPE_EcsQuery){.all = WPE_ECS_MASK(WPE_COMP_PARTICLES)});
     while (wpe_ecs_iter_next(&it)) {
         const WPE_Mat4 world = wpe__world_of(ecs, it.entity);
-        const WPE_Result advanced = wpe__advance(wpe_ecs_iter_get(&it, WPE_COMP_PARTICLES), &world, jobs, dt);
+        const WPE_Result advanced =
+            wpe__advance(wpe_ecs_iter_get(&it, WPE_COMP_PARTICLES), &world, jobs, dt, wind);
         if (result == WPE_RESULT_OK) result = advanced;
     }
     return result;
+}
+
+WPE_Result wpe_particles_update(WPE_Ecs* ecs, WPE_JobSystem* jobs, float dt) {
+    return wpe_particles_update_in_wind(ecs, jobs, dt, NULL);
 }
 
 uint32_t wpe_particles_emit(WPE_Ecs* ecs, WPE_Entity entity, uint32_t count) {
@@ -354,7 +405,7 @@ WPE_Result wpe_particles_preview(WPE_Ecs* ecs, WPE_Entity entity, float dt) {
     e->playing = true;
     e->loop = true;
     const WPE_Mat4 world = wpe__world_of(ecs, entity);
-    const WPE_Result result = wpe__advance(e, &world, NULL, dt);
+    const WPE_Result result = wpe__advance(e, &world, NULL, dt, NULL);
     e->playing = playing;
     e->loop = loop;
     return result;

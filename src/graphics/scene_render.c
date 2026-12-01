@@ -826,12 +826,25 @@ static WPE_Result wpe__render_particles(WPE_SceneRenderer* sr, WPE_Renderer* ren
             WPE_Vec3 r, u;
             if (!trails ||
                 !wpe__particle_streak(at, trails[order[k].index], pass->camera_position, half, &at, &r, &u)) {
-                const float c = cosf(p->rotation), s = sinf(p->rotation);
-                r = wpe_vec3_scale(wpe_vec3_add(wpe_vec3_scale(right, c), wpe_vec3_scale(up, s)), half);
-                u = wpe_vec3_scale(wpe_vec3_sub(wpe_vec3_scale(up, c), wpe_vec3_scale(right, s)), half);
+                /* Landed ones lie low and level, resting on the ground; tumbling ones narrow to their edge
+                 * and open again (a negative width shows the back). */
+                const float angle = p->landed ? 0.0f : p->rotation;
+                const float c = cosf(angle), s = sinf(angle);
+                float width = 1.0f, height = 1.0f;
+                if (p->landed) {
+                    height = 0.35f;
+                    at = wpe_vec3_add(at, wpe_vec3_scale(up, half * height));
+                } else if (e->tumble_max > 0.0f) {
+                    width = cosf(p->tumble);
+                    if (fabsf(width) < 0.08f) width = width < 0.0f ? -0.08f : 0.08f; /* A sliver, not gone. */
+                }
+                r = wpe_vec3_scale(wpe_vec3_add(wpe_vec3_scale(right, c), wpe_vec3_scale(up, s)),
+                                   half * width);
+                u = wpe_vec3_scale(wpe_vec3_sub(wpe_vec3_scale(up, c), wpe_vec3_scale(right, s)),
+                                   half * height);
             }
             float u0, v0, u1, v1;
-            const uint32_t frame = (uint32_t)(life * (float)frames);
+            const uint32_t frame = e->random_frame ? p->frame : (uint32_t)(life * (float)frames);
             wpe__sheet_uvs(e->texture, (WPE_Rect){0}, e->columns, e->rows, e->frame_count, frame, &u0, &v0,
                            &u1, &v1);
             const WPE_Vec3 corners[4] = {

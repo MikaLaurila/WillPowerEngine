@@ -3440,6 +3440,15 @@ static WPE_ParticleEmitter wpe__check_particles(lua_State* L, int table, WPE_Par
     if (!(base.lifetime_min > 0.0f)) luaL_errorL(L, "lifetime must be positive");
     wpe__field_range(L, table, "speed", &base.speed_min, &base.speed_max);
     wpe__field_range(L, table, "spin", &base.spin_min, &base.spin_max);
+    wpe__field_range(L, table, "tumble", &base.tumble_min, &base.tumble_max);
+    if (!(base.tumble_min >= 0.0f && base.tumble_max <= 100.0f))
+        luaL_errorL(L, "tumble must be within 0..100");
+    base.wind = wpe__field_number(L, table, "wind", base.wind);
+    if (!(base.wind >= -100.0f && base.wind <= 100.0f)) luaL_errorL(L, "wind must be -100..100");
+    base.land = wpe__field_bool(L, table, "land", base.land);
+    base.random_frame = wpe__field_bool(L, table, "random_frame", base.random_frame);
+    base.land_y = wpe__field_number(L, table, "land_y", base.land_y);
+    if (!isfinite(base.land_y)) luaL_errorL(L, "land_y must be a number");
     float size_low = base.size_start, size_high = base.size_end;
     lua_getfield(L, table, "size"); /* {start, end}: a size may shrink, so not a low-high range. */
     if (!lua_isnil(L, -1)) {
@@ -3526,11 +3535,10 @@ static int wpe__api_get_particles(lua_State* L) {
     const struct {
         const char* key;
         bool value;
-    } flags[] = {{"playing", e.playing},
-                 {"loop", e.loop},
-                 {"world_space", e.world_space},
-                 {"random_rotation", e.random_rotation},
-                 {"outward", e.outward}};
+    } flags[] = {{"playing", e.playing},          {"loop", e.loop},
+                 {"world_space", e.world_space},  {"random_rotation", e.random_rotation},
+                 {"outward", e.outward},          {"land", e.land},
+                 {"random_frame", e.random_frame}};
     for (size_t i = 0; i < sizeof flags / sizeof flags[0]; ++i) {
         lua_pushboolean(L, flags[i].value);
         lua_setfield(L, -2, flags[i].key);
@@ -3538,11 +3546,20 @@ static int wpe__api_get_particles(lua_State* L) {
     const struct {
         const char* key;
         double value;
-    } numbers[] = {
-        {"rate", e.rate},       {"duration", e.duration},           {"drag", e.drag},
-        {"flutter", e.flutter}, {"flutter_rate", e.flutter_rate},   {"spread", e.spread},
-        {"burst", e.burst},     {"max_particles", e.max_particles}, {"count", e.count},
-        {"stretch", e.stretch}, {"attraction", e.attraction},       {"attractor_radius", e.attractor_radius}};
+    } numbers[] = {{"rate", e.rate},
+                   {"duration", e.duration},
+                   {"drag", e.drag},
+                   {"flutter", e.flutter},
+                   {"flutter_rate", e.flutter_rate},
+                   {"spread", e.spread},
+                   {"burst", e.burst},
+                   {"max_particles", e.max_particles},
+                   {"count", e.count},
+                   {"stretch", e.stretch},
+                   {"attraction", e.attraction},
+                   {"attractor_radius", e.attractor_radius},
+                   {"wind", e.wind},
+                   {"land_y", e.land_y}};
     for (size_t i = 0; i < sizeof numbers / sizeof numbers[0]; ++i) {
         lua_pushnumber(L, numbers[i].value);
         lua_setfield(L, -2, numbers[i].key);
@@ -3553,6 +3570,7 @@ static int wpe__api_get_particles(lua_State* L) {
     } ranges[] = {{"lifetime", e.lifetime_min, e.lifetime_max},
                   {"speed", e.speed_min, e.speed_max},
                   {"spin", e.spin_min, e.spin_max},
+                  {"tumble", e.tumble_min, e.tumble_max},
                   {"size", e.size_start, e.size_end}};
     for (size_t i = 0; i < sizeof ranges / sizeof ranges[0]; ++i) {
         lua_createtable(L, 2, 0);

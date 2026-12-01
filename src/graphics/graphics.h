@@ -236,6 +236,9 @@ typedef struct WPE_Particle {
     float age, lifetime;  /* Seconds. */
     float rotation, spin; /* Radians, radians per second. */
     float flutter_phase;  /* Radians: where in its sway the particle started (the emitter's `flutter`). */
+    float tumble, tumble_rate; /* Radians and radians per second of its flip (the emitter's `tumble`). */
+    bool landed;               /* Lying where it reached the emitter's `land_y`. */
+    uint32_t frame;            /* Its sprite-sheet frame, with the emitter's `random_frame`. */
 } WPE_Particle;
 
 /**
@@ -247,7 +250,8 @@ typedef struct WPE_ParticleEmitter {
     WPE_AssetHandle image;      /* WPE_ASSET_IMAGE, or WPE_ASSET_NONE for plain squares. */
     const WPE_Texture* texture; /* Resolved from `image` by the add hook (read-only). */
     uint32_t columns, rows,
-        frame_count; /* A sprite sheet played over each particle's life (0 frames = all). */
+        frame_count;   /* A sprite sheet played over each particle's life (0 frames = all). */
+    bool random_frame; /* Each particle shows one frame of the sheet, picked at random (leaves, debris). */
     WPE_BillboardBlend blend;
     bool lit;
     WPE_Vec4 color_start, color_end; /* RGBA (0..1) over each particle's life. */
@@ -292,6 +296,16 @@ typedef struct WPE_ParticleEmitter {
     float attractor_radius;   /* Particles reaching this close to the attractor die (0: none do). */
     float spin_min, spin_max; /* Radians per second. */
     bool random_rotation;     /* Start each particle at a random angle. */
+    /* Flips per second (a random rate between the two, either way round): the quad narrows to its edge and
+     * opens again showing its back, like a falling leaf turning over. 0: flat. */
+    float tumble_min, tumble_max;
+    /* How much the scene's wind carries the particles: they drift along its direction at its strength x
+     * `wind` meters per second, more in its gusts (wpe_particles_update_in_wind()). 0: not at all. */
+    float wind;
+    /* World-space emitters: particles reaching world height `land_y` from above come to rest there (no
+     * more motion, spin or flip; drawn lower, lying on the ground) for the rest of their life. */
+    bool land;
+    float land_y;
     /* Runtime state (read-only; reset by the add hook, freed by the remove hook). */
     WPE_Particle* particles;
     uint32_t count, capacity;
@@ -316,6 +330,14 @@ WPE_ParticleEmitter wpe_particle_emitter_default(void);
  * @thread_safety Thread owning the world (and the job system)
  */
 WPE_Result wpe_particles_update(WPE_Ecs* ecs, WPE_JobSystem* jobs, float dt);
+
+struct WPE_WindSettings; /* scene_render.h */
+
+/** wpe_particles_update() with the scene's wind (scene_render.h; its strength, direction, gusts and clock),
+ * which carries the particles of emitters with a `wind` amount. `wind` may be NULL (still air).
+ * @thread_safety As wpe_particles_update() */
+WPE_Result wpe_particles_update_in_wind(WPE_Ecs* ecs, WPE_JobSystem* jobs, float dt,
+                                        const struct WPE_WindSettings* wind);
 
 /** Emits `count` particles now (within max_particles), whether or not the emitter plays, from the emitter's
  * current transform (moved since the last wpe_scene_update_transforms() or not). @return The number

@@ -134,8 +134,24 @@ A `particles` component emits particles from its entity and simulates them: scre
 | `flutter`, `flutter_rate` | A sideways sway on top of the motion, for snowflakes, ash or leaves: each particle drifts back and forth along world X (and half as much along Z, out of step) at up to `flutter` units per second (0: off), `flutter_rate` sways per second (1), each from its own random point of the sway. It moves particles without changing their velocity, so streaks (`stretch`) and `drag` ignore it. A sway reaches about `flutter / (pi * flutter_rate)` either way. |
 | `attractor`, `attraction`, `attractor_radius` | A point in the emitter's space (`[0, 0, 0]`) that pulls every particle toward it with `attraction` units per second squared (0: off; negative pushes away). Particles whose path comes within `attractor_radius` of it die (0: none do), so a charge-up swallows what it pulls in instead of letting it swing through and back. The point moves with the emitter. |
 | `spin`, `random_rotation` | Spin range in degrees per second (`[0, 0]`) and a random starting angle (false). |
+| `random_frame` | Each particle shows one frame of the sprite sheet, picked at random, for its whole life, instead of the sheet playing over its life (false): a sheet of different leaves, pebbles or debris. |
+| `tumble` | `[low, high]` flips per second (`[0, 0]`: flat): each particle turns over at a random rate between them, either way round, narrowing to its edge and opening again with its back showing, like a falling leaf. |
+| `wind` | How much the scene's wind (the environment's `wind`, as zones make it around the camera) carries the particles (0): they drift along its direction at its strength × `wind` meters per second, a quarter of that always and the rest as its gusts roll by. World-space emitters only. |
+| `land`, `land_y` | Particles reaching world height `land_y` (0) from above come to rest there (false): no more motion, spin or flipping, drawn lower, lying on the ground, until their life ends. World-space emitters only; the ground is one height, so place leaf emitters over level ground. |
 
 The simulation runs while the game plays (after transforms each frame); large emitters are spread over the worker threads with the same result. In the editor, the selected emitter plays in edit mode so it can be tuned without pressing Play.
+
+Falling leaves (`sprites/leaves.png` in the sample project is a 4 × 2 sheet of leaves): a wide box high up, slow fall with drag, a sway, a flip, the wind, and rest on the ground. Give them a long `lifetime` (they lie on the ground for whatever is left of it) and fade them out at the end with `color_end`'s alpha, or keep them (`"cutout"` blending ignores alpha, so use `"alpha"` to fade). To have them fall wherever the player goes, make the emitter a child of the camera, keeping `world_space` true, so they spawn around the view but stay where they fall.
+
+```json
+{"id": 20, "name": "leaves", "transform": {"position": [0, 6, 0]},
+ "particles": {"image": "sprites/leaves.png", "columns": 4, "rows": 2, "random_frame": true, "blend": "cutout",
+               "lit": true, "size": [0.3, 0.3], "color_end": [1, 1, 1, 1], "rate": 8, "max_particles": 200,
+               "shape": "box", "shape_size": [16, 1, 6], "lifetime": [8, 10], "speed": [0, 0.2],
+               "direction": [0, -1, 0], "gravity": [0, -0.5, 0], "drag": 1.5, "flutter": 1, "flutter_rate": 0.4,
+               "random_rotation": true, "spin": [-60, 60], "tumble": [0.4, 1], "wind": 3,
+               "land": true, "land_y": 0}}
+```
 
 ```json
 {"id": 12, "name": "campfire", "transform": {"position": [0, 0, -4]}, "prefab": {"path": "prefabs/fire.prefab"}},

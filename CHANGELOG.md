@@ -5,6 +5,10 @@ All notable changes to WillPowerEngine are recorded here. Backward-incompatible 
 ## [Unreleased]
 
 ### Added
+- Falling leaves: particle emitters can `tumble` (each particle flips over at its own rate, edge-on and
+  back), drift in the scene's `wind` and gusts (as zones make it), `land` at a ground height (`land_y`) and
+  lie there, and show a `random_frame` of their sprite sheet each. The sample project has a leaf sheet
+  (`sprites/leaves.png`) and the master test scene a leaf emitter. C: `wpe_particles_update_in_wind`.
 - Heat haze: the `heat_haze` post effect (the image shimmering as through hot air, ripples rising, stronger
   with distance) and a `heat_haze` part for environment zones, which fades in like the rest of the zone.
 - `wpe.set_env_zone_focus(entity)` / `get_env_zone_focus`: zones blend by an entity's position instead of the

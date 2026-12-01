@@ -289,6 +289,16 @@ void wpe__save_particles(wpe__Saver* s, WPE_Entity e) {
     wpe_json_write_rounded(w, (double)p->spin_min * WPE__DEGREES_PER_RADIAN, 6);
     wpe_json_write_rounded(w, (double)p->spin_max * WPE__DEGREES_PER_RADIAN, 6);
     wpe_json_write_array_end(w);
+    const float tumble[2] = {p->tumble_min, p->tumble_max};
+    wpe__write_floats(w, "tumble", tumble, 2);
+    wpe_json_write_key(w, "wind");
+    wpe_json_write_number(w, p->wind);
+    wpe_json_write_key(w, "land");
+    wpe_json_write_bool(w, p->land);
+    wpe_json_write_key(w, "land_y");
+    wpe_json_write_number(w, p->land_y);
+    wpe_json_write_key(w, "random_frame");
+    wpe_json_write_bool(w, p->random_frame);
     wpe_json_write_object_end(w);
 }
 
@@ -431,7 +441,8 @@ bool wpe__load_particles(wpe__Loader* l, WPE_Entity e, const WPE_JsonValue* v) {
                                 "loop", "rate", "burst", "max_particles", "world_space", "seed", "shape",
                                 "shape_size", "curve", "lifetime", "speed", "direction", "spread", "outward",
                                 "gravity", "drag", "flutter", "flutter_rate", "attractor", "attraction",
-                                "attractor_radius", "spin", "random_rotation") ||
+                                "attractor_radius", "spin", "random_rotation", "tumble", "wind", "land",
+                                "land_y", "random_frame") ||
         !wpe__json_read_uint(&l->r, v, "columns", 1, 256, &p.columns) ||
         !wpe__json_read_uint(&l->r, v, "rows", 1, 256, &p.rows) ||
         !wpe__json_read_uint(&l->r, v, "frame_count", 0, 65536, &p.frame_count) ||
@@ -466,7 +477,12 @@ bool wpe__load_particles(wpe__Loader* l, WPE_Entity e, const WPE_JsonValue* v) {
         !wpe__json_read_float(&l->r, v, "attraction", -1e5, 1e5, &p.attraction) ||
         !wpe__json_read_float(&l->r, v, "attractor_radius", 0.0, 1e6, &p.attractor_radius) ||
         !wpe__read_range(l, v, "spin", -1e6, 1e6, &spin[0], &spin[1]) ||
-        !wpe__json_read_bool(&l->r, v, "random_rotation", &p.random_rotation))
+        !wpe__json_read_bool(&l->r, v, "random_rotation", &p.random_rotation) ||
+        !wpe__read_range(l, v, "tumble", 0.0, 100.0, &p.tumble_min, &p.tumble_max) ||
+        !wpe__json_read_float(&l->r, v, "wind", -100.0, 100.0, &p.wind) ||
+        !wpe__json_read_bool(&l->r, v, "land", &p.land) ||
+        !wpe__json_read_float(&l->r, v, "land_y", -1e6, 1e6, &p.land_y) ||
+        !wpe__json_read_bool(&l->r, v, "random_frame", &p.random_frame))
         return false;
     if (p.frame_count > p.columns * p.rows)
         return wpe__json_fail(&l->r, v, WPE_RESULT_ERROR_PARSE,

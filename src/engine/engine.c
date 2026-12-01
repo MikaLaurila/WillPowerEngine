@@ -105,10 +105,12 @@ struct WPE_Engine {
     WPE_AssetHandle grade;              /* The environment's grade LUT (wpe__resolve_grade)... */
     char grade_image[WPE_VFS_PATH_MAX]; /* ...and its path. */
     WPE_ColorGrader* grader;            /* Mixes the grade with the zones' into one table each frame. */
-    WPE_Entity zone_focus;              /* Zones blend by its position (WPE_ENTITY_NULL: the camera's). */
-    WPE_Session* session;               /* Multiplayer, when started (wpe_engine_net_start). */
-    WPE_Replication* replication;       /* Networked entities (works with the session). */
-    uint32_t session_generation;        /* Changes whenever the session is started or stopped. */
+    WPE_WindSettings look_wind; /* The wind as the last frame's zones blended it (particles drift in it)... */
+    bool look_wind_valid;       /* ...once a frame has rendered since the scene loaded. */
+    WPE_Entity zone_focus;      /* Zones blend by its position (WPE_ENTITY_NULL: the camera's). */
+    WPE_Session* session;       /* Multiplayer, when started (wpe_engine_net_start). */
+    WPE_Replication* replication; /* Networked entities (works with the session). */
+    uint32_t session_generation;  /* Changes whenever the session is started or stopped. */
     WPE_EngineNetDesc
         net_defaults; /* What scripts' wpe.net_host/net_join use (wpe_engine_set_net_defaults). */
     WPE_DiscoveryBrowser* browser;   /* wpe.net_find_games, while looking. */
@@ -818,6 +820,7 @@ WPE_Result wpe_engine_load_scene_text(WPE_Engine* engine, const char* text, size
     WPE_Result result = wpe_scene_clear(engine->ecs);
     engine->camera = WPE_ENTITY_NULL;
     engine->zone_focus = WPE_ENTITY_NULL;
+    engine->look_wind_valid = false;
     engine->environment = wpe_scene_environment_default();
     wpe_game_feel_reset(&engine->feel, NULL); /* The world is gone: nothing to restore. */
     if (engine->audio) wpe_audio_set_lowpass(engine->audio, WPE_AUDIO_BUS_MASTER, 0.0f); /* Unmuffled. */
@@ -1487,7 +1490,12 @@ static WPE_Result wpe__simulate(WPE_Engine* engine, double real_dt) {
     if (result == WPE_RESULT_OK) result = wpe_scene_update_transforms(engine->ecs);
     wpe__profiler_lap(profiler, WPE__STAGE_TRANSFORMS);
     /* After transforms, so emitters spawn where they are this frame. */
-    if (result == WPE_RESULT_OK) result = wpe_particles_update(engine->ecs, engine->jobs, (float)dt);
+    if (result == WPE_RESULT_OK) {
+        /* The wind as the zones around the camera made it last frame (the scene's before any frame). */
+        WPE_WindSettings wind = engine->look_wind_valid ? engine->look_wind : engine->environment.render.wind;
+        wind.time = engine->environment.render.wind.time;
+        result = wpe_particles_update_in_wind(engine->ecs, engine->jobs, (float)dt, &wind);
+    }
     if (result == WPE_RESULT_OK) wpe_trail_update(engine->ecs, (float)dt);
     wpe__profiler_lap(profiler, WPE__STAGE_EFFECTS);
     /* This side's entities as they are after the frame's simulation. */
@@ -1633,6 +1641,8 @@ static const WPE_ColorLut* wpe__current_look(WPE_Engine* engine, WPE_Entity came
     if (t && wpe_ecs_component_count(engine->ecs, WPE_COMP_ENV_ZONE) > 0)
         (void)wpe_env_zones_blend(engine->ecs, wpe_vec3(t->world.m[3][0], t->world.m[3][1], t->world.m[3][2]),
                                   out_render, out_clear, &grade, out_haze);
+    engine->look_wind = out_render->wind;
+    engine->look_wind_valid = true;
     return wpe_color_grader_update(engine->grader, engine->assets, &grade);
 }
 

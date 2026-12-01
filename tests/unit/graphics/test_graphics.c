@@ -1761,6 +1761,88 @@ static void test_graphics_particles_flutter(void) {
     wpe_test_assets_destroy(&t);
 }
 
+/* Leaves: the wind carries them (more in gusts), they flip as they fall, come to rest at `land_y` and each
+ * shows its own frame of the sheet. */
+static void test_graphics_particles_leaves(void) {
+    WPE_TestAssets t = wpe_test_assets_create(NULL, 0);
+    WPE_Ecs* ecs = make_world(t.assets);
+    WPE_ParticleEmitter settings = wpe_particle_emitter_default();
+    settings.rate = 0.0f;
+    settings.spread = 0.0f;
+    settings.direction = wpe_vec3(0, -1, 0);
+    settings.speed_min = settings.speed_max = 1.0f;
+    settings.lifetime_min = settings.lifetime_max = 20.0f;
+    settings.shape = WPE_PARTICLES_POINT;
+    settings.columns = 4;
+    settings.rows = 2;
+    const WPE_Entity still = spawn_emitter(ecs, wpe_vec3(0, 5, 0), &settings);
+    settings.wind = 2.0f;
+    settings.tumble_min = 0.5f;
+    settings.tumble_max = 1.0f;
+    settings.land = true;
+    settings.land_y = 1.0f;
+    settings.random_frame = true;
+    const WPE_Entity leaves = spawn_emitter(ecs, wpe_vec3(0, 5, 0), &settings);
+    WPE_TEST_ASSERT_OK(wpe_scene_update_transforms(ecs));
+    WPE_TEST_ASSERT_EQ_UINT(40, wpe_particles_emit(ecs, still, 40));
+    WPE_TEST_ASSERT_EQ_UINT(40, wpe_particles_emit(ecs, leaves, 40));
+    bool frames[8] = {0};
+    bool both_ways = false, positive = false;
+    for (uint32_t i = 0; i < 40; ++i) {
+        const WPE_Particle* p = &emitter_of(ecs, leaves)->particles[i];
+        WPE_TEST_ASSERT(p->frame < 8);
+        frames[p->frame] = true;
+        const float turns = fabsf(p->tumble_rate) / (2.0f * WPE_PI);
+        WPE_TEST_ASSERT(turns >= 0.5f - 1e-5f && turns <= 1.0f + 1e-5f);
+        both_ways |= p->tumble_rate < 0.0f;
+        positive |= p->tumble_rate > 0.0f;
+    }
+    uint32_t used = 0;
+    for (int i = 0; i < 8; ++i)
+        used += frames[i];
+    WPE_TEST_ASSERT_MSG(used >= 6 && both_ways && positive, "%u frames used", used);
+    /* A wind toward +X at strength 0.5: up to 0.5 x 2 = 1 m/s at the gusts' peaks, a quarter of it between.
+     */
+    WPE_WindSettings wind = wpe_wind_default();
+    wind.direction = (WPE_Vec2){.x = 2.0f, .y = 0.0f}; /* (Normalized when used.) */
+    wind.strength = 0.5f;
+    const float dt = 1.0f / 30.0f;
+    for (int step = 0; step < 30; ++step) {
+        WPE_TEST_ASSERT_OK(wpe_particles_update_in_wind(ecs, NULL, dt, &wind));
+        wind.time += dt;
+    }
+    for (uint32_t i = 0; i < 40; ++i) {
+        const WPE_Particle* a = &emitter_of(ecs, still)->particles[i];
+        const WPE_Particle* b = &emitter_of(ecs, leaves)->particles[i];
+        WPE_TEST_ASSERT(a->position.x == 0.0f); /* No `wind`: the wind doesn't touch it. */
+        WPE_TEST_ASSERT_MSG(b->position.x >= 0.25f - 1e-3f && b->position.x <= 1.0f + 1e-3f, "drifted %g",
+                            (double)b->position.x);
+        WPE_TEST_ASSERT(b->position.z == 0.0f && !b->landed);
+    }
+    /* Falling at 1 m/s from 5 m, they reach the ground at 1 m after 4 s and stay there; the rest fall on. */
+    for (int step = 0; step < 120; ++step)
+        WPE_TEST_ASSERT_OK(wpe_particles_update_in_wind(ecs, NULL, dt, &wind));
+    const float x = emitter_of(ecs, leaves)->particles[0].position.x;
+    const float tumble = emitter_of(ecs, leaves)->particles[0].tumble;
+    for (int step = 0; step < 30; ++step)
+        WPE_TEST_ASSERT_OK(wpe_particles_update_in_wind(ecs, NULL, dt, &wind));
+    for (uint32_t i = 0; i < 40; ++i) {
+        const WPE_Particle* b = &emitter_of(ecs, leaves)->particles[i];
+        WPE_TEST_ASSERT(b->landed && b->position.y == 1.0f);
+        WPE_TEST_ASSERT(emitter_of(ecs, still)->particles[i].position.y < -0.5f);
+    }
+    WPE_TEST_ASSERT(emitter_of(ecs, leaves)->particles[0].position.x == x);  /* At rest: no drift... */
+    WPE_TEST_ASSERT(emitter_of(ecs, leaves)->particles[0].tumble == tumble); /* ...and no flipping. */
+    /* Without the wind given (plain update), nothing drifts. */
+    ((WPE_ParticleEmitter*)wpe_ecs_get_component(ecs, leaves, WPE_COMP_PARTICLES))->land = false;
+    WPE_TEST_ASSERT_EQ_UINT(1, wpe_particles_emit(ecs, leaves, 1));
+    const float before = emitter_of(ecs, leaves)->particles[40].position.x;
+    WPE_TEST_ASSERT_OK(wpe_particles_update(ecs, NULL, 0.5f));
+    WPE_TEST_ASSERT(emitter_of(ecs, leaves)->particles[40].position.x == before);
+    wpe_ecs_destroy(ecs);
+    wpe_test_assets_destroy(&t);
+}
+
 /* `outward` aims each particle away from the emitter's origin; sphere_edge spawns on the surface. */
 static void test_graphics_particles_burst_outward(void) {
     WPE_TestAssets t = wpe_test_assets_create(NULL, 0);
@@ -2740,9 +2822,10 @@ WPE_TEST_MAIN(
     WPE_TEST_CASE(test_graphics_particles_are_deterministic), WPE_TEST_CASE(test_graphics_particles_draw),
     WPE_TEST_CASE(test_graphics_particles_stretch_into_streaks),
     WPE_TEST_CASE(test_graphics_particles_spawn_shapes), WPE_TEST_CASE(test_graphics_particles_burst_outward),
-    WPE_TEST_CASE(test_graphics_particles_flutter), WPE_TEST_CASE(test_graphics_particles_attractor),
-    WPE_TEST_CASE(test_graphics_trail_records_and_draws), WPE_TEST_CASE(test_graphics_slash_sweeps),
-    WPE_TEST_CASE(test_graphics_anim_states), WPE_TEST_CASE(test_graphics_surface_update_wraps),
+    WPE_TEST_CASE(test_graphics_particles_flutter), WPE_TEST_CASE(test_graphics_particles_leaves),
+    WPE_TEST_CASE(test_graphics_particles_attractor), WPE_TEST_CASE(test_graphics_trail_records_and_draws),
+    WPE_TEST_CASE(test_graphics_slash_sweeps), WPE_TEST_CASE(test_graphics_anim_states),
+    WPE_TEST_CASE(test_graphics_surface_update_wraps),
     WPE_TEST_CASE(test_graphics_water_wave_is_periodic_with_matching_slopes),
     WPE_TEST_CASE(test_graphics_wind_offset_bends_by_height), WPE_TEST_CASE(test_graphics_wind_sways_meshes),
     WPE_TEST_CASE(test_graphics_uv_offset_and_water_render), WPE_TEST_CASE(test_graphics_transition_shapes),
