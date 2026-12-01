@@ -15,10 +15,11 @@
 #define WPE__EDITOR_UNDO_MAX 64u
 #define WPE__EDITOR_LOG_LINES 256u
 #define WPE__EDITOR_LOG_TEXT 512u
-#define WPE__EDITOR_RELOAD_SECONDS 0.5 /* Hot reload: how often scripts and assets are checked for changes.  \
-                                        */
-#define WPE__EDITOR_MAX_CLIENTS 3u     /* play_network: other players besides the editor's host. */
-#define WPE__EDITOR_NAV_SETTLE 0.25    /* Seconds edits must rest before the shown nav grid is rebuilt. */
+#define WPE__EDITOR_RELOAD_SECONDS                                                                           \
+    0.5                             /* Hot reload: how often scripts and assets are checked for changes.     \
+                                     */
+#define WPE__EDITOR_MAX_CLIENTS 3u  /* play_network: other players besides the editor's host. */
+#define WPE__EDITOR_NAV_SETTLE 0.25 /* Seconds edits must rest before the shown nav grid is rebuilt. */
 
 /* How play_network plays. */
 typedef struct wpe__NetPlay {
@@ -45,7 +46,10 @@ struct WPE_Editor {
     char scene_path[WPE_VFS_PATH_MAX];
     WPE_Entity camera;       /* Editor helper camera (excluded from saves). */
     WPE_Entity scene_camera; /* The camera the scene renders from in play mode and saves. */
-    WPE_Entity selection;
+    /* The selected entities in the order they were selected; the last is the primary selection (the gizmo's
+     * pivot, the inspector's entity). May hold entities that died since: readers skip them. */
+    WPE_Entity* selected; /* Owned. */
+    uint32_t selected_count, selected_capacity;
     WPE_Entity previewed; /* The particle emitter played in edit mode (the selection, when it has one). */
     WPE_EditorMode mode;
     bool dirty;
@@ -96,6 +100,17 @@ WPE_Result wpe__editor_restore(WPE_Editor* editor, const wpe__Snapshot* snapshot
 /* Hot reload of assets (wpe_engine_reload_changed_assets): in edit mode the scene is made again from its own
  * text when any changed, so it shows them (the selection clears). */
 WPE_Result wpe__editor_reload_assets(WPE_Editor* editor, uint32_t* out_reloaded);
+
+/* The selection: cleared; `entity` added last (the primary; moved there when already selected; NULL: no-op);
+ * removed; replaced by `entity` alone (NULL: cleared). */
+void wpe__editor_select_clear(WPE_Editor* editor);
+WPE_Result wpe__editor_select_add(WPE_Editor* editor, WPE_Entity entity);
+void wpe__editor_select_remove(WPE_Editor* editor, WPE_Entity entity);
+void wpe__editor_select_only(WPE_Editor* editor, WPE_Entity entity);
+
+/* Drops from `entities` (in place, order kept) those with an ancestor among them, so a parent and its child
+ * aren't moved, copied or deleted twice; returns the new count. */
+uint32_t wpe__editor_topmost(const WPE_Editor* editor, WPE_Entity* entities, uint32_t count);
 
 /* Records an undo step before a change (clears redo). */
 WPE_Result wpe__editor_begin_change(WPE_Editor* editor);

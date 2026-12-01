@@ -127,7 +127,7 @@ WPE_Result wpe__editor_restore(WPE_Editor* editor, const wpe__Snapshot* snapshot
     WPE_Ecs* ecs = wpe_engine_ecs(editor->engine);
     const WPE_Transform* view = wpe_ecs_get_component(ecs, editor->camera, WPE_COMP_TRANSFORM);
     const WPE_Transform kept = view ? *view : wpe_transform_identity();
-    editor->selection = WPE_ENTITY_NULL;
+    wpe__editor_select_clear(editor);
     editor->camera = WPE_ENTITY_NULL;
     WPE_Result result = wpe_engine_load_scene_text(editor->engine, snapshot->text, snapshot->size, name);
     const WPE_Result helpers = wpe__editor_create_helpers(editor);
@@ -269,7 +269,7 @@ static WPE_Result wpe__editor_play_from(WPE_Editor* editor, const wpe__Snapshot*
     /* The game runs without the editor's helpers, from its own camera. */
     wpe_ecs_despawn(wpe_engine_ecs(editor->engine), editor->camera);
     editor->camera = WPE_ENTITY_NULL;
-    editor->selection = WPE_ENTITY_NULL;
+    wpe__editor_select_clear(editor);
     wpe_engine_set_camera(editor->engine, editor->scene_camera);
     /* Keys pressed while editing (the play shortcut's included) were never the game's. */
     wpe_input_release_all(wpe_engine_input(editor->engine));
@@ -571,6 +571,7 @@ void wpe_editor_destroy(WPE_Editor* editor) {
     wpe__clear_stack(editor->redo, &editor->redo_count);
     wpe__snapshot_free(&editor->play);
     wpe_free(editor->nav_probe);
+    wpe_free(editor->selected);
     if (editor->log_sink) wpe_log_remove_sink(editor->log_sink);
     SDL_DestroyMutex(editor->log_mutex);
     wpe_free(editor);
@@ -724,9 +725,78 @@ WPE_EditorMode wpe_editor_mode(const WPE_Editor* editor) {
     return editor ? editor->mode : WPE_EDITOR_EDIT;
 }
 
+/* Whether a selected entity still counts (alive, not a helper). */
+static bool wpe__selectable(const WPE_Editor* editor, WPE_Entity entity) {
+    return entity && wpe_ecs_is_alive(wpe_engine_ecs(editor->engine), entity) &&
+           !wpe_editor_is_helper(editor, entity);
+}
+
+void wpe__editor_select_clear(WPE_Editor* editor) {
+    editor->selected_count = 0;
+}
+
+void wpe__editor_select_remove(WPE_Editor* editor, WPE_Entity entity) {
+    uint32_t kept = 0;
+    for (uint32_t i = 0; i < editor->selected_count; ++i)
+        if (editor->selected[i] != entity && wpe__selectable(editor, editor->selected[i]))
+            editor->selected[kept++] = editor->selected[i];
+    editor->selected_count = kept;
+}
+
+WPE_Result wpe__editor_select_add(WPE_Editor* editor, WPE_Entity entity) {
+    wpe__editor_select_remove(editor, entity); /* Also drops the dead, so the list never grows with them. */
+    if (!entity) return WPE_RESULT_OK;
+    if (editor->selected_count == editor->selected_capacity) {
+        const uint32_t capacity = editor->selected_capacity ? editor->selected_capacity * 2 : 16;
+        WPE_Entity* grown = wpe_realloc(editor->selected, capacity * sizeof *grown);
+        if (!grown) return WPE_RESULT_ERROR_OUT_OF_MEMORY;
+        editor->selected = grown;
+        editor->selected_capacity = capacity;
+    }
+    editor->selected[editor->selected_count++] = entity;
+    return WPE_RESULT_OK;
+}
+
+void wpe__editor_select_only(WPE_Editor* editor, WPE_Entity entity) {
+    wpe__editor_select_clear(editor);
+    (void)wpe__editor_select_add(editor, entity); /* The list is empty: an allocation of 16 at most. */
+}
+
+uint32_t wpe__editor_topmost(const WPE_Editor* editor, WPE_Entity* entities, uint32_t count) {
+    WPE_Ecs* ecs = wpe_engine_ecs(editor->engine);
+    uint32_t kept = 0;
+    for (uint32_t i = 0; i < count; ++i) {
+        bool covered = false;
+        for (WPE_Entity up = wpe_scene_get_parent(ecs, entities[i]); up && !covered;
+             up = wpe_scene_get_parent(ecs, up))
+            for (uint32_t j = 0; j < count && !covered; ++j)
+                covered = entities[j] == up;
+        if (!covered) entities[kept++] = entities[i];
+    }
+    return kept;
+}
+
 WPE_Entity wpe_editor_selection(const WPE_Editor* editor) {
-    return editor && wpe_ecs_is_alive(wpe_engine_ecs(editor->engine), editor->selection) ? editor->selection
-                                                                                         : WPE_ENTITY_NULL;
+    if (!editor) return WPE_ENTITY_NULL;
+    for (uint32_t i = editor->selected_count; i-- > 0;)
+        if (wpe__selectable(editor, editor->selected[i])) return editor->selected[i];
+    return WPE_ENTITY_NULL;
+}
+
+uint32_t wpe_editor_selected(const WPE_Editor* editor, WPE_Entity* out, uint32_t max) {
+    uint32_t count = 0;
+    for (uint32_t i = 0; editor && i < editor->selected_count; ++i) {
+        if (!wpe__selectable(editor, editor->selected[i])) continue;
+        if (out && count < max) out[count] = editor->selected[i];
+        ++count;
+    }
+    return count;
+}
+
+bool wpe_editor_is_selected(const WPE_Editor* editor, WPE_Entity entity) {
+    for (uint32_t i = 0; editor && entity && i < editor->selected_count; ++i)
+        if (editor->selected[i] == entity) return wpe__selectable(editor, entity);
+    return false;
 }
 
 WPE_Entity wpe_editor_camera(const WPE_Editor* editor) {

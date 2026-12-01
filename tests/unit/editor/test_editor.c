@@ -8,6 +8,7 @@
 #include "editor/api_docs.h"
 #include "editor/editor.h"
 #include "editor/editor_internal.h"
+#include "editor/editor_ui.h"
 #include "engine/engine.h"
 #include "platform/platform.h"
 #include "scene/scene.h"
@@ -238,6 +239,251 @@ static void test_editor_duplicate_copies_children(void) {
     run_ok(editor, "{\"cmd\": \"undo\"}");
     WPE_TEST_ASSERT_EQ_UINT(4, entity_count(editor));
     wpe_editor_destroy(editor);
+}
+
+static WPE_Entity create_named(WPE_Editor* editor, const char* name, WPE_Entity parent) {
+    char command[256];
+    if (parent) {
+        snprintf(
+            command, sizeof command,
+            "{\"cmd\": \"create_entity\", \"entity\": {\"name\": \"%s\", \"parent\": %u, \"transform\": {}}}",
+            name, parent);
+    } else {
+        snprintf(command, sizeof command,
+                 "{\"cmd\": \"create_entity\", \"entity\": {\"name\": \"%s\", \"transform\": {}}}", name);
+    }
+    WPE_JsonDocument* reply = run(editor, command, true);
+    const WPE_Entity e = (WPE_Entity)wpe_json_number(result_of(reply), 0);
+    wpe_json_free(reply);
+    return e;
+}
+
+/* The selection in order (primary last), as wpe_editor_selected gives it; returns the count. */
+static uint32_t selected_of(WPE_Editor* editor, WPE_Entity out[8]) {
+    const uint32_t count = wpe_editor_selected(editor, out, 8);
+    WPE_TEST_ASSERT(count <= 8);
+    return count;
+}
+
+/* select takes several entities: ids replace (or add to) the selection, add and toggle change it one at a
+ * time, and the last selected is the primary. */
+static void test_editor_multi_selection(void) {
+    WPE_Editor* editor = open_editor();
+    const WPE_Entity a = create_named(editor, "a", WPE_ENTITY_NULL);
+    const WPE_Entity b = create_named(editor, "b", WPE_ENTITY_NULL);
+    const WPE_Entity c = create_named(editor, "c", WPE_ENTITY_NULL);
+    WPE_Entity got[8];
+    char command[160];
+    snprintf(command, sizeof command, "{\"cmd\": \"select\", \"ids\": [%u, %u, %u]}", a, c, a);
+    WPE_JsonDocument* reply = run(editor, command, true);
+    WPE_TEST_ASSERT_EQ_UINT(2, wpe_json_count(result_of(reply))); /* Repeats count once. */
+    wpe_json_free(reply);
+    WPE_TEST_ASSERT_EQ_UINT(2, selected_of(editor, got));
+    WPE_TEST_ASSERT(got[0] == a && got[1] == c);
+    WPE_TEST_ASSERT_EQ_UINT(c, wpe_editor_selection(editor));
+    WPE_TEST_ASSERT(!wpe_editor_is_selected(editor, b));
+
+    snprintf(command, sizeof command, "{\"cmd\": \"select\", \"id\": %u, \"add\": true}", b);
+    run_ok(editor, command);
+    WPE_TEST_ASSERT_EQ_UINT(3, selected_of(editor, got));
+    WPE_TEST_ASSERT_EQ_UINT(b, wpe_editor_selection(editor));
+    snprintf(command, sizeof command, "{\"cmd\": \"select\", \"id\": %u, \"add\": true}", a);
+    run_ok(editor, command); /* Already selected: becomes the primary. */
+    WPE_TEST_ASSERT_EQ_UINT(3, selected_of(editor, got));
+    WPE_TEST_ASSERT(got[0] == c && got[1] == b && got[2] == a);
+
+    snprintf(command, sizeof command, "{\"cmd\": \"select\", \"id\": %u, \"toggle\": true}", a);
+    run_ok(editor, command);
+    WPE_TEST_ASSERT_EQ_UINT(2, selected_of(editor, got));
+    WPE_TEST_ASSERT_EQ_UINT(b, wpe_editor_selection(editor));
+    run_ok(editor, command);
+    WPE_TEST_ASSERT_EQ_UINT(a, wpe_editor_selection(editor));
+
+    WPE_JsonDocument* status = run(editor, "{\"cmd\": \"status\"}", true);
+    WPE_TEST_ASSERT_EQ_UINT(3, wpe_json_count(wpe_json_get(result_of(status), "selected")));
+    WPE_TEST_ASSERT_EQ_UINT(a, (WPE_Entity)wpe_json_number(wpe_json_get(result_of(status), "selection"), 0));
+    wpe_json_free(status);
+
+    /* A plain select replaces it all; null clears it. */
+    snprintf(command, sizeof command, "{\"cmd\": \"select\", \"id\": %u}", c);
+    run_ok(editor, command);
+    WPE_TEST_ASSERT_EQ_UINT(1, selected_of(editor, got));
+    snprintf(command, sizeof command, "{\"cmd\": \"select\", \"ids\": [%u], \"add\": true}", b);
+    run_ok(editor, command);
+    WPE_TEST_ASSERT_EQ_UINT(2, selected_of(editor, got));
+    run_ok(editor, "{\"cmd\": \"select\", \"id\": null}");
+    WPE_TEST_ASSERT_EQ_UINT(0, selected_of(editor, got));
+    WPE_TEST_ASSERT_EQ_UINT(WPE_ENTITY_NULL, wpe_editor_selection(editor));
+
+    /* Bad lists change nothing. */
+    snprintf(command, sizeof command, "{\"cmd\": \"select\", \"ids\": [%u, 99999]}", a);
+    wpe_json_free(run(editor, command, false));
+    wpe_json_free(run(editor, "{\"cmd\": \"select\", \"ids\": []}", false));
+    WPE_TEST_ASSERT_EQ_UINT(0, selected_of(editor, got));
+
+    /* Deleted entities drop out of the selection. */
+    snprintf(command, sizeof command, "{\"cmd\": \"select\", \"ids\": [%u, %u]}", a, b);
+    run_ok(editor, command);
+    snprintf(command, sizeof command, "{\"cmd\": \"delete_entity\", \"id\": %u}", b);
+    run_ok(editor, command);
+    WPE_TEST_ASSERT_EQ_UINT(1, selected_of(editor, got));
+    WPE_TEST_ASSERT_EQ_UINT(a, wpe_editor_selection(editor));
+    wpe_editor_destroy(editor);
+}
+
+/* duplicate_entity and delete_entity take several entities as one undo step; a child listed with its parent
+ * goes with it instead of being copied or deleted twice. */
+static void test_editor_multi_duplicate_and_delete(void) {
+    WPE_Editor* editor = open_editor();
+    const WPE_Entity a = create_named(editor, "a", WPE_ENTITY_NULL);
+    const WPE_Entity child = create_named(editor, "child", a);
+    const WPE_Entity c = create_named(editor, "c", WPE_ENTITY_NULL);
+    WPE_TEST_ASSERT_EQ_UINT(5, entity_count(editor));
+    const uint32_t undo = wpe_editor_undo_count(editor);
+    char command[160];
+    snprintf(command, sizeof command, "{\"cmd\": \"duplicate_entity\", \"ids\": [%u, %u, %u]}", child, a, c);
+    WPE_JsonDocument* reply = run(editor, command, true);
+    const WPE_JsonValue* copies = result_of(reply);
+    WPE_TEST_ASSERT_EQ_UINT(2, wpe_json_count(copies));
+    const WPE_Entity copy_a = (WPE_Entity)wpe_json_number(wpe_json_at(copies, 0), 0);
+    const WPE_Entity copy_c = (WPE_Entity)wpe_json_number(wpe_json_at(copies, 1), 0);
+    wpe_json_free(reply);
+    WPE_TEST_ASSERT_EQ_UINT(8, entity_count(editor)); /* a with its child, and c. */
+    WPE_TEST_ASSERT_EQ_UINT(undo + 1, wpe_editor_undo_count(editor));
+    WPE_Ecs* ecs = wpe_engine_ecs(wpe_editor_engine(editor));
+    WPE_TEST_ASSERT_EQ_STR("a", wpe_scene_get_name(ecs, copy_a));
+    WPE_TEST_ASSERT_EQ_STR("c", wpe_scene_get_name(ecs, copy_c));
+    WPE_Entity got[8];
+    WPE_TEST_ASSERT_EQ_UINT(2, selected_of(editor, got)); /* The copies are the selection. */
+    WPE_TEST_ASSERT(got[0] == copy_a && got[1] == copy_c);
+
+    snprintf(command, sizeof command, "{\"cmd\": \"delete_entity\", \"ids\": [%u, %u, %u]}", child, a, c);
+    run_ok(editor, command);
+    WPE_TEST_ASSERT_EQ_UINT(5, entity_count(editor));
+    WPE_TEST_ASSERT_EQ_UINT(undo + 2, wpe_editor_undo_count(editor));
+    run_ok(editor, "{\"cmd\": \"undo\"}");
+    WPE_TEST_ASSERT_EQ_UINT(8, entity_count(editor));
+    run_ok(editor, "{\"cmd\": \"undo\"}");
+    WPE_TEST_ASSERT_EQ_UINT(5, entity_count(editor));
+
+    /* A bad id refuses the whole command without an undo step. */
+    const uint32_t before = wpe_editor_undo_count(editor);
+    wpe_json_free(run(editor, "{\"cmd\": \"delete_entity\", \"ids\": [99999]}", false));
+    wpe_json_free(run(editor, "{\"cmd\": \"duplicate_entity\", \"ids\": \"no\"}", false));
+    WPE_TEST_ASSERT_EQ_UINT(before, wpe_editor_undo_count(editor));
+    wpe_editor_destroy(editor);
+}
+
+static WPE_Entity id_of(WPE_Editor* editor, const char* name);
+
+/* The editor UI, headless, driven with SDL mouse events. */
+typedef struct UiRig {
+    WPE_Editor* editor;
+    WPE_EditorUi* ui;
+    WPE_Renderer* renderer;
+} UiRig;
+
+static void rig_frames(UiRig* rig, uint32_t count) {
+    for (uint32_t i = 0; i < count; ++i)
+        WPE_TEST_ASSERT_OK(wpe_editor_ui_frame(rig->ui, rig->renderer, 1.0f / 60.0f));
+}
+
+static void rig_mouse(UiRig* rig, Uint32 type, float x, float y) {
+    SDL_Event e;
+    SDL_zero(e);
+    e.type = type;
+    if (type == SDL_EVENT_MOUSE_MOTION) {
+        e.motion.x = x;
+        e.motion.y = y;
+    } else {
+        e.button.button = SDL_BUTTON_LEFT;
+        e.button.down = type == SDL_EVENT_MOUSE_BUTTON_DOWN;
+        e.button.x = x;
+        e.button.y = y;
+    }
+    wpe_editor_ui_handle_event(rig->ui, (const WPE_PlatformEvent*)&e);
+    rig_frames(rig, 1);
+}
+
+static WPE_Vec3 position_of(WPE_Editor* editor, WPE_Entity e) {
+    const WPE_Transform* t =
+        wpe_ecs_get_component(wpe_engine_ecs(wpe_editor_engine(editor)), e, WPE_COMP_TRANSFORM);
+    WPE_TEST_ASSERT(t != NULL);
+    return t->position;
+}
+
+/* Dragging the gizmo's X handle moves every selected entity by the same amount, as one undo step; a box
+ * dragged over empty space selects what's inside it. */
+static void test_editor_gizmo_moves_the_selection(void) {
+    UiRig rig = {.editor = open_editor()};
+    WPE_TEST_ASSERT_OK(wpe_editor_ui_create(rig.editor, NULL, &rig.ui));
+    WPE_TEST_ASSERT_OK(wpe_renderer_create(&(WPE_RendererDesc){.width = 1280, .height = 720}, &rig.renderer));
+    run_ok(rig.editor, "{\"cmd\": \"create_entity\", \"entity\": {\"name\": \"a\", \"transform\": "
+                       "{\"position\": [0, 0, 1]}}}");
+    run_ok(rig.editor, "{\"cmd\": \"create_entity\", \"entity\": {\"name\": \"b\", \"transform\": "
+                       "{\"position\": [2, 1, 0]}}}");
+    const WPE_Entity a = id_of(rig.editor, "a"), b = id_of(rig.editor, "b");
+    run_ok(rig.editor, "{\"cmd\": \"camera\", \"position\": [0, 3, 9], \"target\": [0, 0, 1]}");
+    char command[128];
+    snprintf(command, sizeof command, "{\"cmd\": \"select\", \"ids\": [%u, %u]}", b, a);
+    run_ok(rig.editor, command); /* a is the primary: the gizmo sits on it. */
+    rig_frames(&rig, 2);
+    /* The Viewport tab, in front of the Script panel docked with it (the default layout at 1280x720). */
+    rig_mouse(&rig, SDL_EVENT_MOUSE_MOTION, 298.0f, 37.0f);
+    rig_mouse(&rig, SDL_EVENT_MOUSE_BUTTON_DOWN, 298.0f, 37.0f);
+    rig_mouse(&rig, SDL_EVENT_MOUSE_BUTTON_UP, 298.0f, 37.0f);
+    rig_frames(&rig, 2);
+
+    /* The X handle's tip: the rightmost pixel in its red. */
+    const WPE_Framebuffer* fb = wpe_renderer_framebuffer(rig.renderer);
+    int tip_x = -1, tip_y = -1;
+    for (uint32_t y = 0; y < fb->height; ++y)
+        for (uint32_t x = 0; x < fb->width; ++x)
+            if ((fb->color[y * fb->width + x] & 0xFFFFFFu) == 0xE64646u && (int)x > tip_x) {
+                tip_x = (int)x;
+                tip_y = (int)y;
+            }
+    WPE_TEST_ASSERT_MSG(tip_x > 0, "no gizmo handle on screen");
+    const float gx = (float)tip_x - 2.0f, gy = (float)tip_y;
+    const uint32_t undo = wpe_editor_undo_count(rig.editor);
+    rig_mouse(&rig, SDL_EVENT_MOUSE_MOTION, gx, gy);
+    rig_mouse(&rig, SDL_EVENT_MOUSE_BUTTON_DOWN, gx, gy);
+    for (int step = 1; step <= 4; ++step)
+        rig_mouse(&rig, SDL_EVENT_MOUSE_MOTION, gx + 15.0f * (float)step, gy);
+    rig_mouse(&rig, SDL_EVENT_MOUSE_BUTTON_UP, gx + 60.0f, gy);
+    const WPE_Vec3 pa = position_of(rig.editor, a), pb = position_of(rig.editor, b);
+    WPE_TEST_ASSERT_MSG(pa.x > 0.2f, "a moved to %f", (double)pa.x);
+    WPE_TEST_ASSERT_NEAR(2.0, (double)(pb.x - pa.x), 1e-4);
+    WPE_TEST_ASSERT_NEAR(0.0, (double)pa.y, 1e-6);
+    WPE_TEST_ASSERT_NEAR(1.0, (double)pa.z, 1e-6);
+    WPE_TEST_ASSERT_NEAR(1.0, (double)pb.y, 1e-6);
+    WPE_TEST_ASSERT_NEAR(0.0, (double)pb.z, 1e-6);
+    WPE_TEST_ASSERT_EQ_UINT(undo + 1, wpe_editor_undo_count(rig.editor));
+    run_ok(rig.editor, "{\"cmd\": \"undo\"}");
+    const WPE_Entity a2 = id_of(rig.editor, "a"), b2 = id_of(rig.editor, "b");
+    WPE_TEST_ASSERT_NEAR(0.0, (double)position_of(rig.editor, a2).x, 1e-6);
+    WPE_TEST_ASSERT_NEAR(2.0, (double)position_of(rig.editor, b2).x, 1e-6);
+
+    /* A box around both (the undo cleared the selection): from empty space up-left to down-right. */
+    WPE_TEST_ASSERT_EQ_UINT(0, wpe_editor_selected(rig.editor, NULL, 0));
+    rig_frames(&rig, 1);
+    const float cx = gx - 50.0f, cy = gy; /* About where a is. */
+    rig_mouse(&rig, SDL_EVENT_MOUSE_MOTION, cx - 60.0f, cy - 140.0f);
+    rig_mouse(&rig, SDL_EVENT_MOUSE_BUTTON_DOWN, cx - 60.0f, cy - 140.0f);
+    rig_mouse(&rig, SDL_EVENT_MOUSE_MOTION, cx + 40.0f, cy - 40.0f);
+    rig_mouse(&rig, SDL_EVENT_MOUSE_MOTION, cx + 200.0f, cy + 30.0f);
+    rig_mouse(&rig, SDL_EVENT_MOUSE_BUTTON_UP, cx + 200.0f, cy + 30.0f);
+    WPE_TEST_ASSERT(wpe_editor_is_selected(rig.editor, a2));
+    WPE_TEST_ASSERT(wpe_editor_is_selected(rig.editor, b2));
+    /* A click on empty space deselects. */
+    rig_mouse(&rig, SDL_EVENT_MOUSE_MOTION, cx - 60.0f, cy - 140.0f);
+    rig_mouse(&rig, SDL_EVENT_MOUSE_BUTTON_DOWN, cx - 60.0f, cy - 140.0f);
+    rig_mouse(&rig, SDL_EVENT_MOUSE_BUTTON_UP, cx - 60.0f, cy - 140.0f);
+    WPE_TEST_ASSERT_EQ_UINT(0, wpe_editor_selected(rig.editor, NULL, 0));
+
+    wpe_renderer_destroy(rig.renderer);
+    wpe_editor_ui_destroy(rig.ui);
+    wpe_editor_destroy(rig.editor);
 }
 
 static void test_editor_scenes_environment_and_screenshots(void) {
@@ -1498,6 +1744,8 @@ WPE_TEST_MAIN(
     WPE_TEST_CASE(test_editor_asset_files), WPE_TEST_CASE(test_editor_every_api_function_is_documented),
     WPE_TEST_CASE(test_editor_script_properties), WPE_TEST_CASE(test_editor_opens_project_in_edit_mode),
     WPE_TEST_CASE(test_editor_edits_with_undo_and_redo), WPE_TEST_CASE(test_editor_duplicate_copies_children),
+    WPE_TEST_CASE(test_editor_multi_selection), WPE_TEST_CASE(test_editor_multi_duplicate_and_delete),
+    WPE_TEST_CASE(test_editor_gizmo_moves_the_selection),
     WPE_TEST_CASE(test_editor_scenes_environment_and_screenshots),
     WPE_TEST_CASE(test_editor_play_mode_restores_the_scene),
     WPE_TEST_CASE(test_editor_reloads_changed_assets))

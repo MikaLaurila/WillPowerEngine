@@ -5,6 +5,12 @@ All notable changes to WillPowerEngine are recorded here. Backward-incompatible 
 ## [Unreleased]
 
 ### Added
+- Multi-selection in the editor: Ctrl+click (toggle) and Shift+click (add) in the viewport and the hierarchy,
+  Shift+click ranges in the hierarchy, and box selection by dragging over empty space in the 3D view. The
+  gizmo moves, rotates (around the primary selection) and scales every selected entity in one undo step, and
+  duplicate and delete (Ctrl+D, Del, the menus) take the whole selection. Commands: `select` takes `add`,
+  `toggle` and `ids` and answers with the selection; `duplicate_entity` and `delete_entity` take `ids`;
+  `status` lists `selected`. C: `wpe_editor_selected`, `wpe_editor_is_selected`.
 - Several clip planes at once: `wpe.set_clip_planes(entity, {{point, normal}, ...}, [cap_color])` cuts a model
   along up to three planes, drawing only what is in front of all of them (a wedge or a chunk), so a body can be
   diced into pieces (one copy per piece) and not only halved. C: `WPE_MeshRenderer.clip_point`/`clip_normal`

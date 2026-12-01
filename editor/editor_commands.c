@@ -154,6 +154,8 @@ static WPE_Result wpe__cmd_project(wpe__Call* call) {
     return wpe_project_write(wpe_engine_project(call->editor->engine), call->w);
 }
 
+static void wpe__write_selected(WPE_JsonWriter* w, const WPE_Editor* editor);
+
 static WPE_Result wpe__cmd_status(wpe__Call* call) {
     WPE_Editor* editor = call->editor;
     static const char* const modes[] = {"edit", "play", "paused"};
@@ -174,6 +176,8 @@ static WPE_Result wpe__cmd_status(wpe__Call* call) {
     } else {
         wpe_json_write_null(w);
     }
+    wpe_json_write_key(w, "selected");
+    wpe__write_selected(w, editor);
     wpe_json_write_key(w, "entities");
     wpe_json_write_integer(w, (int64_t)wpe_ecs_entity_count(wpe__ecs(call)) - (editor->camera ? 1 : 0));
     wpe_json_write_key(w, "undo");
@@ -994,12 +998,73 @@ static WPE_Result wpe__cmd_create_entity(wpe__Call* call) {
     const WPE_SceneContext context = wpe__editor_context(call->editor);
     if (result == WPE_RESULT_OK) result = wpe_scene_create_entity(&context, description, &e);
     if (result != WPE_RESULT_OK) return wpe__null(call, result);
-    call->editor->selection = e;
+    wpe__editor_select_only(call->editor, e);
     wpe_json_write_integer(call->w, e);
     return WPE_RESULT_OK;
 }
 
+/* "ids": a non-empty array of distinct entity ids, into *out (owned; free with wpe_free). */
+static WPE_Result wpe__ids_arg(wpe__Call* call, WPE_Entity** out, uint32_t* out_count) {
+    *out = NULL;
+    *out_count = 0;
+    const WPE_JsonValue* ids = wpe_json_get(call->args, "ids");
+    const uint32_t count = wpe_json_count(ids);
+    if (wpe_json_type(ids) != WPE_JSON_ARRAY || count == 0)
+        return wpe__fail(call, WPE_RESULT_ERROR_INVALID_ARG, "\"ids\" must be an array of entity ids");
+    WPE_Entity* entities = wpe_alloc(count * sizeof *entities);
+    if (!entities) return WPE_RESULT_ERROR_OUT_OF_MEMORY;
+    uint32_t kept = 0;
+    for (uint32_t i = 0; i < count; ++i) {
+        const WPE_JsonValue* v = wpe_json_at(ids, i);
+        const double id = wpe_json_number(v, -1.0);
+        const WPE_Entity e = (WPE_Entity)(id >= 1.0 && id <= (double)UINT32_MAX ? id : 0.0);
+        if (wpe_json_type(v) != WPE_JSON_NUMBER || id < 1.0 || id > (double)UINT32_MAX || id != floor(id) ||
+            !wpe_ecs_is_alive(wpe__ecs(call), e) || wpe_editor_is_helper(call->editor, e)) {
+            wpe_free(entities);
+            return wpe__fail(call, WPE_RESULT_ERROR_NOT_FOUND,
+                             "\"ids\"[%u] is not an entity (list_entities shows the ids)", i);
+        }
+        bool repeated = false;
+        for (uint32_t j = 0; j < kept && !repeated; ++j)
+            repeated = entities[j] == e;
+        if (!repeated) entities[kept++] = e;
+    }
+    *out = entities;
+    *out_count = kept;
+    return WPE_RESULT_OK;
+}
+
 static WPE_Result wpe__cmd_duplicate_entity(wpe__Call* call) {
+    if (wpe_json_get(call->args, "ids")) {
+        /* Several at once: one undo step, the copies selected; a child of another listed one comes along
+         * with it rather than being copied twice. */
+        WPE_Entity* sources = NULL;
+        uint32_t count = 0;
+        WPE_Result result = wpe__ids_arg(call, &sources, &count);
+        if (result == WPE_RESULT_OK) count = wpe__editor_topmost(call->editor, sources, count);
+        if (result == WPE_RESULT_OK) result = wpe__editor_begin_change(call->editor);
+        if (result != WPE_RESULT_OK) {
+            wpe_free(sources);
+            return wpe__null(call, result);
+        }
+        const WPE_SceneContext context = wpe__editor_context(call->editor);
+        for (uint32_t i = 0; i < count && result == WPE_RESULT_OK; ++i)
+            result = wpe_scene_duplicate(&context, sources[i], &sources[i]); /* Each replaced by its copy. */
+        if (result != WPE_RESULT_OK) {
+            wpe_free(sources);
+            (void)wpe__editor_abort_change(call->editor, true);
+            return wpe__null(call, result);
+        }
+        wpe__editor_select_clear(call->editor);
+        wpe_json_write_array_begin(call->w, true);
+        for (uint32_t i = 0; i < count; ++i) {
+            (void)wpe__editor_select_add(call->editor, sources[i]);
+            wpe_json_write_integer(call->w, sources[i]);
+        }
+        wpe_json_write_array_end(call->w);
+        wpe_free(sources);
+        return WPE_RESULT_OK;
+    }
     WPE_Entity source = WPE_ENTITY_NULL;
     WPE_Result result = wpe__entity_arg(call, "id", &source);
     if (result == WPE_RESULT_OK) result = wpe__editor_begin_change(call->editor);
@@ -1008,11 +1073,23 @@ static WPE_Result wpe__cmd_duplicate_entity(wpe__Call* call) {
     WPE_Entity e = WPE_ENTITY_NULL;
     if (result == WPE_RESULT_OK) result = wpe_scene_duplicate(&context, source, &e);
     if (result != WPE_RESULT_OK) return wpe__null(call, result);
-    call->editor->selection = e;
+    wpe__editor_select_only(call->editor, e);
     wpe_json_write_integer(call->w, e);
     return WPE_RESULT_OK;
 }
 static WPE_Result wpe__cmd_delete_entity(wpe__Call* call) {
+    if (wpe_json_get(call->args, "ids")) {
+        WPE_Entity* entities = NULL;
+        uint32_t count = 0;
+        WPE_Result result = wpe__ids_arg(call, &entities, &count);
+        /* A child of another listed one goes with it (its id would be dead by its turn). */
+        if (result == WPE_RESULT_OK) count = wpe__editor_topmost(call->editor, entities, count);
+        if (result == WPE_RESULT_OK) result = wpe__editor_begin_change(call->editor);
+        for (uint32_t i = 0; i < count && result == WPE_RESULT_OK; ++i)
+            result = wpe_scene_destroy_recursive(wpe__ecs(call), entities[i]);
+        wpe_free(entities);
+        return wpe__null(call, result);
+    }
     WPE_Entity e = WPE_ENTITY_NULL;
     WPE_Result result = wpe__entity_arg(call, "id", &e);
     if (result == WPE_RESULT_OK) result = wpe__editor_begin_change(call->editor);
@@ -1370,13 +1447,47 @@ static WPE_Result wpe__cmd_set_view(wpe__Call* call) {
     return wpe__write_view(call->w, &view);
 }
 
+/* Writes the selection (primary last). */
+static void wpe__write_selected(WPE_JsonWriter* w, const WPE_Editor* editor) {
+    wpe_json_write_array_begin(w, true);
+    for (uint32_t i = 0; i < editor->selected_count; ++i)
+        if (wpe_editor_is_selected(editor, editor->selected[i]))
+            wpe_json_write_integer(w, editor->selected[i]);
+    wpe_json_write_array_end(w);
+}
+
+/* {id|null, add, toggle} or {ids, add}: replaces the selection, adds to it (the added one becomes the
+ * primary), or toggles one entity. */
 static WPE_Result wpe__cmd_select(wpe__Call* call) {
-    const WPE_JsonValue* id = wpe_json_get(call->args, "id");
-    WPE_Entity e = WPE_ENTITY_NULL;
+    WPE_Editor* editor = call->editor;
+    const bool add = wpe_json_bool(wpe_json_get(call->args, "add"), false);
+    const bool toggle = wpe_json_bool(wpe_json_get(call->args, "toggle"), false);
     WPE_Result result = WPE_RESULT_OK;
-    if (id && wpe_json_type(id) != WPE_JSON_NULL) result = wpe__entity_arg(call, "id", &e);
-    if (result == WPE_RESULT_OK) call->editor->selection = e;
-    return wpe__null(call, result);
+    if (wpe_json_get(call->args, "ids")) {
+        WPE_Entity* entities = NULL;
+        uint32_t count = 0;
+        result = wpe__ids_arg(call, &entities, &count);
+        if (result == WPE_RESULT_OK && !add) wpe__editor_select_clear(editor);
+        for (uint32_t i = 0; i < count && result == WPE_RESULT_OK; ++i)
+            result = wpe__editor_select_add(editor, entities[i]);
+        wpe_free(entities);
+    } else {
+        const WPE_JsonValue* id = wpe_json_get(call->args, "id");
+        WPE_Entity e = WPE_ENTITY_NULL;
+        if (id && wpe_json_type(id) != WPE_JSON_NULL) result = wpe__entity_arg(call, "id", &e);
+        if (result == WPE_RESULT_OK) {
+            if (toggle && e && wpe_editor_is_selected(editor, e)) {
+                wpe__editor_select_remove(editor, e);
+            } else if (add || toggle) {
+                result = wpe__editor_select_add(editor, e);
+            } else {
+                wpe__editor_select_only(editor, e);
+            }
+        }
+    }
+    if (result != WPE_RESULT_OK) return wpe__null(call, result);
+    wpe__write_selected(call->w, editor);
+    return WPE_RESULT_OK;
 }
 
 /* ---- Scenes, history, modes ------------------------------------------------------------------------ */
@@ -1657,7 +1768,7 @@ static WPE_Result wpe__write_prefab(wpe__Call* call, WPE_Entity root, const char
         wpe_free(snapshot.text);
         if (result != WPE_RESULT_OK) return wpe__null(call, result);
     } else {
-        editor->selection = root;
+        wpe__editor_select_only(editor, root);
     }
     wpe_log_info("saved prefab %s", path);
     wpe_json_write_object_begin(call->w);
@@ -1714,7 +1825,7 @@ static WPE_Result wpe__cmd_revert_prefab(wpe__Call* call) {
         wpe__editor_abort_change(call->editor, true);
         return wpe__null(call, result);
     }
-    if (!component) call->editor->selection = root; /* The instance was rebuilt: a new root. */
+    if (!component) wpe__editor_select_only(call->editor, root); /* The instance was rebuilt: a new root. */
     wpe_json_write_integer(call->w, root);
     return WPE_RESULT_OK;
 }
@@ -2187,7 +2298,8 @@ static const struct {
     const char* usage;
 } wpe__commands[] = {
     {"help", wpe__cmd_help, "{} -> the command list"},
-    {"status", wpe__cmd_status, "{} -> project, scene, mode, dirty, selection, counts"},
+    {"status", wpe__cmd_status,
+     "{} -> project, scene, mode, dirty, selection (the primary), selected (all, primary last), counts"},
     {"update_skill", wpe__cmd_update_skill,
      "{} -> {was: \"missing\"|\"outdated\"|\"current\", skill_id, path}: install or refresh the project's "
      "willpowerengine Claude skill (.claude/skills/willpowerengine, with its docs) to this engine's"},
@@ -2200,8 +2312,10 @@ static const struct {
     {"list_entities", wpe__cmd_list_entities, "{} -> [{id, name, parent, components}]"},
     {"get_entity", wpe__cmd_get_entity, "{id} -> the entity in the scene-file schema (ids are handles)"},
     {"create_entity", wpe__cmd_create_entity, "{entity: {name, parent, transform, mesh, ...}} -> id"},
-    {"duplicate_entity", wpe__cmd_duplicate_entity, "{id} -> id of the copy (with its children)"},
-    {"delete_entity", wpe__cmd_delete_entity, "{id} (with its children)"},
+    {"duplicate_entity", wpe__cmd_duplicate_entity,
+     "{id} -> id of the copy (with its children); {ids} -> the copies' ids (one undo step; they become the "
+     "selection)"},
+    {"delete_entity", wpe__cmd_delete_entity, "{id} or {ids} (with their children; one undo step)"},
     {"set_component", wpe__cmd_set_component,
      "{id, component, value} -> the entity (replaces the component)"},
     {"remove_component", wpe__cmd_remove_component, "{id, component}"},
@@ -2225,7 +2339,9 @@ static const struct {
     {"revert_prefab", wpe__cmd_revert_prefab,
      "{id, component?}: revert one component of a member, or (no component) rebuild the instance -> root id"},
     {"unpack_prefab", wpe__cmd_unpack_prefab, "{id}: make the instance plain entities"},
-    {"select", wpe__cmd_select, "{id|null}"},
+    {"select", wpe__cmd_select,
+     "{id|null, add = false, toggle = false} or {ids, add = false} -> the selected ids (the last is the "
+     "primary: the gizmo's pivot and the inspector's entity)"},
     {"get_environment", wpe__cmd_get_environment, "{} -> the scene environment"},
     {"set_environment", wpe__cmd_set_environment, "{value: {...}} (merged) -> the environment"},
     {"get_view", wpe__cmd_get_view,

@@ -106,8 +106,19 @@ WPE_Engine* wpe_editor_engine(const WPE_Editor* editor);
 /** @return The current mode. @thread_safety Main thread only */
 WPE_EditorMode wpe_editor_mode(const WPE_Editor* editor);
 
-/** @return The selected entity, or WPE_ENTITY_NULL. @thread_safety Main thread only */
+/** @return The primary selected entity (the one selected last), or WPE_ENTITY_NULL. @thread_safety Main
+ * thread only */
 WPE_Entity wpe_editor_selection(const WPE_Editor* editor);
+
+/**
+ * The whole selection, in the order it was selected (the primary last).
+ * @param out Receives up to `max` entities (may be NULL when `max` is 0).
+ * @return The number of selected entities (may exceed `max`). @thread_safety Main thread only
+ */
+uint32_t wpe_editor_selected(const WPE_Editor* editor, WPE_Entity* out, uint32_t max);
+
+/** @return Whether `entity` is selected. @thread_safety Main thread only */
+bool wpe_editor_is_selected(const WPE_Editor* editor, WPE_Entity entity);
 
 /** @return The editor's camera entity (never saved), and whether it is an editing helper. */
 WPE_Entity wpe_editor_camera(const WPE_Editor* editor);

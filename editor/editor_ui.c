@@ -88,7 +88,22 @@ struct WPE_EditorUi {
     WPE_Transform gizmo_start;
     float gizmo_mouse_x, gizmo_mouse_y;
     float gizmo_tangent_x, gizmo_tangent_y; /* Rotate: screen direction of a positive rotation. */
-    WPE_Vec3 gizmo_start_center;            /* The entity's world position when the drag started. */
+    WPE_Vec3 gizmo_start_center;            /* The primary's world position when the drag started (pivot). */
+    /* The entities the drag moves (the topmost of the selection), as they were when it started (owned). */
+    WPE_Entity* gizmo_entities;
+    WPE_Transform* gizmo_starts;
+    WPE_Vec3* gizmo_start_world;
+    uint32_t gizmo_count, gizmo_capacity;
+
+    /* Hierarchy rows in the order drawn (Shift+click selects a range of them), and a range click waiting
+     * for the rows to be complete. */
+    WPE_Entity* tree_rows; /* Owned. */
+    uint32_t tree_row_count, tree_row_capacity;
+    WPE_Entity tree_range_to;
+    bool tree_range_add;
+    /* Viewport box selection: a click on empty space, then a drag from (box_x, box_y). */
+    bool box_pending;
+    float box_x, box_y;
 
     /* 2D view: a UI element being dragged (its edges, as WPE__EDGE_* bits, or 0) and where it started. */
     WPE_Entity canvas_entity;
@@ -296,6 +311,57 @@ static void wpe__ui_entity_command(WPE_EditorUi* ui, const char* name, WPE_Entit
     if (!w) return;
     wpe_json_write_key(w, "id");
     wpe_json_write_integer(w, entity);
+    wpe__ui_send(ui, w);
+}
+
+/* A command on several entities: {"ids": [...]} (and "add": true when `add`). */
+static void wpe__ui_ids_command(WPE_EditorUi* ui, const char* name, const WPE_Entity* ids, uint32_t count,
+                                bool add) {
+    WPE_JsonWriter* w = wpe__ui_begin(name);
+    if (!w) return;
+    wpe_json_write_key(w, "ids");
+    wpe_json_write_array_begin(w, true);
+    for (uint32_t i = 0; i < count; ++i)
+        wpe_json_write_integer(w, ids[i]);
+    wpe_json_write_array_end(w);
+    if (add) {
+        wpe_json_write_key(w, "add");
+        wpe_json_write_bool(w, true);
+    }
+    wpe__ui_send(ui, w);
+}
+
+/* A command on the selection: {"id"} for one entity (duplicate_entity then answers with the copy), else
+ * {"ids"}. */
+static void wpe__ui_selection_command(WPE_EditorUi* ui, const char* name) {
+    const uint32_t count = wpe_editor_selected(ui->editor, NULL, 0);
+    if (count <= 1) {
+        const WPE_Entity e = wpe_editor_selection(ui->editor);
+        if (e) wpe__ui_entity_command(ui, name, e);
+        return;
+    }
+    WPE_Entity* ids = wpe_alloc(count * sizeof *ids);
+    if (!ids) return;
+    wpe__ui_ids_command(ui, name, ids, wpe_editor_selected(ui->editor, ids, count), false);
+    wpe_free(ids);
+}
+
+/* A click on `entity` (NULL: on nothing): Ctrl toggles it in the selection, Shift adds it, a plain click
+ * selects it alone (or nothing). */
+static void wpe__ui_click_select(WPE_EditorUi* ui, WPE_Entity entity) {
+    const ImGuiIO* io = igGetIO_Nil();
+    WPE_JsonWriter* w = wpe__ui_begin("select");
+    if (!w) return;
+    wpe_json_write_key(w, "id");
+    if (entity) {
+        wpe_json_write_integer(w, entity);
+    } else {
+        wpe_json_write_null(w);
+    }
+    if (io->KeyCtrl || io->KeyShift) {
+        wpe_json_write_key(w, io->KeyCtrl ? "toggle" : "add");
+        wpe_json_write_bool(w, true);
+    }
     wpe__ui_send(ui, w);
 }
 
@@ -766,6 +832,16 @@ static float wpe__ray_box(WPE_Vec3 origin, WPE_Vec3 direction, WPE_Vec3 lo, WPE_
     return t0;
 }
 
+/* Walks up past the "model" roots created by instances to the entity the scene file describes. */
+static WPE_Entity wpe__scene_owner(WPE_Ecs* ecs, WPE_Entity entity) {
+    for (WPE_Entity e = entity; e != WPE_ENTITY_NULL; e = wpe_scene_get_parent(ecs, e)) {
+        const char* name = wpe_scene_get_name(ecs, e);
+        if (name && strcmp(name, "model") == 0 && wpe_scene_get_parent(ecs, e) != WPE_ENTITY_NULL)
+            return wpe_scene_get_parent(ecs, e);
+    }
+    return entity;
+}
+
 /* The nearest mesh under a screen point; selects its outermost ancestor below a model root when the
  * mesh belongs to an instance (clicking a helmet selects the helmet, not its inner node). */
 static WPE_Entity wpe__pick(WPE_EditorUi* ui, float sx, float sy) {
@@ -819,13 +895,69 @@ static WPE_Entity wpe__pick(WPE_EditorUi* ui, float sx, float sy) {
         best_distance = distance;
         best = it.entity;
     }
-    /* Walk up past the "model" roots created by instances to the entity the scene file describes. */
-    for (WPE_Entity e = best; e != WPE_ENTITY_NULL; e = wpe_scene_get_parent(ecs, e)) {
-        const char* name = wpe_scene_get_name(ecs, e);
-        if (name && strcmp(name, "model") == 0 && wpe_scene_get_parent(ecs, e) != WPE_ENTITY_NULL)
-            return wpe_scene_get_parent(ecs, e);
+    return wpe__scene_owner(ecs, best);
+}
+
+/* A box drag on empty space in the 3D view (started by a click there): drawn while the button is held; on
+ * release it selects the entities whose origins are inside (Ctrl or Shift: adds them), and a click without a
+ * drag deselects. `cancel`: the view can't select now (2D, playing), so the box is dropped. */
+static void wpe__ui_box_select(WPE_EditorUi* ui, ImDrawList* draw, bool cancel) {
+    if (cancel) {
+        ui->box_pending = false;
+        return;
     }
-    return best;
+    const ImVec2_c mouse = igGetMousePos();
+    const float x0 = fminf(ui->box_x, mouse.x), x1 = fmaxf(ui->box_x, mouse.x);
+    const float y0 = fminf(ui->box_y, mouse.y), y1 = fmaxf(ui->box_y, mouse.y);
+    const bool dragged = x1 - x0 > 4.0f || y1 - y0 > 4.0f;
+    if (igIsMouseDown_Nil(ImGuiMouseButton_Left)) {
+        if (dragged) {
+            ImDrawList_AddRectFilled(draw, (ImVec2_c){x0, y0}, (ImVec2_c){x1, y1}, WPE__COL(237, 153, 56, 40),
+                                     0.0f, 0);
+            ImDrawList_AddRect(draw, (ImVec2_c){x0, y0}, (ImVec2_c){x1, y1}, WPE__COL(237, 153, 56, 220),
+                               0.0f, 1.5f, 0);
+        }
+        return;
+    }
+    ui->box_pending = false;
+    if (!dragged) {
+        wpe__ui_click_select(ui, WPE_ENTITY_NULL);
+        return;
+    }
+    WPE_Ecs* ecs = wpe__ui_ecs(ui);
+    WPE_Mat4 view_projection;
+    const uint32_t capacity = wpe_ecs_entity_count(ecs);
+    WPE_Entity* ids = capacity ? wpe_alloc(capacity * sizeof *ids) : NULL;
+    uint32_t count = 0;
+    if (ids && wpe__view_projection(ui, &view_projection)) {
+        WPE_EcsIter it = wpe_ecs_query(ecs, (WPE_EcsQuery){.all = WPE_ECS_MASK(WPE_COMP_TRANSFORM)});
+        while (wpe_ecs_iter_next(&it) && count < capacity) {
+            if (wpe_editor_is_helper(ui->editor, it.entity) ||
+                wpe_ecs_has_component(ecs, it.entity, WPE_COMP_UI))
+                continue;
+            const WPE_Transform* t = wpe_ecs_iter_get(&it, WPE_COMP_TRANSFORM);
+            ImVec2_c at;
+            if (!wpe__to_screen(ui, &view_projection, wpe_mat4_transform_point(&t->world, wpe_vec3(0, 0, 0)),
+                                &at) ||
+                at.x < x0 || at.x > x1 || at.y < y0 || at.y > y1)
+                continue;
+            /* A model's inner nodes stand for the entity that placed it, as a click on them would. */
+            const WPE_Entity owner = wpe__scene_owner(ecs, it.entity);
+            bool listed = false;
+            for (uint32_t i = 0; i < count && !listed; ++i)
+                listed = ids[i] == owner;
+            if (!listed) ids[count++] = owner;
+        }
+        count = wpe__editor_topmost(ui->editor, ids, count);
+    }
+    const ImGuiIO* io = igGetIO_Nil();
+    const bool add = io->KeyCtrl || io->KeyShift;
+    if (count) {
+        wpe__ui_ids_command(ui, "select", ids, count, add);
+    } else if (!add) {
+        wpe__ui_click_select(ui, WPE_ENTITY_NULL);
+    }
+    wpe_free(ids);
 }
 
 /* ---- Fly camera ------------------------------------------------------------------------------------- */
@@ -956,8 +1088,49 @@ static WPE_Vec3 wpe__ring_point(WPE_Vec3 center, WPE_Vec3 axis, float radius, in
                                              wpe_vec3_scale(v, radius * sinf(theta))));
 }
 
-/* Draws the gizmo of the selection and handles dragging; returns true while it uses the mouse. Move and
- * scale have a handle per axis; rotate has a ring per axis, dragged along the ring where it was grabbed. */
+/* A scale `start` times `factor`; with snapping, on the step's multiples, never collapsing to zero. */
+static float wpe__gizmo_scale(float start, float factor, bool snap, float step) {
+    const float scale = start * factor;
+    if (!snap) return scale;
+    const float snapped = wpe__snap(scale, step);
+    return fabsf(snapped) >= step ? snapped : scale < 0.0f ? -step : step;
+}
+
+/* At the start of a drag: the entities it moves (the topmost of the selection: a child of another selected
+ * entity goes along with it) with their transforms and world positions. */
+static bool wpe__gizmo_collect(WPE_EditorUi* ui) {
+    WPE_Ecs* ecs = wpe__ui_ecs(ui);
+    const uint32_t count = wpe_editor_selected(ui->editor, NULL, 0);
+    if (count > ui->gizmo_capacity) {
+        WPE_Entity* entities = wpe_realloc(ui->gizmo_entities, count * sizeof *entities);
+        if (entities) ui->gizmo_entities = entities;
+        WPE_Transform* starts = wpe_realloc(ui->gizmo_starts, count * sizeof *starts);
+        if (starts) ui->gizmo_starts = starts;
+        WPE_Vec3* worlds = wpe_realloc(ui->gizmo_start_world, count * sizeof *worlds);
+        if (worlds) ui->gizmo_start_world = worlds;
+        if (!entities || !starts || !worlds) return false;
+        ui->gizmo_capacity = count;
+    }
+    const uint32_t listed = wpe_editor_selected(ui->editor, ui->gizmo_entities, count);
+    const uint32_t topmost = wpe__editor_topmost(ui->editor, ui->gizmo_entities, listed);
+    ui->gizmo_count = 0;
+    for (uint32_t i = 0; i < topmost; ++i) {
+        const WPE_Entity e = ui->gizmo_entities[i];
+        const WPE_Transform* t = wpe_ecs_get_component(ecs, e, WPE_COMP_TRANSFORM);
+        if (!t) continue;
+        WPE_Mat4 world;
+        wpe_scene_compute_world_matrix(ecs, e, &world);
+        ui->gizmo_entities[ui->gizmo_count] = e;
+        ui->gizmo_starts[ui->gizmo_count] = *t;
+        ui->gizmo_start_world[ui->gizmo_count] = wpe_mat4_transform_point(&world, wpe_vec3(0, 0, 0));
+        ++ui->gizmo_count;
+    }
+    return ui->gizmo_count > 0;
+}
+
+/* Draws the gizmo of the selection and handles dragging; returns true while it uses the mouse. The gizmo
+ * sits on the primary selection and moves every selected entity. Move and scale have a handle per axis;
+ * rotate has a ring per axis, dragged along the ring where it was grabbed. */
 static bool wpe__ui_gizmo(WPE_EditorUi* ui, ImDrawList* draw) {
     const WPE_Entity entity = wpe_editor_selection(ui->editor);
     WPE_Ecs* ecs = wpe__ui_ecs(ui);
@@ -967,10 +1140,6 @@ static bool wpe__ui_gizmo(WPE_EditorUi* ui, ImDrawList* draw) {
         ui->gizmo_axis = -1;
         return false;
     }
-    /* The transform is expressed in the parent's space; drags are converted into it. */
-    WPE_Mat4 parent_world = wpe_mat4_identity();
-    const WPE_Entity parent = wpe_scene_get_parent(ecs, entity);
-    if (parent) wpe_scene_compute_world_matrix(ecs, parent, &parent_world);
     WPE_Mat4 world;
     wpe_scene_compute_world_matrix(ecs, entity, &world);
     const WPE_EditorView view = wpe_editor_view(ui->editor);
@@ -1052,6 +1221,7 @@ static bool wpe__ui_gizmo(WPE_EditorUi* ui, ImDrawList* draw) {
     ImDrawList_AddCircleFilled(draw, c, 3.0f, WPE__COL(255, 255, 255, 255), 8);
 
     if (ui->gizmo_axis < 0 && ui->gizmo_hover >= 0 && igIsMouseClicked_Bool(ImGuiMouseButton_Left, false)) {
+        if (!wpe__gizmo_collect(ui)) return false;
         ui->gizmo_axis = ui->gizmo_hover;
         ui->gizmo_start = *t;
         ui->gizmo_mouse_x = mouse.x;
@@ -1086,71 +1256,85 @@ static bool wpe__ui_gizmo(WPE_EditorUi* ui, ImDrawList* draw) {
     /* Ctrl inverts the snap setting for this drag. */
     const bool snap = view.snap != igGetIO_Nil()->KeyCtrl;
     const float mx = mouse.x - ui->gizmo_mouse_x, my = mouse.y - ui->gizmo_mouse_y;
-    WPE_Transform moved = ui->gizmo_start;
+    char label[32];
+    /* What the drag does, the same for every moved entity: a world offset (move), a world turn about the
+     * primary's starting center (rotate), or a factor along the entity's own axis (scale). */
+    WPE_Vec3 delta = wpe_vec3(0, 0, 0);
+    WPE_Quat turn = wpe_quat_identity();
+    float factor = 1.0f;
     if (rotate) {
-        /* Mouse movement along the grabbed point's tangent: 0.6 degrees per pixel. A world-space turn
-         * about the axis, expressed in the parent's space: parent^-1 * turn * parent * rotation. */
+        /* Mouse movement along the grabbed point's tangent: 0.6 degrees per pixel. */
         float angle = (mx * ui->gizmo_tangent_x + my * ui->gizmo_tangent_y) * 0.01f;
         if (snap) angle = wpe__snap(angle, view.snap_rotate * 0.0174532925f);
-        WPE_Vec3 parent_position, parent_scale;
-        WPE_Quat parent_rotation = wpe_quat_identity();
-        if (!wpe_mat4_decompose(&parent_world, &parent_position, &parent_rotation, &parent_scale))
-            parent_rotation = wpe_quat_identity();
-        parent_rotation = wpe_quat_normalize(parent_rotation);
-        const WPE_Quat turn = wpe_quat_from_axis_angle(axes[a], angle);
-        const WPE_Quat in_parent =
-            wpe_quat_mul(wpe__quat_conjugate(parent_rotation), wpe_quat_mul(turn, parent_rotation));
-        moved.rotation = wpe_quat_normalize(wpe_quat_mul(in_parent, moved.rotation));
-        char label[32];
+        turn = wpe_quat_from_axis_angle(axes[a], angle);
         snprintf(label, sizeof label, "%.1f deg", (double)(angle * 57.2957795f));
-        ImDrawList_AddText_Vec2(draw, (ImVec2_c){c.x + 12.0f, c.y - 22.0f}, WPE__COL(255, 255, 255, 230),
-                                label, NULL);
-        wpe__send_transform(ui, entity, &moved);
-        return true;
-    }
-    if (!visible[a]) return true;
-    const float dx = ends[a].x - c.x, dy = ends[a].y - c.y;
-    const float screen_length = sqrtf(dx * dx + dy * dy);
-    if (screen_length < 1e-3f) return true;
-    /* Mouse movement along the handle's screen direction, in pixels. */
-    const float along = (mx * dx + my * dy) / screen_length;
-    char label[32];
-    if (view.gizmo == WPE_EDITOR_GIZMO_MOVE) {
-        /* World units along the axis: from the axis point nearest the mouse ray when the drag started to
-         * the one nearest it now, then into the parent's space. */
-        float start_s, now_s;
-        if (!wpe__axis_param(ui, ui->gizmo_start_center, axes[a], ui->gizmo_mouse_x, ui->gizmo_mouse_y,
-                             &start_s) ||
-            !wpe__axis_param(ui, ui->gizmo_start_center, axes[a], mouse.x, mouse.y, &now_s))
-            return true; /* No usable point (the axis points along the ray): the entity stays put. */
-        float amount = now_s - start_s;
-        if (snap && view.gizmo_local) {
-            amount = wpe__snap(amount, view.snap_move); /* Whole steps along the entity's own axis. */
-        } else if (snap) {
-            /* World axes: the world coordinate lands on the grid of steps. */
-            const float start = ui->gizmo_start_center.v[a];
-            amount = wpe__snap(start + amount, view.snap_move) - start;
-        }
-        const WPE_Vec3 delta = wpe_vec3_scale(axes[a], amount);
-        WPE_Mat4 to_parent;
-        if (!wpe_mat4_inverse(&parent_world, &to_parent)) return true;
-        moved.position = wpe_vec3_add(moved.position, wpe_mat4_transform_dir(&to_parent, delta));
-        snprintf(label, sizeof label, "%+.3g", (double)amount);
     } else {
-        float scale = moved.scale.v[a] * expf(along * 0.01f);
-        if (snap) {
-            /* On the step's multiples, never collapsing to zero. */
-            const float snapped = wpe__snap(scale, view.snap_scale);
-            scale = fabsf(snapped) >= view.snap_scale ? snapped
-                    : scale < 0.0f                    ? -view.snap_scale
-                                                      : view.snap_scale;
+        if (!visible[a]) return true;
+        const float dx = ends[a].x - c.x, dy = ends[a].y - c.y;
+        const float screen_length = sqrtf(dx * dx + dy * dy);
+        if (screen_length < 1e-3f) return true;
+        if (view.gizmo == WPE_EDITOR_GIZMO_MOVE) {
+            /* World units along the axis: from the axis point nearest the mouse ray when the drag started to
+             * the one nearest it now. */
+            float start_s, now_s;
+            if (!wpe__axis_param(ui, ui->gizmo_start_center, axes[a], ui->gizmo_mouse_x, ui->gizmo_mouse_y,
+                                 &start_s) ||
+                !wpe__axis_param(ui, ui->gizmo_start_center, axes[a], mouse.x, mouse.y, &now_s))
+                return true; /* No usable point (the axis points along the ray): the entities stay put. */
+            float amount = now_s - start_s;
+            if (snap && view.gizmo_local) {
+                amount = wpe__snap(amount, view.snap_move); /* Whole steps along the entity's own axis. */
+            } else if (snap) {
+                /* World axes: the primary's world coordinate lands on the grid of steps (the others keep
+                 * their places relative to it). */
+                const float start = ui->gizmo_start_center.v[a];
+                amount = wpe__snap(start + amount, view.snap_move) - start;
+            }
+            delta = wpe_vec3_scale(axes[a], amount);
+            snprintf(label, sizeof label, "%+.3g", (double)amount);
+        } else {
+            /* Mouse movement along the handle's screen direction, in pixels. */
+            factor = expf((mx * dx + my * dy) / screen_length * 0.01f);
+            snprintf(label, sizeof label, "%.3g",
+                     (double)wpe__gizmo_scale(ui->gizmo_start.scale.v[a], factor, snap, view.snap_scale));
         }
-        moved.scale.v[a] = scale;
-        snprintf(label, sizeof label, "%.3g", (double)scale);
+    }
+    for (uint32_t i = 0; i < ui->gizmo_count; ++i) {
+        const WPE_Entity moving = ui->gizmo_entities[i];
+        if (!wpe_ecs_is_alive(ecs, moving)) continue;
+        /* Transforms are expressed in the parent's space: the change is converted into it. */
+        WPE_Mat4 to_parent = wpe_mat4_identity();
+        WPE_Quat parent_rotation = wpe_quat_identity();
+        const WPE_Entity up = wpe_scene_get_parent(ecs, moving);
+        if (up) {
+            WPE_Mat4 up_world;
+            wpe_scene_compute_world_matrix(ecs, up, &up_world);
+            WPE_Vec3 up_position, up_scale;
+            if (!wpe_mat4_inverse(&up_world, &to_parent)) continue;
+            if (!wpe_mat4_decompose(&up_world, &up_position, &parent_rotation, &up_scale))
+                parent_rotation = wpe_quat_identity();
+            parent_rotation = wpe_quat_normalize(parent_rotation);
+        }
+        WPE_Transform moved = ui->gizmo_starts[i];
+        if (rotate) {
+            /* parent^-1 * turn * parent * rotation; the position swings around the pivot (the primary's
+             * own offset is zero, so it turns in place). */
+            const WPE_Quat in_parent =
+                wpe_quat_mul(wpe__quat_conjugate(parent_rotation), wpe_quat_mul(turn, parent_rotation));
+            moved.rotation = wpe_quat_normalize(wpe_quat_mul(in_parent, moved.rotation));
+            const WPE_Vec3 offset = wpe_vec3_sub(ui->gizmo_start_world[i], ui->gizmo_start_center);
+            const WPE_Vec3 swing = wpe_vec3_sub(wpe_quat_rotate_vec3(turn, offset), offset);
+            if (wpe_vec3_length(offset) > 0.0f)
+                moved.position = wpe_vec3_add(moved.position, wpe_mat4_transform_dir(&to_parent, swing));
+        } else if (view.gizmo == WPE_EDITOR_GIZMO_MOVE) {
+            moved.position = wpe_vec3_add(moved.position, wpe_mat4_transform_dir(&to_parent, delta));
+        } else {
+            moved.scale.v[a] = wpe__gizmo_scale(moved.scale.v[a], factor, snap, view.snap_scale);
+        }
+        wpe__send_transform(ui, moving, &moved);
     }
     ImDrawList_AddText_Vec2(draw, (ImVec2_c){c.x + 12.0f, c.y - 22.0f}, WPE__COL(255, 255, 255, 230), label,
                             NULL);
-    wpe__send_transform(ui, entity, &moved);
     return true;
 }
 
@@ -1300,7 +1484,6 @@ static WPE_Entity wpe__ui_light_icons(WPE_EditorUi* ui, ImDrawList* draw) {
         !wpe__ray(ui, ui->image_x + ui->image_w * 0.5f, ui->image_y + ui->image_h * 0.5f, &eye, &eye_dir))
         return WPE_ENTITY_NULL;
     WPE_Ecs* ecs = wpe__ui_ecs(ui);
-    const WPE_Entity selection = wpe_editor_selection(ui->editor);
     const ImVec2_c mouse = igGetMousePos();
     WPE_Entity hovered = WPE_ENTITY_NULL;
     float hovered_distance = 12.0f;
@@ -1323,7 +1506,7 @@ static WPE_Entity wpe__ui_light_icons(WPE_EditorUi* ui, ImDrawList* draw) {
                 ui, &view_projection,
                 wpe_vec3_add(position, wpe_vec3_scale(wpe_vec3_normalize(direction), length)), &aim);
         }
-        wpe__draw_light_icon(draw, light, at, aim, aimed, it.entity == selection);
+        wpe__draw_light_icon(draw, light, at, aim, aimed, wpe_editor_is_selected(ui->editor, it.entity));
         const float distance =
             sqrtf((mouse.x - at.x) * (mouse.x - at.x) + (mouse.y - at.y) * (mouse.y - at.y));
         if (ui->view_hovered && distance < hovered_distance) {
@@ -1341,7 +1524,7 @@ static WPE_Entity wpe__ui_light_icons(WPE_EditorUi* ui, ImDrawList* draw) {
         if (!wpe__to_screen(ui, &view_projection, wpe_mat4_transform_point(&t->world, wpe_vec3(0, 0, 0)),
                             &at))
             continue;
-        wpe__draw_particle_icon(draw, emitter, at, it.entity == selection);
+        wpe__draw_particle_icon(draw, emitter, at, wpe_editor_is_selected(ui->editor, it.entity));
         const float distance =
             sqrtf((mouse.x - at.x) * (mouse.x - at.x) + (mouse.y - at.y) * (mouse.y - at.y));
         if (ui->view_hovered && distance < hovered_distance) {
@@ -1362,7 +1545,8 @@ static WPE_Entity wpe__ui_light_icons(WPE_EditorUi* ui, ImDrawList* draw) {
         ImVec2_c at = {0};
         bool visible = false;
         wpe__draw_camera_gizmo(ui, draw, &view_projection, camera, &t->world, depth,
-                               it.entity == ui->editor->scene_camera, it.entity == selection, &at, &visible);
+                               it.entity == ui->editor->scene_camera,
+                               wpe_editor_is_selected(ui->editor, it.entity), &at, &visible);
         if (!visible) continue;
         const float distance =
             sqrtf((mouse.x - at.x) * (mouse.x - at.x) + (mouse.y - at.y) * (mouse.y - at.y));
@@ -1952,6 +2136,32 @@ static void wpe__hierarchy_drop(WPE_EditorUi* ui, WPE_Entity e) {
     igEndDragDropTarget();
 }
 
+/* Shift+click in the hierarchy: the rows from the primary selection to the clicked one become the selection
+ * (Ctrl+Shift: are added to it). The primary stays the primary, so the next Shift+click ranges from it too.
+ */
+static void wpe__hierarchy_range(WPE_EditorUi* ui) {
+    const WPE_Entity anchor = wpe_editor_selection(ui->editor);
+    uint32_t from = UINT32_MAX, to = UINT32_MAX;
+    for (uint32_t i = 0; i < ui->tree_row_count; ++i) {
+        if (ui->tree_rows[i] == anchor) from = i;
+        if (ui->tree_rows[i] == ui->tree_range_to) to = i;
+    }
+    if (from == UINT32_MAX || to == UINT32_MAX) {
+        /* The primary is inside a closed branch: no range to take. */
+        wpe__ui_click_select(ui, ui->tree_range_to);
+        return;
+    }
+    const uint32_t low = from < to ? from : to, high = from < to ? to : from;
+    WPE_Entity* ids = wpe_alloc((high - low + 1) * sizeof *ids);
+    if (!ids) return;
+    uint32_t count = 0;
+    for (uint32_t i = low; i <= high; ++i)
+        if (i != from) ids[count++] = ui->tree_rows[i];
+    ids[count++] = anchor;
+    wpe__ui_ids_command(ui, "select", ids, count, ui->tree_range_add);
+    wpe_free(ids);
+}
+
 static void wpe__hierarchy_node(WPE_EditorUi* ui, WPE_Entity e) {
     WPE_Ecs* ecs = wpe__ui_ecs(ui);
     const WPE_Hierarchy* h = wpe_ecs_get_component(ecs, e, WPE_COMP_HIERARCHY);
@@ -1960,7 +2170,16 @@ static void wpe__hierarchy_node(WPE_EditorUi* ui, WPE_Entity e) {
     snprintf(label, sizeof label, "%s##%u", name ? name : "(unnamed)", e);
     ImGuiTreeNodeFlags flags = ImGuiTreeNodeFlags_OpenOnArrow | ImGuiTreeNodeFlags_SpanAvailWidth;
     if (!h || h->child_count == 0) flags |= ImGuiTreeNodeFlags_Leaf;
-    if (e == wpe_editor_selection(ui->editor)) flags |= ImGuiTreeNodeFlags_Selected;
+    if (wpe_editor_is_selected(ui->editor, e)) flags |= ImGuiTreeNodeFlags_Selected;
+    if (ui->tree_row_count == ui->tree_row_capacity) {
+        const uint32_t capacity = ui->tree_row_capacity ? ui->tree_row_capacity * 2 : 64;
+        WPE_Entity* rows = wpe_realloc(ui->tree_rows, capacity * sizeof *rows);
+        if (rows) {
+            ui->tree_rows = rows;
+            ui->tree_row_capacity = capacity;
+        }
+    }
+    if (ui->tree_row_count < ui->tree_row_capacity) ui->tree_rows[ui->tree_row_count++] = e;
     /* Prefab instances in blue: the root brighter than its members. */
     const WPE_Entity prefab_root = wpe_prefab_root(ecs, e);
     if (prefab_root != WPE_ENTITY_NULL)
@@ -1968,8 +2187,16 @@ static void wpe__hierarchy_node(WPE_EditorUi* ui, WPE_Entity e) {
                              prefab_root == e ? WPE__COL(120, 180, 255, 255) : WPE__COL(150, 175, 210, 255));
     const bool open = igTreeNodeEx_Str(label, flags);
     if (prefab_root != WPE_ENTITY_NULL) igPopStyleColor(1);
-    if (igIsItemClicked(ImGuiMouseButton_Left) && !igIsItemToggledOpen())
-        wpe__ui_entity_command(ui, "select", e);
+    if (igIsItemClicked(ImGuiMouseButton_Left) && !igIsItemToggledOpen()) {
+        const ImGuiIO* io = igGetIO_Nil();
+        if (io->KeyShift && wpe_editor_selection(ui->editor)) {
+            /* A range from the primary selection: chosen once every row is drawn. */
+            ui->tree_range_to = e;
+            ui->tree_range_add = io->KeyCtrl;
+        } else {
+            wpe__ui_click_select(ui, e);
+        }
+    }
     /* Double-click: bring it into view. */
     if (igIsItemHovered(0) && igIsMouseDoubleClicked_Nil(ImGuiMouseButton_Left) &&
         wpe_editor_mode(ui->editor) == WPE_EDITOR_EDIT)
@@ -1981,9 +2208,26 @@ static void wpe__hierarchy_node(WPE_EditorUi* ui, WPE_Entity e) {
     }
     wpe__hierarchy_drop(ui, e);
     if (igBeginPopupContextItem(NULL, ImGuiPopupFlags_MouseButtonRight)) {
-        if (igMenuItem_Bool("Duplicate", NULL, false, true))
-            wpe__ui_entity_command(ui, "duplicate_entity", e);
-        if (igMenuItem_Bool("Delete", NULL, false, true)) wpe__ui_entity_command(ui, "delete_entity", e);
+        /* On a selected entity, the menu's duplicate and delete take the whole selection. */
+        const uint32_t selected = wpe_editor_selected(ui->editor, NULL, 0);
+        const bool many = selected > 1 && wpe_editor_is_selected(ui->editor, e);
+        char duplicate[48], remove[48];
+        snprintf(duplicate, sizeof duplicate, many ? "Duplicate %u entities" : "Duplicate", selected);
+        snprintf(remove, sizeof remove, many ? "Delete %u entities" : "Delete", selected);
+        if (igMenuItem_Bool(duplicate, NULL, false, true)) {
+            if (many) {
+                wpe__ui_selection_command(ui, "duplicate_entity");
+            } else {
+                wpe__ui_entity_command(ui, "duplicate_entity", e);
+            }
+        }
+        if (igMenuItem_Bool(remove, NULL, false, true)) {
+            if (many) {
+                wpe__ui_selection_command(ui, "delete_entity");
+            } else {
+                wpe__ui_entity_command(ui, "delete_entity", e);
+            }
+        }
         const WPE_Entity parent = wpe_scene_get_parent(ecs, e);
         const bool movable =
             parent != WPE_ENTITY_NULL && (prefab_root == WPE_ENTITY_NULL || prefab_root == e);
@@ -2094,10 +2338,13 @@ static void wpe__ui_hierarchy(WPE_EditorUi* ui) {
             roots[n++] = (wpe__Root){.serial = wpe_ecs_spawn_serial(ecs, it.entity), .entity = it.entity};
     }
     if (roots) qsort(roots, n, sizeof *roots, wpe__compare_roots);
+    ui->tree_row_count = 0;
+    ui->tree_range_to = WPE_ENTITY_NULL;
     for (uint32_t i = 0; i < n; ++i) {
         if (wpe_ecs_is_alive(ecs, roots[i].entity)) wpe__hierarchy_node(ui, roots[i].entity);
     }
     wpe_free(roots);
+    if (ui->tree_range_to) wpe__hierarchy_range(ui);
     /* Dropping on empty space makes an entity a root. */
     igInvisibleButton("##hierarchy_drop", (ImVec2_c){-1.0f, 40.0f}, 0);
     if (igBeginDragDropTarget()) {
@@ -2366,6 +2613,11 @@ static void wpe__ui_inspector(WPE_EditorUi* ui) {
     wpe_json_writer_destroy(writer);
     const WPE_JsonValue* root = wpe_json_root(doc);
     igText("Entity %u", entity);
+    const uint32_t selected = wpe_editor_selected(editor, NULL, 0);
+    if (selected > 1) {
+        igSameLine(0.0f, -1.0f);
+        igTextDisabled("(the last of %u selected: edits here change it only)", selected);
+    }
     /* Prefab instances: where the entity comes from, and what to do with its changes. */
     const char* command = NULL; /* A prefab command for the whole instance, run after drawing. */
     int fit_scale = 0;          /* "Image size" on a sprite: fit_ui_image at this scale, after drawing. */
@@ -3075,16 +3327,16 @@ static void wpe__ui_viewport(WPE_EditorUi* ui) {
         const ImVec2_c mouse = igGetMousePos();
         const WPE_Entity picked = light ? light : wpe__pick(ui, mouse.x, mouse.y);
         if (picked) {
-            wpe__ui_entity_command(ui, "select", picked);
+            wpe__ui_click_select(ui, picked);
         } else {
-            WPE_JsonWriter* sel = wpe__ui_begin("select");
-            if (sel) {
-                wpe_json_write_key(sel, "id");
-                wpe_json_write_null(sel);
-                wpe__ui_send(ui, sel);
-            }
+            /* Empty space: a click deselects, a drag selects what's in its box (on release). */
+            ui->box_pending = true;
+            ui->box_x = mouse.x;
+            ui->box_y = mouse.y;
         }
     }
+    if (ui->box_pending)
+        wpe__ui_box_select(ui, draw, view_2d || wpe_editor_mode(ui->editor) != WPE_EDITOR_EDIT);
     static const char* const modes[] = {"EDIT", "PLAY", "PAUSED"};
     const WPE_EditorMode mode = wpe_editor_mode(ui->editor);
     ImDrawList_AddText_Vec2(draw, (ImVec2_c){ui->image_x + 6, ui->image_y + 4}, WPE__COL(255, 255, 255, 200),
@@ -3207,9 +3459,9 @@ static void wpe__ui_menu(WPE_EditorUi* ui) {
             wpe__ui_simple(ui, "redo");
         const WPE_Entity selection = wpe_editor_selection(ui->editor);
         if (igMenuItem_Bool("Duplicate", "Ctrl+D", false, selection != WPE_ENTITY_NULL))
-            wpe__ui_entity_command(ui, "duplicate_entity", selection);
+            wpe__ui_selection_command(ui, "duplicate_entity");
         if (igMenuItem_Bool("Delete", "Del", false, selection != WPE_ENTITY_NULL))
-            wpe__ui_entity_command(ui, "delete_entity", selection);
+            wpe__ui_selection_command(ui, "delete_entity");
         igSeparator();
         if (igMenuItem_Bool("Focus selection", "F", false,
                             selection != WPE_ENTITY_NULL && mode == WPE_EDITOR_EDIT))
@@ -3460,9 +3712,9 @@ static void wpe__ui_shortcuts(WPE_EditorUi* ui) {
     }
     const WPE_Entity selection = wpe_editor_selection(ui->editor);
     if (io->KeyCtrl && igIsKeyPressed_Bool(ImGuiKey_D, false) && selection)
-        wpe__ui_entity_command(ui, "duplicate_entity", selection);
+        wpe__ui_selection_command(ui, "duplicate_entity");
     if (igIsKeyPressed_Bool(ImGuiKey_Delete, false) && selection)
-        wpe__ui_entity_command(ui, "delete_entity", selection);
+        wpe__ui_selection_command(ui, "delete_entity");
     if (!ui->flying && !io->KeyCtrl) {
         const WPE_EditorView view = wpe_editor_view(ui->editor);
         if (igIsKeyPressed_Bool(ImGuiKey_F, false) && selection && !view.view_2d) wpe__ui_simple(ui, "focus");
@@ -3603,6 +3855,10 @@ void wpe_editor_ui_destroy(WPE_EditorUi* ui) {
     wpe_ui_backend_destroy(ui->backend);
     wpe__clear_assets(ui);
     wpe_free(ui->assets);
+    wpe_free(ui->gizmo_entities);
+    wpe_free(ui->gizmo_starts);
+    wpe_free(ui->gizmo_start_world);
+    wpe_free(ui->tree_rows);
     wpe_free(ui);
 }
 
