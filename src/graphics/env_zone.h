@@ -65,6 +65,9 @@ typedef struct WPE_EnvZone {
     bool wind_enabled;
     float wind_strength; /* Meters, as WPE_WindSettings.strength. */
 
+    bool heat_haze_enabled; /* A shimmer over the picture (postfx.h); its `time` is unused. */
+    WPE_HeatHazeParams heat_haze;
+
     /* Runtime: how much the zone showed at the last blend (0..1), and whether the add hook took a reference
      * to grade_lut. */
     float weight;
@@ -80,14 +83,16 @@ WPE_EnvZone wpe_env_zone_default(void);
 float wpe_env_zone_weight(const WPE_EnvZone* zone, const WPE_Mat4* world, WPE_Vec3 point);
 
 /**
- * Blends the zones around `position` (the camera) over the scene's settings: `io_render` and
- * `io_clear_color` start as the scene's and receive the blend; each zone with a grade lays it over
- * `io_grade` (which should already hold the scene's grade). Sets every zone's `weight`. World transforms
- * must be current.
+ * Blends the zones around `position` (the camera, or what the game follows) over the scene's settings:
+ * `io_render` and `io_clear_color` start as the scene's and receive the blend; each zone with a grade lays it
+ * over `io_grade` (which should already hold the scene's grade); zones with heat haze blend it into `io_haze`
+ * (start it at strength 0: none). `io_grade` and `io_haze` may be NULL. Sets every zone's `weight`. World
+ * transforms must be current.
  * @return How many zones showed (weight > 0). @thread_safety Thread owning the world
  */
 uint32_t wpe_env_zones_blend(WPE_Ecs* ecs, WPE_Vec3 position, WPE_SceneRenderSettings* io_render,
-                             WPE_Vec3* io_clear_color, WPE_ColorGradeMix* io_grade);
+                             WPE_Vec3* io_clear_color, WPE_ColorGradeMix* io_grade,
+                             WPE_HeatHazeParams* io_haze);
 
 /** Points zones whose LUT image was hot-reloaded at the new copy (wpe_asset_manager_reload_changed()).
  * @thread_safety Thread owning the world */

@@ -309,6 +309,24 @@ typedef struct WPE_UnderwaterParams {
 /** @return The underwater effect (the defaults when `params` is NULL). @thread_safety Any thread */
 WPE_PostEffect wpe_postfx_underwater(const WPE_UnderwaterParams* params);
 
+/* Heat haze: the image shimmers as if seen through hot air (a forge, lava, a desert road). Ripples of a
+ * smooth noise rise up the screen and push pixels a little sideways and up; with depth, far things shimmer
+ * more than near ones (more hot air in between). */
+typedef struct WPE_HeatHazeParams {
+    float strength_pixels; /* How far pixels are pushed at full haze (0: none). */
+    float size_pixels;     /* The ripples' size on screen. */
+    float speed;           /* Pixels per second the ripples rise. */
+    float start;           /* View distance where the haze begins... */
+    float distance;        /* ...and over how many view units it grows to full (0: the same everywhere). */
+    float time;            /* Not a parameter: seconds, advanced by wpe_postfx_advance() (wraps). */
+} WPE_HeatHazeParams;
+
+/** @return The heat haze effect (the defaults when `params` is NULL). @thread_safety Any thread */
+WPE_PostEffect wpe_postfx_heat_haze(const WPE_HeatHazeParams* params);
+
+/** @return The heat haze's default parameters. @thread_safety Any thread */
+WPE_HeatHazeParams wpe_heat_haze_default(void);
+
 /* ---- Configured effects (scene files, scripts) ---------------------------------------------------- */
 
 #define WPE_POSTFX_MAX_EFFECTS 8u /* Effects a scene can have. */
@@ -329,8 +347,9 @@ typedef enum WPE_PostFxKind {
     WPE_POSTFX_BLACK_HOLE,
     WPE_POSTFX_ACRYLIC,
     WPE_POSTFX_UNDERWATER,
+    WPE_POSTFX_HEAT_HAZE,
 } WPE_PostFxKind;
-#define WPE_POSTFX_KIND_COUNT 14u
+#define WPE_POSTFX_KIND_COUNT 15u
 
 /** One configured built-in effect; only the parameters matching `kind` are used. */
 typedef struct WPE_PostFxConfig {
@@ -350,6 +369,7 @@ typedef struct WPE_PostFxConfig {
     WPE_BlackHoleParams black_hole;
     WPE_AcrylicParams acrylic;
     WPE_UnderwaterParams underwater;
+    WPE_HeatHazeParams heat_haze;
 } WPE_PostFxConfig;
 
 /** A parameter of an effect kind: its name (in scene files and scripts), where it lives in a
@@ -361,7 +381,8 @@ typedef struct WPE_PostFxParam {
     bool integer;
 } WPE_PostFxParam;
 
-/** Moves the clocks of animated configured effects (the underwater wobble and waves) on by `dt` seconds.
+/** Moves the clocks of animated configured effects (the underwater wobble and waves, the heat haze) on by
+ * `dt` seconds.
  * @thread_safety Thread owning the configs */
 void wpe_postfx_advance(WPE_PostFxConfig* configs, uint32_t count, float dt);
 

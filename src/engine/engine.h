@@ -261,6 +261,15 @@ const WPE_ProjectSettings* wpe_engine_project(const WPE_Engine* engine);
  */
 uint32_t wpe_engine_reload_changed_assets(WPE_Engine* engine);
 
+/** Makes environment zones (graphics/env_zone.h) blend by `entity`'s position instead of the camera's (a
+ * side-scroller's player, whom the camera watches from afar); WPE_ENTITY_NULL, or an entity that is gone or
+ * has no Transform, goes back to the camera. Scene loads reset it (wpe.set_env_zone_focus sets it from
+ * scripts). @thread_safety Owning thread */
+void wpe_engine_set_env_zone_focus(WPE_Engine* engine, WPE_Entity entity);
+
+/** @return The zone focus (WPE_ENTITY_NULL: the camera). @thread_safety Owning thread */
+WPE_Entity wpe_engine_env_zone_focus(const WPE_Engine* engine);
+
 /** The current scene's environment; changes apply from the next frame. */
 WPE_SceneEnvironment* wpe_engine_environment(WPE_Engine* engine);
 /** The game clock's speed (slow motion, hit-stops) and shakes; reset by every scene load. */

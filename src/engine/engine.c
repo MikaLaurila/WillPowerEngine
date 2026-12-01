@@ -105,6 +105,7 @@ struct WPE_Engine {
     WPE_AssetHandle grade;              /* The environment's grade LUT (wpe__resolve_grade)... */
     char grade_image[WPE_VFS_PATH_MAX]; /* ...and its path. */
     WPE_ColorGrader* grader;            /* Mixes the grade with the zones' into one table each frame. */
+    WPE_Entity zone_focus;              /* Zones blend by its position (WPE_ENTITY_NULL: the camera's). */
     WPE_Session* session;               /* Multiplayer, when started (wpe_engine_net_start). */
     WPE_Replication* replication;       /* Networked entities (works with the session). */
     uint32_t session_generation;        /* Changes whenever the session is started or stopped. */
@@ -476,6 +477,9 @@ static WPE_SceneRenderSettings* wpe__app_render_settings(void* user_data) {
     WPE_Engine* engine = user_data;
     return &engine->environment.render;
 }
+static WPE_Entity* wpe__app_env_zone_focus(void* user_data) {
+    return &((WPE_Engine*)user_data)->zone_focus;
+}
 static char* wpe__app_color_grade(void* user_data, float** out_strength) {
     WPE_Engine* engine = user_data;
     *out_strength = &engine->environment.grade_strength;
@@ -657,6 +661,7 @@ static WPE_Result wpe__create_world(WPE_Engine* engine, const WPE_EngineDesc* de
                                    .postfx = wpe__app_postfx,
                                    .render_settings = wpe__app_render_settings,
                                    .color_grade = wpe__app_color_grade,
+                                   .env_zone_focus = wpe__app_env_zone_focus,
                                    .game_feel = wpe__app_game_feel,
                                    .capture_screen = wpe__app_capture_screen,
                                    .save_bindings = wpe__app_save_bindings,
@@ -812,6 +817,7 @@ WPE_Result wpe_engine_load_scene_text(WPE_Engine* engine, const char* text, size
     wpe_input_stop_listening(engine->input); /* Whoever listened for a binding is gone. */
     WPE_Result result = wpe_scene_clear(engine->ecs);
     engine->camera = WPE_ENTITY_NULL;
+    engine->zone_focus = WPE_ENTITY_NULL;
     engine->environment = wpe_scene_environment_default();
     wpe_game_feel_reset(&engine->feel, NULL); /* The world is gone: nothing to restore. */
     if (engine->audio) wpe_audio_set_lowpass(engine->audio, WPE_AUDIO_BUS_MASTER, 0.0f); /* Unmuffled. */
@@ -1610,20 +1616,23 @@ static void wpe__resolve_grade(WPE_Engine* engine) {
     }
 }
 
-/* The scene's look where the camera is: the environment with the zones around it blended over it, and the
- * grade they make together (NULL: none). */
+/* The scene's look where the camera (or the zone focus) is: the environment with the zones around it blended
+ * over it, the grade they make together (NULL: none) and their heat haze (strength 0: none). */
 static const WPE_ColorLut* wpe__current_look(WPE_Engine* engine, WPE_Entity camera,
-                                             WPE_SceneRenderSettings* out_render, WPE_Vec3* out_clear) {
+                                             WPE_SceneRenderSettings* out_render, WPE_Vec3* out_clear,
+                                             WPE_HeatHazeParams* out_haze) {
     wpe__resolve_grade(engine);
     const WPE_SceneEnvironment* env = &engine->environment;
     *out_render = env->render;
     *out_clear = env->clear_color;
+    *out_haze = (WPE_HeatHazeParams){.time = env->render.wind.time}; /* The wind's clock: game time. */
     WPE_ColorGradeMix grade = {0};
     wpe_color_grade_mix_add(&grade, engine->grade, env->grade_strength, 1.0f);
-    const WPE_Transform* t = wpe_ecs_get_component(engine->ecs, camera, WPE_COMP_TRANSFORM);
+    const WPE_Transform* t = wpe_ecs_get_component(engine->ecs, engine->zone_focus, WPE_COMP_TRANSFORM);
+    if (!t) t = wpe_ecs_get_component(engine->ecs, camera, WPE_COMP_TRANSFORM);
     if (t && wpe_ecs_component_count(engine->ecs, WPE_COMP_ENV_ZONE) > 0)
         (void)wpe_env_zones_blend(engine->ecs, wpe_vec3(t->world.m[3][0], t->world.m[3][1], t->world.m[3][2]),
-                                  out_render, out_clear, &grade);
+                                  out_render, out_clear, &grade, out_haze);
     return wpe_color_grader_update(engine->grader, engine->assets, &grade);
 }
 
@@ -1760,7 +1769,8 @@ static WPE_Result wpe__render(WPE_Engine* engine, WPE_Entity camera) {
     const WPE_SceneEnvironment* env = &engine->environment;
     WPE_SceneRenderSettings render;
     WPE_Vec3 clear_color;
-    WPE_ColorLutParams grade = {.lut = wpe__current_look(engine, camera, &render, &clear_color),
+    WPE_HeatHazeParams haze;
+    WPE_ColorLutParams grade = {.lut = wpe__current_look(engine, camera, &render, &clear_color, &haze),
                                 .strength = 1.0f};
     const WPE_Color clear = wpe_color_rgba8(wpe__channel(clear_color.x), wpe__channel(clear_color.y),
                                             wpe__channel(clear_color.z), 255);
@@ -1781,9 +1791,9 @@ static WPE_Result wpe__render(WPE_Engine* engine, WPE_Entity camera) {
 
     const WPE_Camera* cam = wpe_ecs_get_component(engine->ecs, camera, WPE_COMP_CAMERA);
     if (result == WPE_RESULT_OK && cam) {
-        /* Slashes' distortions warp the scene first, the grade colors it, then the environment's effects
-         * follow. */
-        WPE_PostEffect effects[WPE__SLASH_DISTORTIONS + 1 + WPE_SCENE_MAX_POSTFX];
+        /* Slashes' distortions warp the scene first, the grade colors it, the zones' haze shimmers it, then
+         * the environment's effects follow. */
+        WPE_PostEffect effects[WPE__SLASH_DISTORTIONS + 2 + WPE_SCENE_MAX_POSTFX];
         WPE_CurveDistortParams distortions[WPE__SLASH_DISTORTIONS];
         float points[WPE__SLASH_DISTORTIONS * WPE_SLASH_DISTORTION_POINTS * 3];
         const WPE_Framebuffer* fb = wpe_renderer_framebuffer(engine->renderer);
@@ -1798,6 +1808,7 @@ static WPE_Result wpe__render(WPE_Engine* engine, WPE_Entity camera) {
                 effects[i] = wpe_postfx_curve_distort(&distortions[i]);
         }
         if (grade.lut) effects[count++] = wpe_postfx_color_lut(&grade);
+        if (haze.strength_pixels > 0.0f) effects[count++] = wpe_postfx_heat_haze(&haze);
         count += wpe_scene_environment_effects(env, &effects[count]);
         const WPE_PostCamera post = {
             .near_z = cam->near_z, .far_z = cam->far_z, .orthographic = cam->orthographic};
@@ -2049,6 +2060,14 @@ WPE_Renderer* wpe_engine_renderer(const WPE_Engine* engine) {
 
 const WPE_ProjectSettings* wpe_engine_project(const WPE_Engine* engine) {
     return engine ? &engine->project : NULL;
+}
+
+void wpe_engine_set_env_zone_focus(WPE_Engine* engine, WPE_Entity entity) {
+    if (wpe_check(engine != NULL)) engine->zone_focus = entity;
+}
+
+WPE_Entity wpe_engine_env_zone_focus(const WPE_Engine* engine) {
+    return engine ? engine->zone_focus : WPE_ENTITY_NULL;
 }
 
 WPE_SceneEnvironment* wpe_engine_environment(WPE_Engine* engine) {

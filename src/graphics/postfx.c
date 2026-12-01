@@ -1313,23 +1313,98 @@ WPE_PostEffect wpe_postfx_underwater(const WPE_UnderwaterParams* params) {
                             .enabled = true};
 }
 
+/* ---- Heat haze ------------------------------------------------------------------------------------- */
+
+static const WPE_HeatHazeParams wpe__heat_haze_defaults = {
+    .strength_pixels = 1.5f, .size_pixels = 12.0f, .speed = 24.0f, .start = 0.0f, .distance = 0.0f};
+
+WPE_HeatHazeParams wpe_heat_haze_default(void) {
+    return wpe__heat_haze_defaults;
+}
+
+/* A value in [-1, 1] for a lattice point. */
+static float wpe__haze_hash(int32_t x, int32_t y, uint32_t seed) {
+    uint32_t h = (uint32_t)x * 0x8DA6B343u ^ (uint32_t)y * 0xD8163841u ^ seed * 0xCB1AB31Fu;
+    h ^= h >> 13;
+    h *= 0x5BD1E995u;
+    h ^= h >> 15;
+    return (float)(h & 0xFFFFu) / 32767.5f - 1.0f;
+}
+
+/* Smooth value noise in [-1, 1]. */
+static float wpe__haze_noise(float x, float y, uint32_t seed) {
+    const float fx = floorf(x), fy = floorf(y);
+    float tx = x - fx, ty = y - fy;
+    tx = tx * tx * (3.0f - 2.0f * tx);
+    ty = ty * ty * (3.0f - 2.0f * ty);
+    const int32_t ix = (int32_t)fx, iy = (int32_t)fy;
+    const float a = wpe__haze_hash(ix, iy, seed), b = wpe__haze_hash(ix + 1, iy, seed);
+    const float c = wpe__haze_hash(ix, iy + 1, seed), d = wpe__haze_hash(ix + 1, iy + 1, seed);
+    const float top = a + (b - a) * tx, bottom = c + (d - c) * tx;
+    return top + (bottom - top) * ty;
+}
+
+#define WPE__HAZE_PERIOD 600.0f /* Seconds its clock wraps at. */
+
+static void wpe__heat_haze_pass(const WPE_PostContext* c, const void* params_ptr, uint32_t pass,
+                                uint32_t row_begin, uint32_t row_end) {
+    (void)pass;
+    const WPE_HeatHazeParams* p = params_ptr;
+    const float inv = 1.0f / fmaxf(p->size_pixels, 1.0f);
+    /* Two layers rising at different paces, so the ripples boil rather than slide. */
+    const float rise = p->time * p->speed, rise_fast = rise * 1.7f;
+    const bool by_depth = p->distance > 0.0f && c->depth;
+    for (uint32_t y = row_begin; y < row_end; ++y) {
+        const float fy = (float)y + 0.5f;
+        for (uint32_t x = 0; x < c->width; ++x) {
+            const size_t i = (size_t)y * c->width + x;
+            float amount = p->strength_pixels;
+            if (by_depth) {
+                const float z = wpe_postfx_linear_depth(&c->camera, c->depth[i]);
+                amount *= wpe__clamp01((z - p->start) / p->distance);
+            }
+            if (!(amount > 0.0f)) {
+                c->dst[i] = c->src[i];
+                continue;
+            }
+            const float fx = (float)x + 0.5f;
+            const float u = fx * inv, v = (fy + rise) * inv, v_fast = (fy + rise_fast) * inv * 2.0f;
+            const float dx = 0.7f * wpe__haze_noise(u, v, 1u) + 0.3f * wpe__haze_noise(u * 2.0f, v_fast, 2u);
+            const float dy = 0.7f * wpe__haze_noise(u, v, 3u) + 0.3f * wpe__haze_noise(u * 2.0f, v_fast, 4u);
+            float rgb[3];
+            wpe__sample_bilinear(c, fx + amount * dx, fy + amount * 0.5f * dy, rgb);
+            uint32_t out = c->src[i] & 0xFF000000u;
+            for (int k = 0; k < 3; ++k)
+                out |= (uint32_t)lroundf(fminf(fmaxf(rgb[k], 0.0f), 1.0f) * 255.0f) << (16 - 8 * k);
+            c->dst[i] = out;
+        }
+    }
+}
+
+WPE_PostEffect wpe_postfx_heat_haze(const WPE_HeatHazeParams* params) {
+    return (WPE_PostEffect){.name = "heat_haze",
+                            .pass = wpe__heat_haze_pass,
+                            .pass_count = 1,
+                            .params = params ? params : &wpe__heat_haze_defaults,
+                            .enabled = true};
+}
+
 void wpe_postfx_advance(WPE_PostFxConfig* configs, uint32_t count, float dt) {
     if (!configs || !(dt > 0.0f)) return;
     for (uint32_t i = 0; i < count; ++i) {
-        if (configs[i].kind != WPE_POSTFX_UNDERWATER) continue;
-        configs[i].underwater.time = fmodf(configs[i].underwater.time + dt, WPE__UNDERWATER_PERIOD);
+        if (configs[i].kind == WPE_POSTFX_UNDERWATER)
+            configs[i].underwater.time = fmodf(configs[i].underwater.time + dt, WPE__UNDERWATER_PERIOD);
+        else if (configs[i].kind == WPE_POSTFX_HEAT_HAZE)
+            configs[i].heat_haze.time = fmodf(configs[i].heat_haze.time + dt, WPE__HAZE_PERIOD);
     }
 }
 
 /* ---- Configured effects ----------------------------------------------------------------------------- */
 
-static const char* const wpe__kind_names[] = {"ssao",         "chromatic_aberration",
-                                              "ps1",          "vignette",
-                                              "color_adjust", "depth_of_field",
-                                              "shockwave",    "radial_blur",
-                                              "grayscale",    "cracks",
-                                              "shatter",      "black_hole",
-                                              "acrylic",      "underwater"};
+static const char* const wpe__kind_names[] = {
+    "ssao",      "chromatic_aberration", "ps1",       "vignette", "color_adjust", "depth_of_field",
+    "shockwave", "radial_blur",          "grayscale", "cracks",   "shatter",      "black_hole",
+    "acrylic",   "underwater",           "heat_haze"};
 static_assert(sizeof wpe__kind_names / sizeof wpe__kind_names[0] == WPE_POSTFX_KIND_COUNT,
               "a name for every effect kind");
 
@@ -1419,6 +1494,12 @@ static const WPE_PostFxParam wpe__underwater_params[] = {
     {"caustics", offsetof(WPE_PostFxConfig, underwater.caustics), 0, 1, false},
     {"caustic_size", offsetof(WPE_PostFxConfig, underwater.caustic_size), 1, 256, false},
     {"caustic_depth", offsetof(WPE_PostFxConfig, underwater.caustic_depth), 0, 10, false}};
+static const WPE_PostFxParam wpe__heat_haze_params[] = {
+    {"strength_pixels", offsetof(WPE_PostFxConfig, heat_haze.strength_pixels), 0, 32, false},
+    {"size_pixels", offsetof(WPE_PostFxConfig, heat_haze.size_pixels), 1, 512, false},
+    {"speed", offsetof(WPE_PostFxConfig, heat_haze.speed), -1000, 1000, false},
+    {"start", offsetof(WPE_PostFxConfig, heat_haze.start), 0, 1e6, false},
+    {"distance", offsetof(WPE_PostFxConfig, heat_haze.distance), 0, 1e6, false}};
 static const WPE_PostFxParam wpe__grayscale_params[] = {
     {"strength", offsetof(WPE_PostFxConfig, grayscale.strength), 0, 1, false},
     {"tint_r", offsetof(WPE_PostFxConfig, grayscale.tint_r), 0, 2, false},
@@ -1478,6 +1559,7 @@ static const struct {
     WPE__TABLE(wpe__grayscale_params),    WPE__TABLE(wpe__cracks_params),
     WPE__TABLE(wpe__shatter_params),      WPE__TABLE(wpe__black_hole_params),
     WPE__TABLE(wpe__acrylic_params),      WPE__TABLE(wpe__underwater_params),
+    WPE__TABLE(wpe__heat_haze_params),
 #undef WPE__TABLE
 };
 
@@ -1541,7 +1623,8 @@ WPE_PostFxConfig wpe_postfx_config_default(WPE_PostFxKind kind) {
                               .shatter = wpe__shatter_defaults,
                               .black_hole = wpe__black_hole_defaults,
                               .acrylic = wpe__acrylic_defaults,
-                              .underwater = wpe__underwater_defaults};
+                              .underwater = wpe__underwater_defaults,
+                              .heat_haze = wpe__heat_haze_defaults};
 }
 
 WPE_PostEffect wpe_postfx_from_config(const WPE_PostFxConfig* c) {
@@ -1588,6 +1671,9 @@ WPE_PostEffect wpe_postfx_from_config(const WPE_PostFxConfig* c) {
         break;
     case WPE_POSTFX_UNDERWATER:
         effect = wpe_postfx_underwater(&c->underwater);
+        break;
+    case WPE_POSTFX_HEAT_HAZE:
+        effect = wpe_postfx_heat_haze(&c->heat_haze);
         break;
     }
     effect.enabled = c->enabled;

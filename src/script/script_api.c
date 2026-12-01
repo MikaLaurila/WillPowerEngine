@@ -4395,6 +4395,28 @@ static int wpe__api_set_env_zone(lua_State* L) {
     return 0;
 }
 
+static WPE_Entity* wpe__zone_focus(lua_State* L, const char* function) {
+    const WPE_ScriptApp* app = wpe__app(L, wpe__script_host_from(L)->app.env_zone_focus != NULL, function);
+    return app->env_zone_focus(app->user_data);
+}
+
+/* Zones blend by this entity's position (nil: the camera's). */
+static int wpe__api_set_env_zone_focus(lua_State* L) {
+    WPE_Entity* focus = wpe__zone_focus(L, "set_env_zone_focus");
+    *focus = lua_isnoneornil(L, 1) ? WPE_ENTITY_NULL : wpe__check_entity(L, 1);
+    return 0;
+}
+
+static int wpe__api_get_env_zone_focus(lua_State* L) {
+    const WPE_Entity focus = *wpe__zone_focus(L, "get_env_zone_focus");
+    if (focus == WPE_ENTITY_NULL) {
+        lua_pushnil(L);
+    } else {
+        lua_pushnumber(L, (double)focus);
+    }
+    return 1;
+}
+
 static int wpe__api_get_env_zone(lua_State* L) {
     const WPE_Entity entity = wpe__check_entity(L, 1);
     const WPE_EnvZone* found =
@@ -4768,6 +4790,8 @@ static const luaL_Reg wpe__api[] = {
     {"get_water", wpe__api_get_water},
     {"set_env_zone", wpe__api_set_env_zone},
     {"get_env_zone", wpe__api_get_env_zone},
+    {"set_env_zone_focus", wpe__api_set_env_zone_focus},
+    {"get_env_zone_focus", wpe__api_get_env_zone_focus},
     {"remove_water", wpe__api_remove_water},
     {"play_animation", wpe__api_play_animation},
     {"stop_animation", wpe__api_stop_animation},

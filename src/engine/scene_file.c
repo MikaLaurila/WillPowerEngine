@@ -1112,6 +1112,13 @@ static void wpe__save_env_zone(wpe__Saver* s, WPE_Entity e) {
     wpe__zone_section(w, "wind", z->wind_enabled);
     wpe__write_number(w, "strength", z->wind_strength);
     wpe_json_write_object_end(w);
+    wpe__zone_section(w, "heat_haze", z->heat_haze_enabled);
+    wpe__write_number(w, "strength_pixels", z->heat_haze.strength_pixels);
+    wpe__write_number(w, "size_pixels", z->heat_haze.size_pixels);
+    wpe__write_number(w, "speed", z->heat_haze.speed);
+    wpe__write_number(w, "start", z->heat_haze.start);
+    wpe__write_number(w, "distance", z->heat_haze.distance);
+    wpe_json_write_object_end(w);
     wpe_json_write_object_end(w);
 }
 
@@ -1135,7 +1142,8 @@ static bool wpe__load_env_zone(wpe__Loader* l, WPE_Entity e, const WPE_JsonValue
     uint32_t shape = z.shape;
     double priority = 0.0;
     if (!WPE__JSON_CHECK_OBJECT(&l->r, v, "env_zone", "shape", "size", "radius", "blend", "priority",
-                                "strength", "ambient", "fog", "height_fog", "sky", "sun", "grade", "wind") ||
+                                "strength", "ambient", "fog", "height_fog", "sky", "sun", "grade", "wind",
+                                "heat_haze") ||
         !wpe__json_read_enum(&l->r, v, "shape", wpe__zone_shapes, WPE__COUNT(wpe__zone_shapes), &shape) ||
         !wpe__json_read_vec3(&l->r, v, "size", &z.size) ||
         !wpe__json_read_float(&l->r, v, "radius", 0, 1e6, &z.radius) ||
@@ -1196,6 +1204,17 @@ static bool wpe__load_env_zone(wpe__Loader* l, WPE_Entity e, const WPE_JsonValue
     if (section && (!WPE__JSON_CHECK_OBJECT(&l->r, section, "wind", "enabled", "strength") ||
                     !wpe__zone_enabled(l, section, &z.wind_enabled) ||
                     !wpe__json_read_float(&l->r, section, "strength", 0, 100, &z.wind_strength)))
+        return false;
+    section = wpe_json_get(v, "heat_haze");
+    if (section &&
+        (!WPE__JSON_CHECK_OBJECT(&l->r, section, "heat_haze", "enabled", "strength_pixels", "size_pixels",
+                                 "speed", "start", "distance") ||
+         !wpe__zone_enabled(l, section, &z.heat_haze_enabled) ||
+         !wpe__json_read_float(&l->r, section, "strength_pixels", 0, 32, &z.heat_haze.strength_pixels) ||
+         !wpe__json_read_float(&l->r, section, "size_pixels", 1, 512, &z.heat_haze.size_pixels) ||
+         !wpe__json_read_float(&l->r, section, "speed", -1000, 1000, &z.heat_haze.speed) ||
+         !wpe__json_read_float(&l->r, section, "start", 0, 1e6, &z.heat_haze.start) ||
+         !wpe__json_read_float(&l->r, section, "distance", 0, 1e6, &z.heat_haze.distance)))
         return false;
     section = wpe_json_get(v, "grade");
     if (section && (!WPE__JSON_CHECK_OBJECT(&l->r, section, "grade", "enabled", "lut", "strength") ||

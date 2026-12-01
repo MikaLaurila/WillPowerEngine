@@ -1360,15 +1360,17 @@ static void test_engine_grade_and_zones(void) {
         pixels[i] = 0xFF000000u | (~pixels[i] & 0xFFFFFFu); /* Inverted. */
     WPE_TEST_ASSERT_OK(wpe_image_save_png(ROOT "/zones/luts/invert.png", L * L, L, pixels));
     wpe_free(pixels);
-    write_text(ROOT "/zones/scenes/main.scene",
-               "{\"format\": \"wpe.scene\", \"version\": 1, \"camera\": 1,\n"
-               " \"environment\": {\"clear_color\": [1, 0, 0], \"grade\": {\"lut\": \"luts/invert.png\"}},\n"
-               " \"entities\": [{\"id\": 1, \"name\": \"eye\", \"transform\": {}, \"camera\": {}},\n"
-               "              {\"id\": 2, \"name\": \"zone\", \"transform\": {\"position\": [0, 0, 30]},\n"
-               "               \"env_zone\": {\"shape\": \"sphere\", \"radius\": 5, \"blend\": 0,\n"
-               "                            \"sky\": {\"zenith\": [0, 0, 1], \"horizon\": [0, 0, 1], "
-               "\"ground\": [0, 0, 1]},\n"
-               "                            \"grade\": {\"lut\": null}}}]}\n");
+    write_text(
+        ROOT "/zones/scenes/main.scene",
+        "{\"format\": \"wpe.scene\", \"version\": 1, \"camera\": 1,\n"
+        " \"environment\": {\"clear_color\": [1, 0, 0], \"grade\": {\"lut\": \"luts/invert.png\"}},\n"
+        " \"entities\": [{\"id\": 1, \"name\": \"eye\", \"transform\": {}, \"camera\": {}},\n"
+        "              {\"id\": 2, \"name\": \"zone\", \"transform\": {\"position\": [0, 0, 30]},\n"
+        "               \"env_zone\": {\"shape\": \"sphere\", \"radius\": 5, \"blend\": 0,\n"
+        "                            \"sky\": {\"zenith\": [0, 0, 1], \"horizon\": [0, 0, 1], "
+        "\"ground\": [0, 0, 1]},\n"
+        "                            \"grade\": {\"lut\": null}}},\n"
+        "              {\"id\": 3, \"name\": \"hero\", \"transform\": {\"position\": [0, 0, 31]}}]}\n");
     WPE_Engine* engine = NULL;
     WPE_TEST_ASSERT_OK(wpe_engine_create(
         &(WPE_EngineDesc){.project_dir = ROOT "/zones", .headless = true, .workers = 2}, &engine));
@@ -1382,6 +1384,20 @@ static void test_engine_grade_and_zones(void) {
     const WPE_Entity zone = it.entity;
     const WPE_EnvZone* z = wpe_ecs_get_component(ecs, zone, WPE_COMP_ENV_ZONE);
     WPE_TEST_ASSERT(z && z->weight == 0.0f && z->sky_enabled && z->grade_enabled && !z->ambient_enabled);
+    /* Following the hero, who stands in it, the zone shows although the camera is far away. */
+    WPE_Entity hero = WPE_ENTITY_NULL;
+    it = wpe_ecs_query(ecs, (WPE_EcsQuery){.all = WPE_ECS_MASK(WPE_COMP_NAME)});
+    while (wpe_ecs_iter_next(&it))
+        if (strcmp(wpe_scene_get_name(ecs, it.entity), "hero") == 0) hero = it.entity;
+    wpe_engine_set_env_zone_focus(engine, hero);
+    WPE_TEST_ASSERT_OK(wpe_engine_frame(engine, 1.0 / 30.0));
+    WPE_TEST_ASSERT_EQ_UINT(0xFF0000FFu, wpe_renderer_framebuffer(renderer)->color[0]);
+    /* Once the hero is gone, the camera again. */
+    WPE_TEST_ASSERT_OK(wpe_ecs_despawn(ecs, hero));
+    WPE_TEST_ASSERT_OK(wpe_engine_frame(engine, 1.0 / 30.0));
+    WPE_TEST_ASSERT_EQ_UINT(0xFF00FFFFu, wpe_renderer_framebuffer(renderer)->color[0]);
+    WPE_TEST_ASSERT(wpe_engine_env_zone_focus(engine) == hero); /* (Kept, but no longer there.) */
+    wpe_engine_set_env_zone_focus(engine, WPE_ENTITY_NULL);
     /* Inside: its blue background (the clear color follows its horizon), its grade (none) instead. */
     WPE_Transform* t = wpe_ecs_get_component(ecs, zone, WPE_COMP_TRANSFORM);
     t->position = wpe_vec3(0, 0, 0);

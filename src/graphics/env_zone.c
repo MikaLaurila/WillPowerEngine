@@ -31,6 +31,7 @@ WPE_EnvZone wpe_env_zone_default(void) {
         .sun_tint = wpe_vec3(1.0f, 1.0f, 1.0f),
         .grade_strength = 1.0f,
         .wind_strength = d.wind.strength,
+        .heat_haze = wpe_heat_haze_default(),
     };
 }
 
@@ -144,8 +145,24 @@ static void wpe__blend_height_fog(WPE_HeightFog* h, const WPE_HeightFog* z, floa
     h->color = wpe_vec3_lerp(h->color, z->color, w);
 }
 
+/* Haze fades in from none with the zone's ripples; between two hazes everything blends. */
+static void wpe__blend_haze(WPE_HeatHazeParams* h, const WPE_HeatHazeParams* z, float w) {
+    if (!(h->strength_pixels > 0.0f)) {
+        const float time = h->time;
+        *h = *z;
+        h->time = time;
+        h->strength_pixels = z->strength_pixels * w;
+        return;
+    }
+    h->strength_pixels += (z->strength_pixels - h->strength_pixels) * w;
+    h->size_pixels += (z->size_pixels - h->size_pixels) * w;
+    h->speed += (z->speed - h->speed) * w;
+    h->start += (z->start - h->start) * w;
+    h->distance += (z->distance - h->distance) * w;
+}
+
 static void wpe__apply_zone(const WPE_EnvZone* z, float w, WPE_SceneRenderSettings* r, WPE_Vec3* clear,
-                            WPE_ColorGradeMix* grade) {
+                            WPE_ColorGradeMix* grade, WPE_HeatHazeParams* haze) {
     if (z->ambient_enabled) r->ambient = wpe_vec3_lerp(r->ambient, z->ambient, w);
     if (z->fog_enabled) wpe__blend_fog(&r->fog, z, w);
     if (z->height_fog_enabled) wpe__blend_height_fog(&r->fog.height, &z->height_fog, w);
@@ -162,6 +179,7 @@ static void wpe__apply_zone(const WPE_EnvZone* z, float w, WPE_SceneRenderSettin
     }
     if (z->grade_enabled && grade) wpe_color_grade_mix_add(grade, z->grade_lut, z->grade_strength, w);
     if (z->wind_enabled) r->wind.strength += (z->wind_strength - r->wind.strength) * w;
+    if (z->heat_haze_enabled && haze) wpe__blend_haze(haze, &z->heat_haze, w);
 }
 
 typedef struct wpe__ActiveZone {
@@ -172,7 +190,8 @@ typedef struct wpe__ActiveZone {
 } wpe__ActiveZone;
 
 uint32_t wpe_env_zones_blend(WPE_Ecs* ecs, WPE_Vec3 position, WPE_SceneRenderSettings* io_render,
-                             WPE_Vec3* io_clear_color, WPE_ColorGradeMix* io_grade) {
+                             WPE_Vec3* io_clear_color, WPE_ColorGradeMix* io_grade,
+                             WPE_HeatHazeParams* io_haze) {
     if (!ecs || !io_render || !io_clear_color) return 0;
     wpe__ActiveZone active[WPE_ENV_ZONE_MAX_ACTIVE];
     uint32_t count = 0;
@@ -201,7 +220,7 @@ uint32_t wpe_env_zones_blend(WPE_Ecs* ecs, WPE_Vec3 position, WPE_SceneRenderSet
         active[at] = entry;
     }
     for (uint32_t i = 0; i < count; ++i)
-        wpe__apply_zone(active[i].zone, active[i].weight, io_render, io_clear_color, io_grade);
+        wpe__apply_zone(active[i].zone, active[i].weight, io_render, io_clear_color, io_grade, io_haze);
     return count;
 }
 

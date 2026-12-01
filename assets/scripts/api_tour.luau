@@ -376,6 +376,12 @@ function Tour:on_start()
 	assert(wpe.get_env_zone(zone).strength == 0.5 and wpe.get_env_zone(e) == nil)
 	assert(not pcall(wpe.set_env_zone, zone, { strength = 2 }) and not pcall(wpe.set_env_zone, e, {}))
 	wpe.set_env_zone(zone, { strength = 1 })
+	-- Zones blend by the camera, or by an entity the game names (a side-scroller's hero).
+	assert(wpe.get_env_zone_focus() == nil)
+	wpe.set_env_zone_focus(e)
+	assert(wpe.get_env_zone_focus() == e and not pcall(wpe.set_env_zone_focus, "hero"))
+	wpe.set_env_zone_focus(nil)
+	assert(wpe.get_env_zone_focus() == nil)
 	-- Animated textures and retro water. An instantiated model is a tree: the UV functions reach its meshes.
 	local pool = wpe.instantiate("box")
 	assert(wpe.get_uv_scroll(pool) == 0 and wpe.get_uv_offset(pool) == 0)

@@ -5,6 +5,11 @@ All notable changes to WillPowerEngine are recorded here. Backward-incompatible 
 ## [Unreleased]
 
 ### Added
+- Heat haze: the `heat_haze` post effect (the image shimmering as through hot air, ripples rising, stronger
+  with distance) and a `heat_haze` part for environment zones, which fades in like the rest of the zone.
+- `wpe.set_env_zone_focus(entity)` / `get_env_zone_focus`: zones blend by an entity's position instead of the
+  camera's, for side-scrollers whose camera stays meters away from the player (C:
+  `wpe_engine_set_env_zone_focus`).
 - Environment zones (`env_zone`, component 31): a box or sphere that gives an area its own look. Around the
   camera, zones blend their ambient light, distance fog, height fog, sky colors, a sun tint, a color grade and
   the wind over the scene's, fading in over a `blend` distance outside the shape; `priority` orders overlapping

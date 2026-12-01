@@ -365,7 +365,8 @@
                    "ambient": {"enabled": false, "color": [1, 0, 0]},
                    "height_fog": {"density": 0.4, "height": 0.6, "falloff": 0.5, "color": [0.55, 0.6, 0.7]},
                    "sun": {"tint": [0.5, 0.55, 0.7]},
-                   "grade": {"lut": "luts/crypt.png", "strength": 0.8}}
+                   "grade": {"lut": "luts/crypt.png", "strength": 0.8},
+                   "heat_haze": {"strength_pixels": 1, "size_pixels": 16, "speed": 20, "start": 1, "distance": 8}}
     }
   ]
 }

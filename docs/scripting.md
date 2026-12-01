@@ -725,12 +725,13 @@ wpe.set_water(lagoon, { amplitude = 0.3 * storm + 0.05, speed = 1 + 2 * storm })
 
 ### Environment zones
 
-Zones (`env_zone` in scene files, see [scenes.md](scenes.md#environment-zones)) blend their look over the scene's around the camera. They are placed in the editor; scripts read and fade them.
+Zones (`env_zone` in scene files, see [scenes.md](scenes.md#environment-zones)) blend their look over the scene's around the camera (or the entity set with `wpe.set_env_zone_focus`). They are placed in the editor; scripts read and fade them.
 
 | Function | Description |
 |---|---|
 | `wpe.get_env_zone(entity) -> table?` | The zone's `strength`, `blend`, `priority` and `weight`: how much it showed in the last frame (0..1, its strength included), or nil without a zone. Use the weight for things zones don't do themselves, such as an area's ambient sound. |
 | `wpe.set_env_zone(entity, {strength, blend, priority})` | Changes the fields given. `strength` (0..1) fades the whole zone: a room whose torches go out, a curse spreading. |
+| `wpe.set_env_zone_focus(entity?)` / `wpe.get_env_zone_focus() -> entity?` | Zones blend by this entity's position instead of the camera's (nil: the camera again; also when the entity is gone). In a side-scroller the camera watches from meters away, so set it to the player once in `on_start`. Loading a scene goes back to the camera. |
 
 ```lua
 -- The forge hums louder the deeper the player walks in.

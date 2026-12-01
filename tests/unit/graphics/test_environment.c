@@ -7,6 +7,7 @@
 
 #include <math.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "core/alloc.h"
 #include "graphics/color_grade.h"
@@ -204,6 +205,66 @@ static void test_environment_grader(void) {
     wpe_test_assets_destroy(&t);
 }
 
+/* ---- Heat haze ---------------------------------------------------------------------------------------- */
+
+static void test_environment_heat_haze(void) {
+    /* A flat color stays that color wherever the pixels come from; stripes get pushed around; no strength, or
+     * everything nearer than where the haze starts, leaves the image alone. */
+    enum { W = 32, H = 32 };
+    WPE_Renderer* r = NULL;
+    WPE_TEST_ASSERT_OK(wpe_renderer_create(&(WPE_RendererDesc){.width = W, .height = H}, &r));
+    WPE_PostChain* chain = NULL;
+    WPE_TEST_ASSERT_OK(wpe_postfx_create(&chain));
+    const WPE_PostCamera camera = {.near_z = 0.1f, .far_z = 100.0f};
+    WPE_TEST_ASSERT_OK(
+        wpe_renderer_begin_frame(r, &(WPE_ClearDesc){.clear_color = true,
+                                                     .color = wpe_color_rgba8(200, 120, 40, 255),
+                                                     .clear_depth = true,
+                                                     .depth = 1}));
+    WPE_TEST_ASSERT_OK(wpe_renderer_end_frame(r));
+    WPE_HeatHazeParams haze = wpe_heat_haze_default();
+    haze.strength_pixels = 4.0f;
+    haze.time = 1.3f;
+    WPE_PostEffect effect = wpe_postfx_heat_haze(&haze);
+    WPE_TEST_ASSERT_OK(wpe_postfx_apply(chain, r, &effect, 1, &camera));
+    for (uint32_t i = 0; i < W * H; ++i)
+        WPE_TEST_ASSERT_EQ_UINT(wpe_color_rgba8(200, 120, 40, 255), wpe_renderer_framebuffer(r)->color[i]);
+
+    /* Vertical stripes, 2 pixels wide. */
+    WPE_Color stripes[W * H];
+    WPE_Framebuffer* fb = wpe_renderer_framebuffer_for_write(r);
+    for (uint32_t i = 0; i < W * H; ++i)
+        fb->color[i] = stripes[i] = (i % W) / 2 % 2 ? 0xFFFFFFFFu : 0xFF000000u;
+    WPE_TEST_ASSERT_OK(wpe_postfx_apply(chain, r, &effect, 1, &camera));
+    uint32_t changed = 0;
+    for (uint32_t i = 0; i < W * H; ++i)
+        changed += wpe_renderer_framebuffer(r)->color[i] != stripes[i];
+    WPE_TEST_ASSERT_MSG(changed > W * H / 4, "only %u pixels shimmered", changed);
+    /* Later, the ripples have risen: a different picture. */
+    WPE_Color first[W * H];
+    memcpy(first, wpe_renderer_framebuffer(r)->color, sizeof first);
+    fb = wpe_renderer_framebuffer_for_write(r);
+    memcpy(fb->color, stripes, sizeof stripes);
+    haze.time = 2.0f;
+    WPE_TEST_ASSERT_OK(wpe_postfx_apply(chain, r, &effect, 1, &camera));
+    WPE_TEST_ASSERT(memcmp(first, wpe_renderer_framebuffer(r)->color, sizeof first) != 0);
+    /* The whole frame is at the far plane (depth 1): starting beyond it, nothing moves. */
+    haze.start = 200.0f;
+    haze.distance = 10.0f;
+    fb = wpe_renderer_framebuffer_for_write(r);
+    memcpy(fb->color, stripes, sizeof stripes);
+    WPE_TEST_ASSERT_OK(wpe_postfx_apply(chain, r, &effect, 1, &camera));
+    WPE_TEST_ASSERT(memcmp(stripes, wpe_renderer_framebuffer(r)->color, sizeof stripes) == 0);
+    /* A configured one takes its parameters by name and runs on its clock. */
+    WPE_PostFxConfig config = wpe_postfx_config_default(WPE_POSTFX_HEAT_HAZE);
+    WPE_TEST_ASSERT_EQ_STR("heat_haze", wpe_postfx_kind_name(config.kind));
+    wpe_postfx_advance(&config, 1, 0.25f);
+    WPE_TEST_ASSERT_NEAR(0.25, config.heat_haze.time, 1e-6);
+    WPE_TEST_ASSERT(wpe_postfx_from_config(&config).pass != NULL);
+    wpe_postfx_destroy(chain);
+    wpe_renderer_destroy(r);
+}
+
 /* ---- Zones -------------------------------------------------------------------------------------------- */
 
 static void test_environment_zone_weight(void) {
@@ -274,6 +335,9 @@ static void test_environment_zones_blend(void) {
     red.sun_tint = wpe_vec3(1, 0.5f, 0.5f);
     red.wind_enabled = true;
     red.wind_strength = 2.0f;
+    red.heat_haze_enabled = true;
+    red.heat_haze.strength_pixels = 3.0f;
+    red.heat_haze.size_pixels = 20.0f;
     spawn_zone(ecs, wpe_vec3(0, 0, 0), &red, NULL);
     WPE_TEST_ASSERT_OK(wpe_scene_update_transforms(ecs));
 
@@ -281,7 +345,7 @@ static void test_environment_zones_blend(void) {
     WPE_SceneRenderSettings render = base;
     WPE_Vec3 clear = wpe_vec3(0, 0, 0);
     WPE_ColorGradeMix grade = {0};
-    WPE_TEST_ASSERT_EQ_UINT(2, wpe_env_zones_blend(ecs, wpe_vec3(5, 0, 0), &render, &clear, &grade));
+    WPE_TEST_ASSERT_EQ_UINT(2, wpe_env_zones_blend(ecs, wpe_vec3(5, 0, 0), &render, &clear, &grade, NULL));
     WPE_TEST_ASSERT_NEAR(
         0.5, ((const WPE_EnvZone*)wpe_ecs_get_component(ecs, blue_entity, WPE_COMP_ENV_ZONE))->weight, 1e-5);
     /* Inside the red zone (its edge at x = 5), halfway into the blue one's blend. */
@@ -300,7 +364,11 @@ static void test_environment_zones_blend(void) {
     /* Halfway into the red zone's blend: fog from none comes in from twice as far, mist at half density. */
     render = base;
     grade = (WPE_ColorGradeMix){0};
-    WPE_TEST_ASSERT_EQ_UINT(1, wpe_env_zones_blend(ecs, wpe_vec3(-6, 0, 0), &render, &clear, &grade));
+    WPE_HeatHazeParams haze = {.time = 7.0f};
+    WPE_TEST_ASSERT_EQ_UINT(1, wpe_env_zones_blend(ecs, wpe_vec3(-6, 0, 0), &render, &clear, &grade, &haze));
+    WPE_TEST_ASSERT_NEAR(1.5, haze.strength_pixels, 1e-5); /* Fading in, with the zone's ripples... */
+    WPE_TEST_ASSERT_NEAR(20.0, haze.size_pixels, 0);
+    WPE_TEST_ASSERT_NEAR(7.0, haze.time, 0); /* ...on the clock it was given. */
     WPE_TEST_ASSERT_NEAR(20.0, render.fog.start, 1e-4);
     WPE_TEST_ASSERT_NEAR(40.0, render.fog.end, 1e-4);
     WPE_TEST_ASSERT_NEAR(0.2, render.fog.height.density, 1e-6);
@@ -309,11 +377,11 @@ static void test_environment_zones_blend(void) {
 
     /* Far from both: nothing changes. A zone at strength 0 doesn't show even inside. */
     render = base;
-    WPE_TEST_ASSERT_EQ_UINT(0, wpe_env_zones_blend(ecs, wpe_vec3(-50, 0, 0), &render, &clear, &grade));
+    WPE_TEST_ASSERT_EQ_UINT(0, wpe_env_zones_blend(ecs, wpe_vec3(-50, 0, 0), &render, &clear, &grade, NULL));
     WPE_TEST_ASSERT(!render.sun_tinted && render.fog.mode == base.fog.mode);
     WPE_EnvZone* live_blue = wpe_ecs_get_component(ecs, blue_entity, WPE_COMP_ENV_ZONE);
     live_blue->strength = 0.0f;
-    WPE_TEST_ASSERT_EQ_UINT(0, wpe_env_zones_blend(ecs, wpe_vec3(12, 0, 0), &render, &clear, &grade));
+    WPE_TEST_ASSERT_EQ_UINT(0, wpe_env_zones_blend(ecs, wpe_vec3(12, 0, 0), &render, &clear, &grade, NULL));
     WPE_TEST_ASSERT_NEAR(0.0, live_blue->weight, 0);
 
     /* Removing the zone gives its table back. */
@@ -325,5 +393,5 @@ static void test_environment_zones_blend(void) {
 }
 
 WPE_TEST_MAIN(WPE_TEST_CASE(test_environment_lut_reading), WPE_TEST_CASE(test_environment_grade_mix),
-              WPE_TEST_CASE(test_environment_grader), WPE_TEST_CASE(test_environment_zone_weight),
-              WPE_TEST_CASE(test_environment_zones_blend))
+              WPE_TEST_CASE(test_environment_grader), WPE_TEST_CASE(test_environment_heat_haze),
+              WPE_TEST_CASE(test_environment_zone_weight), WPE_TEST_CASE(test_environment_zones_blend))
