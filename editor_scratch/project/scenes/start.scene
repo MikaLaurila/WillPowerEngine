@@ -1,4 +1,0 @@
-{"format": "wpe.scene", "version": 1, "camera": 1, "entities": [
- {"id": 1, "name": "camera", "transform": {"position": [0, 2, 8]}, "camera": {}},
- {"id": 2, "name": "box", "mesh": {"model": "meshes/box.prim"}, "transform": {},
-  "script": {"path": "scripts/mover.luau"}}]}
