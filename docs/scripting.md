@@ -701,6 +701,8 @@ A slash ([scenes.md](scenes.md): `slash`) is a cubic Bezier curve along which a 
 | `wpe.get_slash(entity) -> table?` | The settings above plus `playing` and `time`, or nil. |
 | `wpe.remove_slash(entity)` | Removes the slash. |
 
+A `length` above 1 (up to 16) keeps the whole curve showing for most of the duration (drawn in over the first 1/(1 + length) of it, let go over the last), for a crescent that flies whole: play it with the flight's duration and move its entity.
+
 In `scenes/sword.scene`, Q (or the right shoulder button) sends a wave: a standing crescent slash flying off to the right with sparks, a radial blur and a blue tint. E (or the left shoulder button) casts a curve spell: a slash used as a faint line (thin, see-through, `length = 1` so the whole curve shows) from his hand over to the ground, with red blobs left along it by an emitter on its head, which travels the curve at an even speed (`scripts/sword_trail.luau`). Both slashes distort the screen around them.
 
 ### Animated textures and water

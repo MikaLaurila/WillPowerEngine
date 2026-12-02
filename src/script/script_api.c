@@ -3814,7 +3814,7 @@ static WPE_Slash wpe__check_slash(lua_State* L, int table, WPE_Slash base) {
     base.length = wpe__field_number(L, table, "length", base.length);
     base.duration = wpe__field_number(L, table, "duration", base.duration);
     if (!(base.width >= 0.0f)) luaL_errorL(L, "width must not be negative");
-    if (!(base.length > 0.0f && base.length <= 1.0f)) luaL_errorL(L, "length must be 0..1 (above 0)");
+    if (!(base.length > 0.0f && base.length <= 16.0f)) luaL_errorL(L, "length must be 0..16 (above 0)");
     if (!(base.duration > 0.0f && base.duration <= 60.0f)) luaL_errorL(L, "duration must be 0..60 seconds");
     base.segments = wpe__field_count(L, table, "segments", 2, 64, base.segments);
     base.visible = wpe__field_bool(L, table, "visible", base.visible);

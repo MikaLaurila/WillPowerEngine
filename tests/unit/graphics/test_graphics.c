@@ -2360,6 +2360,17 @@ static void test_graphics_slash_sweeps(void) {
     WPE_TEST_ASSERT(!((WPE_Slash*)wpe_ecs_get_component(ecs, e, WPE_COMP_SLASH))->playing);
     fb = render_scene(renderer, sr, ecs, camera, &stats);
     WPE_TEST_ASSERT_EQ_UINT(0, count_color(fb, 0xFFFF00FFu));
+    /* A length above 1 shows the whole curve for most of the sweep: with 4, from a fifth of the duration to
+     * four fifths; halfway its piece runs from the start (left) to the end (right), level with each other. */
+    ((WPE_Slash*)wpe_ecs_get_component(ecs, e, WPE_COMP_SLASH))->length = 4.0f;
+    wpe_slash_play(ecs, e);
+    wpe_slash_update(ecs, 0.5f);
+    WPE_TEST_ASSERT_EQ_UINT(1, wpe_slash_distortions(ecs, &view_projection, 64, 48, wakes, wake_points, 2));
+    WPE_TEST_ASSERT_NEAR(64.0 - wakes[0].points[0], last[0], 1e-2);
+    WPE_TEST_ASSERT_NEAR(wakes[0].points[1], last[1], 1e-2);
+    WPE_TEST_ASSERT(wakes[0].points[0] < 20.0f);
+    fb = render_scene(renderer, sr, ecs, camera, &stats);
+    WPE_TEST_ASSERT(count_color(fb, 0xFFFF00FFu) > 20);
 
     wpe_scene_renderer_destroy(sr);
     wpe_renderer_destroy(renderer);

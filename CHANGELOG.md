@@ -135,6 +135,8 @@ All notable changes to WillPowerEngine are recorded here. Backward-incompatible 
 - `wpe.shake` (`wpe_game_feel_shake`) no longer lets a weaker shake replace a stronger one still running: the
   new one is ignored while what's left of the running shake moves and turns at least as far. Before, a sword
   hit's small shake right after the enemy's own killing-blow shake cut the big one to nothing.
+- A slash's `length` goes up to 16 (was at most 1): above 1 the whole curve shows from 1/(1 + length) of the
+  sweep until length/(1 + length), so a crescent can fly whole (drawn in quickly, let go at the end).
 
 ### Fixed
 - Saving a scene with a prefab instance under a parent logged a false warning that the instance's root "was

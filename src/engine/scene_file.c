@@ -1022,7 +1022,7 @@ static bool wpe__load_slash(wpe__Loader* l, WPE_Entity e, const WPE_JsonValue* v
                                 "color_tail", "blend", "segments", "head", "even", "visible", "playing",
                                 "distortion", "distortion_width", "distortion_tint") ||
         !wpe__json_read_float(&l->r, v, "width", 0.0, 1e4, &slash.width) ||
-        !wpe__json_read_float(&l->r, v, "length", 0.001, 1.0, &slash.length) ||
+        !wpe__json_read_float(&l->r, v, "length", 0.001, 16.0, &slash.length) ||
         !wpe__json_read_float(&l->r, v, "duration", 0.001, 60.0, &slash.duration) ||
         !wpe__read_color(l, v, "color_head", &slash.color_head) ||
         !wpe__read_color(l, v, "color_tail", &slash.color_tail) ||

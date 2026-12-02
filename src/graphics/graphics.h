@@ -411,10 +411,10 @@ void wpe_trail_clear(WPE_Ecs* ecs, WPE_Entity entity);
  * is `width` wide in its middle, thin at both ends; its color goes from color_tail to color_head.
  */
 typedef struct WPE_Slash {
-    WPE_Vec3 points[4];              /* Control points in the entity's space (start, two handles, end). */
-    float width;                     /* Widest, in the middle of the visible piece (world units). */
-    float length;                    /* The visible piece's share of the curve (0..1]. */
-    float duration;                  /* Seconds for the whole sweep. */
+    WPE_Vec3 points[4]; /* Control points in the entity's space (start, two handles, end). */
+    float width;        /* Widest, in the middle of the visible piece (world units). */
+    float length;       /* The visible piece's share of the curve (0..16; above 1: whole for a while). */
+    float duration;     /* Seconds for the whole sweep. */
     WPE_Vec4 color_head, color_tail; /* RGBA at the leading and trailing ends. */
     WPE_BillboardBlend blend;
     uint32_t segments; /* Quads along the visible piece (2..64). */
