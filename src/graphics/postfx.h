@@ -330,8 +330,9 @@ WPE_HeatHazeParams wpe_heat_haze_default(void);
 /* Sun rays: beams of light fanning out from a screen point (a sunrise, a holy light, a blade catching the
  * dawn), added over the image with a screen blend so bright areas don't clip. Each beam has its own
  * brightness and length; `shimmer` makes them flicker over time. With depth, things nearer than
- * `occlusion_distance` view units stand in the light: the beams behind them are shadowed (a silhouette
- * against the sunrise casts shafts). Positions are fractions of the screen (the point may lie off it),
+ * `occlusion_distance` view units stand in the light: the beams behind them are shadowed, darkest right
+ * behind them (a figure against the sunrise casts shafts; a point hidden behind it shines out around its
+ * outline). Positions are fractions of the screen (the point may lie off it),
  * distances fractions of its height. */
 typedef struct WPE_SunRaysParams {
     float center_x, center_y;

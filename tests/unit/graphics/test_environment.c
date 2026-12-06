@@ -323,7 +323,8 @@ static void test_environment_sun_rays(void) {
     WPE_Color open[W * H];
     memcpy(open, lit, sizeof open);
 
-    /* A near wall (depth 0) in columns 36..39: beams right of it go dark, those left of it stay. */
+    /* A near wall (depth 0) in columns 36..39: beams right behind it go dark (fading further out), those left
+     * of it stay. */
     rays.occlusion = 1.0f;
     rays.occlusion_distance = 5.0f;
     WPE_TEST_ASSERT_OK(wpe_renderer_begin_frame(r, &black));
@@ -338,12 +339,19 @@ static void test_environment_sun_rays(void) {
         for (uint32_t x = 0; x < W; ++x) {
             const uint32_t before = wpe__red(open[y * W + x]), after = wpe__red(lit[y * W + x]);
             if (x < 32) left_open += before, left_shadowed += after;
-            if (x >= 44) right_open += before, right_shadowed += after;
+            if (x >= 40 && x < 44) right_open += before, right_shadowed += after;
         }
     }
     WPE_TEST_ASSERT_EQ_UINT(left_open, left_shadowed);
-    WPE_TEST_ASSERT_MSG(right_open > 0 && right_shadowed < right_open / 4, "right side %u -> %u", right_open,
-                        right_shadowed);
+    WPE_TEST_ASSERT_MSG(right_open > 0 && right_shadowed < right_open / 3, "behind the wall %u -> %u",
+                        right_open, right_shadowed);
+    /* Far behind it the shadow has faded: more light than right behind it, by share. */
+    uint32_t far_open = 0, far_shadowed = 0;
+    for (uint32_t y = 0; y < H; ++y) {
+        for (uint32_t x = 56; x < W; ++x)
+            far_open += wpe__red(open[y * W + x]), far_shadowed += wpe__red(lit[y * W + x]);
+    }
+    WPE_TEST_ASSERT((uint64_t)far_shadowed * right_open > (uint64_t)right_shadowed * far_open);
 
     /* A configured one takes its parameters by name and shimmers on its clock. */
     WPE_PostFxConfig config = wpe_postfx_config_default(WPE_POSTFX_SUN_RAYS);

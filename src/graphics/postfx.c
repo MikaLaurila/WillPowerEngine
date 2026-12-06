@@ -1413,7 +1413,9 @@ WPE_SunRaysParams wpe_sun_rays_default(void) {
 }
 
 #define WPE__SUN_RAYS_PERIOD 3600.0f     /* Seconds its clock wraps at. */
-#define WPE__SUN_RAYS_OCCLUSION_STEPS 24 /* Depth samples from a pixel toward the point. */
+#define WPE__SUN_RAYS_OCCLUSION_STEPS 24 /* Depth samples from a pixel toward the point... */
+#define WPE__SUN_RAYS_DECAY 0.88f        /* ...each weighing this much of the one before... */
+#define WPE__SUN_RAYS_SHADOW 2.5f        /* ...and this share of the weight in shadow is full shadow. */
 
 /* A value in [0, 1] for beam `beam` (the `salt` picks one of its properties). */
 static float wpe__beam_hash(uint32_t beam, uint32_t seed, uint32_t salt) {
@@ -1473,18 +1475,22 @@ static void wpe__sun_rays_pass(const WPE_PostContext* c, const void* params_ptr,
             float light = 0.0f;
             if (p->strength > 0.0f) light = p->strength * wpe__beam_light(p, beam, slot - slot_floor, r);
             if (light > 0.0f && occludes) {
-                /* Walk toward the point (stopping at the screen's edge): near things on the way shadow it. */
-                uint32_t blocked = 0;
-                for (int k = 0; k < WPE__SUN_RAYS_OCCLUSION_STEPS; ++k) {
+                /* Walk toward the point (stopping at the screen's edge): near things on the way shadow it,
+                 * the nearer to this pixel the more (each step on weighs WPE__SUN_RAYS_DECAY as much), so
+                 * shadows are dark right behind what casts them and fade out further away, and light from a
+                 * point hidden behind a figure still streams out around its outline. */
+                float shade = 0.0f, total = 0.0f, weight = 1.0f;
+                for (int k = 0; k < WPE__SUN_RAYS_OCCLUSION_STEPS; ++k, weight *= WPE__SUN_RAYS_DECAY) {
+                    total += weight;
                     const float t = ((float)k + 0.5f) / (float)WPE__SUN_RAYS_OCCLUSION_STEPS;
                     const float sx = fx - dx * t, sy = fy - dy * t;
-                    if (sx < 0.0f || sy < 0.0f || sx >= w || sy >= h) break;
+                    if (sx < 0.0f || sy < 0.0f || sx >= w || sy >= h) continue;
                     const float z =
                         wpe_postfx_linear_depth(&c->camera, c->depth[(size_t)sy * c->width + (size_t)sx]);
-                    blocked += z < p->occlusion_distance;
+                    if (z < p->occlusion_distance) shade += weight;
                 }
-                /* Anything in the way blocks the point's light (two samples fully; one softens the edge). */
-                light *= 1.0f - wpe__clamp01(p->occlusion) * wpe__clamp01(0.5f * (float)blocked);
+                light *=
+                    1.0f - wpe__clamp01(p->occlusion) * wpe__clamp01(WPE__SUN_RAYS_SHADOW * shade / total);
             }
             const float q = r / glow_radius;
             light += p->glow * expf(-q * q);
