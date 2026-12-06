@@ -1389,6 +1389,130 @@ WPE_PostEffect wpe_postfx_heat_haze(const WPE_HeatHazeParams* params) {
                             .enabled = true};
 }
 
+/* ---- Sun rays ----------------------------------------------------------------------------------------- */
+
+static const WPE_SunRaysParams wpe__sun_rays_defaults = {.center_x = 0.5f,
+                                                         .center_y = 0.5f,
+                                                         .strength = 1.0f,
+                                                         .color_r = 1.0f,
+                                                         .color_g = 0.8f,
+                                                         .color_b = 0.45f,
+                                                         .length = 1.2f,
+                                                         .beams = 24,
+                                                         .beam_width = 0.45f,
+                                                         .seed = 1,
+                                                         .shimmer = 0.3f,
+                                                         .shimmer_speed = 0.5f,
+                                                         .glow = 0.5f,
+                                                         .glow_radius = 0.15f,
+                                                         .occlusion = 0.0f,
+                                                         .occlusion_distance = 10.0f};
+
+WPE_SunRaysParams wpe_sun_rays_default(void) {
+    return wpe__sun_rays_defaults;
+}
+
+#define WPE__SUN_RAYS_PERIOD 3600.0f     /* Seconds its clock wraps at. */
+#define WPE__SUN_RAYS_OCCLUSION_STEPS 24 /* Depth samples from a pixel toward the point. */
+
+/* A value in [0, 1] for beam `beam` (the `salt` picks one of its properties). */
+static float wpe__beam_hash(uint32_t beam, uint32_t seed, uint32_t salt) {
+    uint32_t h = beam * 0x9E3779B1u ^ seed * 0x85EBCA77u ^ salt * 0xC2B2AE3Du;
+    h ^= h >> 15;
+    h *= 0x2C1B3C6Du;
+    h ^= h >> 12;
+    h *= 0x297A2D39u;
+    h ^= h >> 15;
+    return (float)(h & 0xFFFFu) / 65535.0f;
+}
+
+/* How lit beam `beam` is at fraction `f` across its slot and `r` screen heights from the point. */
+static float wpe__beam_light(const WPE_SunRaysParams* p, uint32_t beam, float f, float r) {
+    const float h_bright = wpe__beam_hash(beam, p->seed, 1u), h_wide = wpe__beam_hash(beam, p->seed, 2u);
+    const float h_long = wpe__beam_hash(beam, p->seed, 3u), h_phase = wpe__beam_hash(beam, p->seed, 4u);
+    const float half = 0.5f * wpe__clamp01(p->beam_width) * (0.5f + h_wide);
+    const float off = fabsf(f - 0.5f);
+    if (!(half > 0.0f) || off >= half) return 0.0f;
+    /* Soft edges: full in the middle half of the beam, fading to its sides. */
+    const float across = wpe__clamp01((half - off) / (0.5f * half));
+    const float length = fmaxf(p->length, 1e-3f) * (0.55f + 0.45f * h_long);
+    float along = wpe__clamp01(1.0f - r / length);
+    along *= along;
+    float bright = 0.45f + 0.55f * h_bright;
+    if (p->shimmer > 0.0f) {
+        const float wave =
+            sinf(6.2831853f * (p->time * p->shimmer_speed * (0.7f + 0.6f * h_phase) + h_phase));
+        bright *= 1.0f - wpe__clamp01(p->shimmer) * 0.5f * (1.0f + wave);
+    }
+    return across * across * (3.0f - 2.0f * across) * along * bright;
+}
+
+static void wpe__sun_rays_pass(const WPE_PostContext* c, const void* params_ptr, uint32_t pass,
+                               uint32_t row_begin, uint32_t row_end) {
+    (void)pass;
+    const WPE_SunRaysParams* p = params_ptr;
+    const float h = (float)c->height, w = (float)c->width;
+    const float cx = p->center_x * w, cy = p->center_y * h;
+    const uint32_t beams = p->beams < 1u ? 1u : p->beams;
+    const bool occludes = p->occlusion > 0.0f && c->depth;
+    const float color[3] = {p->color_r, p->color_g, p->color_b};
+    const float glow_radius = fmaxf(p->glow_radius, 1e-4f);
+    for (uint32_t y = row_begin; y < row_end; ++y) {
+        const float fy = (float)y + 0.5f;
+        for (uint32_t x = 0; x < c->width; ++x) {
+            const size_t i = (size_t)y * c->width + x;
+            const float fx = (float)x + 0.5f;
+            const float dx = fx - cx, dy = fy - cy;
+            const float r = sqrtf(dx * dx + dy * dy) / h;
+            /* Clockwise on screen from pointing right (y grows down), turned by the angle. */
+            float turn = (atan2f(dy, dx) - p->angle) / 6.2831853f;
+            turn -= floorf(turn);
+            const float slot = turn * (float)beams;
+            const float slot_floor = floorf(slot);
+            const uint32_t beam = (uint32_t)slot_floor % beams;
+            float light = 0.0f;
+            if (p->strength > 0.0f) light = p->strength * wpe__beam_light(p, beam, slot - slot_floor, r);
+            if (light > 0.0f && occludes) {
+                /* Walk toward the point (stopping at the screen's edge): near things on the way shadow it. */
+                uint32_t blocked = 0;
+                for (int k = 0; k < WPE__SUN_RAYS_OCCLUSION_STEPS; ++k) {
+                    const float t = ((float)k + 0.5f) / (float)WPE__SUN_RAYS_OCCLUSION_STEPS;
+                    const float sx = fx - dx * t, sy = fy - dy * t;
+                    if (sx < 0.0f || sy < 0.0f || sx >= w || sy >= h) break;
+                    const float z =
+                        wpe_postfx_linear_depth(&c->camera, c->depth[(size_t)sy * c->width + (size_t)sx]);
+                    blocked += z < p->occlusion_distance;
+                }
+                /* Anything in the way blocks the point's light (two samples fully; one softens the edge). */
+                light *= 1.0f - wpe__clamp01(p->occlusion) * wpe__clamp01(0.5f * (float)blocked);
+            }
+            const float q = r / glow_radius;
+            light += p->glow * expf(-q * q);
+            if (!(light > 0.0f)) {
+                c->dst[i] = c->src[i];
+                continue;
+            }
+            const WPE_Color s = c->src[i];
+            uint32_t out = s & 0xFF000000u;
+            for (int k = 0; k < 3; ++k) {
+                const float base = (float)((s >> (16 - 8 * k)) & 0xFFu) / 255.0f;
+                const float add = wpe__clamp01(color[k] * light);
+                const float v = 1.0f - (1.0f - base) * (1.0f - add); /* screen blend */
+                out |= (uint32_t)lroundf(wpe__clamp01(v) * 255.0f) << (16 - 8 * k);
+            }
+            c->dst[i] = out;
+        }
+    }
+}
+
+WPE_PostEffect wpe_postfx_sun_rays(const WPE_SunRaysParams* params) {
+    return (WPE_PostEffect){.name = "sun_rays",
+                            .pass = wpe__sun_rays_pass,
+                            .pass_count = 1,
+                            .params = params ? params : &wpe__sun_rays_defaults,
+                            .enabled = true};
+}
+
 void wpe_postfx_advance(WPE_PostFxConfig* configs, uint32_t count, float dt) {
     if (!configs || !(dt > 0.0f)) return;
     for (uint32_t i = 0; i < count; ++i) {
@@ -1396,6 +1520,8 @@ void wpe_postfx_advance(WPE_PostFxConfig* configs, uint32_t count, float dt) {
             configs[i].underwater.time = fmodf(configs[i].underwater.time + dt, WPE__UNDERWATER_PERIOD);
         else if (configs[i].kind == WPE_POSTFX_HEAT_HAZE)
             configs[i].heat_haze.time = fmodf(configs[i].heat_haze.time + dt, WPE__HAZE_PERIOD);
+        else if (configs[i].kind == WPE_POSTFX_SUN_RAYS)
+            configs[i].sun_rays.time = fmodf(configs[i].sun_rays.time + dt, WPE__SUN_RAYS_PERIOD);
     }
 }
 
@@ -1404,7 +1530,7 @@ void wpe_postfx_advance(WPE_PostFxConfig* configs, uint32_t count, float dt) {
 static const char* const wpe__kind_names[] = {
     "ssao",      "chromatic_aberration", "ps1",       "vignette", "color_adjust", "depth_of_field",
     "shockwave", "radial_blur",          "grayscale", "cracks",   "shatter",      "black_hole",
-    "acrylic",   "underwater",           "heat_haze"};
+    "acrylic",   "underwater",           "heat_haze", "sun_rays"};
 static_assert(sizeof wpe__kind_names / sizeof wpe__kind_names[0] == WPE_POSTFX_KIND_COUNT,
               "a name for every effect kind");
 
@@ -1500,6 +1626,24 @@ static const WPE_PostFxParam wpe__heat_haze_params[] = {
     {"speed", offsetof(WPE_PostFxConfig, heat_haze.speed), -1000, 1000, false},
     {"start", offsetof(WPE_PostFxConfig, heat_haze.start), 0, 1e6, false},
     {"distance", offsetof(WPE_PostFxConfig, heat_haze.distance), 0, 1e6, false}};
+static const WPE_PostFxParam wpe__sun_rays_params[] = {
+    {"center_x", offsetof(WPE_PostFxConfig, sun_rays.center_x), -4, 5, false},
+    {"center_y", offsetof(WPE_PostFxConfig, sun_rays.center_y), -4, 5, false},
+    {"strength", offsetof(WPE_PostFxConfig, sun_rays.strength), 0, 4, false},
+    {"color_r", offsetof(WPE_PostFxConfig, sun_rays.color_r), 0, 4, false},
+    {"color_g", offsetof(WPE_PostFxConfig, sun_rays.color_g), 0, 4, false},
+    {"color_b", offsetof(WPE_PostFxConfig, sun_rays.color_b), 0, 4, false},
+    {"length", offsetof(WPE_PostFxConfig, sun_rays.length), 0.001, 16, false},
+    {"beams", offsetof(WPE_PostFxConfig, sun_rays.beams), 1, 64, true},
+    {"beam_width", offsetof(WPE_PostFxConfig, sun_rays.beam_width), 0, 1, false},
+    {"angle", offsetof(WPE_PostFxConfig, sun_rays.angle), -1000, 1000, false},
+    {"seed", offsetof(WPE_PostFxConfig, sun_rays.seed), 0, 1e6, true},
+    {"shimmer", offsetof(WPE_PostFxConfig, sun_rays.shimmer), 0, 1, false},
+    {"shimmer_speed", offsetof(WPE_PostFxConfig, sun_rays.shimmer_speed), 0, 100, false},
+    {"glow", offsetof(WPE_PostFxConfig, sun_rays.glow), 0, 4, false},
+    {"glow_radius", offsetof(WPE_PostFxConfig, sun_rays.glow_radius), 0.001, 8, false},
+    {"occlusion", offsetof(WPE_PostFxConfig, sun_rays.occlusion), 0, 1, false},
+    {"occlusion_distance", offsetof(WPE_PostFxConfig, sun_rays.occlusion_distance), 0, 1e6, false}};
 static const WPE_PostFxParam wpe__grayscale_params[] = {
     {"strength", offsetof(WPE_PostFxConfig, grayscale.strength), 0, 1, false},
     {"tint_r", offsetof(WPE_PostFxConfig, grayscale.tint_r), 0, 2, false},
@@ -1559,7 +1703,7 @@ static const struct {
     WPE__TABLE(wpe__grayscale_params),    WPE__TABLE(wpe__cracks_params),
     WPE__TABLE(wpe__shatter_params),      WPE__TABLE(wpe__black_hole_params),
     WPE__TABLE(wpe__acrylic_params),      WPE__TABLE(wpe__underwater_params),
-    WPE__TABLE(wpe__heat_haze_params),
+    WPE__TABLE(wpe__heat_haze_params),    WPE__TABLE(wpe__sun_rays_params),
 #undef WPE__TABLE
 };
 
@@ -1624,7 +1768,8 @@ WPE_PostFxConfig wpe_postfx_config_default(WPE_PostFxKind kind) {
                               .black_hole = wpe__black_hole_defaults,
                               .acrylic = wpe__acrylic_defaults,
                               .underwater = wpe__underwater_defaults,
-                              .heat_haze = wpe__heat_haze_defaults};
+                              .heat_haze = wpe__heat_haze_defaults,
+                              .sun_rays = wpe__sun_rays_defaults};
 }
 
 WPE_PostEffect wpe_postfx_from_config(const WPE_PostFxConfig* c) {
@@ -1674,6 +1819,9 @@ WPE_PostEffect wpe_postfx_from_config(const WPE_PostFxConfig* c) {
         break;
     case WPE_POSTFX_HEAT_HAZE:
         effect = wpe_postfx_heat_haze(&c->heat_haze);
+        break;
+    case WPE_POSTFX_SUN_RAYS:
+        effect = wpe_postfx_sun_rays(&c->sun_rays);
         break;
     }
     effect.enabled = c->enabled;

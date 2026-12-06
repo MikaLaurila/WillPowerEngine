@@ -265,6 +265,99 @@ static void test_environment_heat_haze(void) {
     wpe_renderer_destroy(r);
 }
 
+/* ---- Sun rays ----------------------------------------------------------------------------------------- */
+
+static uint32_t wpe__red(WPE_Color c) {
+    return (c >> 16) & 0xFFu;
+}
+
+static void test_environment_sun_rays(void) {
+    /* Beams of light fan out from the point over a black frame: lit and dark slots around it, brighter near
+     * it, nothing beyond their length; a near wall in the way shadows the beams behind it. */
+    enum { W = 64, H = 64 };
+    WPE_Renderer* r = NULL;
+    WPE_TEST_ASSERT_OK(wpe_renderer_create(&(WPE_RendererDesc){.width = W, .height = H}, &r));
+    WPE_PostChain* chain = NULL;
+    WPE_TEST_ASSERT_OK(wpe_postfx_create(&chain));
+    const WPE_PostCamera camera = {.near_z = 0.1f, .far_z = 100.0f};
+    const WPE_ClearDesc black = {
+        .clear_color = true, .color = wpe_color_rgba8(0, 0, 0, 255), .clear_depth = true, .depth = 1};
+    WPE_TEST_ASSERT_OK(wpe_renderer_begin_frame(r, &black));
+    WPE_TEST_ASSERT_OK(wpe_renderer_end_frame(r));
+    WPE_SunRaysParams rays = wpe_sun_rays_default();
+    rays.strength = 0.0f;
+    rays.glow = 0.0f;
+    WPE_PostEffect effect = wpe_postfx_sun_rays(&rays);
+    WPE_TEST_ASSERT_OK(wpe_postfx_apply(chain, r, &effect, 1, &camera));
+    for (uint32_t i = 0; i < W * H; ++i)
+        WPE_TEST_ASSERT_EQ_UINT(wpe_color_rgba8(0, 0, 0, 255), wpe_renderer_framebuffer(r)->color[i]);
+
+    rays.strength = 2.0f;
+    rays.color_r = rays.color_g = rays.color_b = 1.0f;
+    rays.beams = 8;
+    rays.beam_width = 0.5f;
+    rays.shimmer = 0.0f;
+    rays.length = 0.45f;
+    WPE_TEST_ASSERT_OK(wpe_postfx_apply(chain, r, &effect, 1, &camera));
+    const WPE_Color* lit = wpe_renderer_framebuffer(r)->color;
+    /* Around a circle of radius 12 pixels: some lit, some dark. */
+    uint32_t bright = 0, dark = 0, best = 0;
+    float best_angle = 0.0f;
+    for (int k = 0; k < 64; ++k) {
+        const float a = 6.2831853f * (float)k / 64.0f;
+        const int x = 32 + (int)lroundf(12.0f * cosf(a)), y = 32 + (int)lroundf(12.0f * sinf(a));
+        const uint32_t v = wpe__red(lit[y * W + x]);
+        bright += v > 40;
+        dark += v == 0;
+        if (v > best) best = v, best_angle = a;
+    }
+    WPE_TEST_ASSERT_MSG(bright >= 8 && dark >= 8, "%u lit and %u dark around the point", bright, dark);
+    /* Along the brightest beam: dimmer further out, and dark past the longest beam (0.45 of 64 pixels). */
+    const int nx = 32 + (int)lroundf(6.0f * cosf(best_angle)),
+              ny = 32 + (int)lroundf(6.0f * sinf(best_angle));
+    const int fx = 32 + (int)lroundf(20.0f * cosf(best_angle)),
+              fy = 32 + (int)lroundf(20.0f * sinf(best_angle));
+    WPE_TEST_ASSERT(wpe__red(lit[ny * W + nx]) > wpe__red(lit[fy * W + fx]));
+    WPE_TEST_ASSERT_EQ_UINT(0, wpe__red(lit[2 * W + 2]));
+    WPE_TEST_ASSERT_EQ_UINT(0, wpe__red(lit[(H - 2) * W + W - 2]));
+    WPE_Color open[W * H];
+    memcpy(open, lit, sizeof open);
+
+    /* A near wall (depth 0) in columns 36..39: beams right of it go dark, those left of it stay. */
+    rays.occlusion = 1.0f;
+    rays.occlusion_distance = 5.0f;
+    WPE_TEST_ASSERT_OK(wpe_renderer_begin_frame(r, &black));
+    WPE_TEST_ASSERT_OK(wpe_renderer_end_frame(r));
+    WPE_Framebuffer* fb = wpe_renderer_framebuffer_for_write(r);
+    for (uint32_t y = 0; y < H; ++y)
+        for (uint32_t x = 36; x < 40; ++x)
+            fb->depth[y * W + x] = 0.0f;
+    WPE_TEST_ASSERT_OK(wpe_postfx_apply(chain, r, &effect, 1, &camera));
+    uint32_t left_open = 0, left_shadowed = 0, right_open = 0, right_shadowed = 0;
+    for (uint32_t y = 0; y < H; ++y) {
+        for (uint32_t x = 0; x < W; ++x) {
+            const uint32_t before = wpe__red(open[y * W + x]), after = wpe__red(lit[y * W + x]);
+            if (x < 32) left_open += before, left_shadowed += after;
+            if (x >= 44) right_open += before, right_shadowed += after;
+        }
+    }
+    WPE_TEST_ASSERT_EQ_UINT(left_open, left_shadowed);
+    WPE_TEST_ASSERT_MSG(right_open > 0 && right_shadowed < right_open / 4, "right side %u -> %u", right_open,
+                        right_shadowed);
+
+    /* A configured one takes its parameters by name and shimmers on its clock. */
+    WPE_PostFxConfig config = wpe_postfx_config_default(WPE_POSTFX_SUN_RAYS);
+    WPE_TEST_ASSERT_EQ_STR("sun_rays", wpe_postfx_kind_name(config.kind));
+    uint32_t count = 0;
+    const WPE_PostFxParam* params = wpe_postfx_params(WPE_POSTFX_SUN_RAYS, &count);
+    WPE_TEST_ASSERT(params != NULL && count == 17);
+    wpe_postfx_advance(&config, 1, 0.5f);
+    WPE_TEST_ASSERT_NEAR(0.5, config.sun_rays.time, 1e-6);
+    WPE_TEST_ASSERT(wpe_postfx_from_config(&config).pass != NULL);
+    wpe_postfx_destroy(chain);
+    wpe_renderer_destroy(r);
+}
+
 /* ---- Zones -------------------------------------------------------------------------------------------- */
 
 static void test_environment_zone_weight(void) {
@@ -405,4 +498,5 @@ static void test_environment_zones_blend(void) {
 
 WPE_TEST_MAIN(WPE_TEST_CASE(test_environment_lut_reading), WPE_TEST_CASE(test_environment_grade_mix),
               WPE_TEST_CASE(test_environment_grader), WPE_TEST_CASE(test_environment_heat_haze),
-              WPE_TEST_CASE(test_environment_zone_weight), WPE_TEST_CASE(test_environment_zones_blend))
+              WPE_TEST_CASE(test_environment_sun_rays), WPE_TEST_CASE(test_environment_zone_weight),
+              WPE_TEST_CASE(test_environment_zones_blend))

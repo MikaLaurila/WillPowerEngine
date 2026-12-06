@@ -327,6 +327,36 @@ WPE_PostEffect wpe_postfx_heat_haze(const WPE_HeatHazeParams* params);
 /** @return The heat haze's default parameters. @thread_safety Any thread */
 WPE_HeatHazeParams wpe_heat_haze_default(void);
 
+/* Sun rays: beams of light fanning out from a screen point (a sunrise, a holy light, a blade catching the
+ * dawn), added over the image with a screen blend so bright areas don't clip. Each beam has its own
+ * brightness and length; `shimmer` makes them flicker over time. With depth, things nearer than
+ * `occlusion_distance` view units stand in the light: the beams behind them are shadowed (a silhouette
+ * against the sunrise casts shafts). Positions are fractions of the screen (the point may lie off it),
+ * distances fractions of its height. */
+typedef struct WPE_SunRaysParams {
+    float center_x, center_y;
+    float strength;                  /* 0..4: the beams' brightness (0: none). */
+    float color_r, color_g, color_b; /* The light's color, 0..4. */
+    float length;                    /* How far the longest beams reach. */
+    uint32_t beams;                  /* How many beams around the full circle, 1..64. */
+    float beam_width;                /* 0..1: how much of its slot a beam fills. */
+    float angle;                     /* Radians the beams are turned clockwise (animate it to sweep them). */
+    uint32_t seed;                   /* Picks the beams' brightnesses and lengths. */
+    float shimmer;                   /* 0..1: how much each beam flickers... */
+    float shimmer_speed;             /* ...about this many times per second. */
+    float glow;                      /* 0..4: a soft glow around the point... */
+    float glow_radius;               /* ...this big. */
+    float occlusion;                 /* 0..1: how much near things shadow the beams behind them... */
+    float occlusion_distance;        /* ...things nearer than this many view units. */
+    float time;                      /* Not a parameter: seconds, advanced by wpe_postfx_advance() (wraps). */
+} WPE_SunRaysParams;
+
+/** @return The sun rays effect (the defaults when `params` is NULL). @thread_safety Any thread */
+WPE_PostEffect wpe_postfx_sun_rays(const WPE_SunRaysParams* params);
+
+/** @return The sun rays' default parameters. @thread_safety Any thread */
+WPE_SunRaysParams wpe_sun_rays_default(void);
+
 /* ---- Configured effects (scene files, scripts) ---------------------------------------------------- */
 
 #define WPE_POSTFX_MAX_EFFECTS 8u /* Effects a scene can have. */
@@ -348,8 +378,9 @@ typedef enum WPE_PostFxKind {
     WPE_POSTFX_ACRYLIC,
     WPE_POSTFX_UNDERWATER,
     WPE_POSTFX_HEAT_HAZE,
+    WPE_POSTFX_SUN_RAYS,
 } WPE_PostFxKind;
-#define WPE_POSTFX_KIND_COUNT 15u
+#define WPE_POSTFX_KIND_COUNT 16u
 
 /** One configured built-in effect; only the parameters matching `kind` are used. */
 typedef struct WPE_PostFxConfig {
@@ -370,6 +401,7 @@ typedef struct WPE_PostFxConfig {
     WPE_AcrylicParams acrylic;
     WPE_UnderwaterParams underwater;
     WPE_HeatHazeParams heat_haze;
+    WPE_SunRaysParams sun_rays;
 } WPE_PostFxConfig;
 
 /** A parameter of an effect kind: its name (in scene files and scripts), where it lives in a
@@ -381,7 +413,8 @@ typedef struct WPE_PostFxParam {
     bool integer;
 } WPE_PostFxParam;
 
-/** Moves the clocks of animated configured effects (the underwater wobble and waves, the heat haze) on by
+/** Moves the clocks of animated configured effects (the underwater wobble and waves, the heat haze, the
+ * sun rays' shimmer) on by
  * `dt` seconds.
  * @thread_safety Thread owning the configs */
 void wpe_postfx_advance(WPE_PostFxConfig* configs, uint32_t count, float dt);

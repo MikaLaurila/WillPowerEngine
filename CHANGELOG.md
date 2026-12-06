@@ -5,6 +5,11 @@ All notable changes to WillPowerEngine are recorded here. Backward-incompatible 
 ## [Unreleased]
 
 ### Added
+- Sun rays: the `sun_rays` post effect, beams of light fanning out from a screen point (which may lie off the
+  screen: a sunrise below its edge), screen-blended over the image. Each beam has its own brightness and
+  length and can `shimmer`; `angle` sweeps them, `glow` lights the point itself, and with `occlusion` things
+  nearer than `occlusion_distance` stand in the light and shadow the beams behind them (a silhouette against
+  the dawn). C: `WPE_SunRaysParams`, `wpe_postfx_sun_rays`.
 - Clouds: the sky's `clouds` (gradient and panorama skies) lay a layer of drifting clouds on a ceiling above
   the camera, with perspective (big overhead, packed toward the horizon) and parallax as the camera moves.
   They drift with the wind's direction at their own `speed`, their thick parts darken, edges facing the sun

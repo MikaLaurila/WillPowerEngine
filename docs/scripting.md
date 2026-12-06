@@ -599,6 +599,8 @@ For a menu over the game, `acrylic` frosts the scene behind it (blurred, tinted,
 
 A `black_hole` (`center_x`, `center_y`, `radius`, `reach`, `pull_pixels`, `swirl`, `darkness`, a ring: [scenes.md](scenes.md)) bends the image in around a point and swirls it, with a black event horizon and a glowing ring at its edge: grow its `radius` and `pull_pixels` to open one, shrink them to close it.
 
+`sun_rays` ([scenes.md](scenes.md): beams fanning out from `center_x`, `center_y`, their `strength`, color, `length`, `beams`, `angle`, `shimmer`, `glow`, `occlusion`) is for a sunrise, a holy light or a divine strike: put its point where the light comes from (`wpe.world_to_screen`, divided by the screen's size; it may lie off the screen), raise `strength` over a moment and turn `angle` slowly so the beams sweep. With `occlusion` (and `occlusion_distance` a bit beyond the player), the player stands as a silhouette casting shafts.
+
 Two effects are made for scripts to animate: `shockwave` (a ring warping the image outward from `center_x`, `center_y` (fractions of the screen), at `radius` (fractions of its height), `width` thick, pushing `strength_pixels`) and `radial_blur` (smearing toward `center_x`, `center_y` by `strength`, 0..1). A hit that ripples out from the player:
 
 ```lua
