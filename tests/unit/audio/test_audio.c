@@ -162,6 +162,23 @@ static void test_audio_pitch_changes_duration(void) {
     free_fixture(&f);
 }
 
+/* A playing voice's pitch changes at once: a 0.5 s sound sped up to 2 halfway through ends 0.125 s later. */
+static void test_audio_voice_pitch_changes(void) {
+    Fixture f = make_fixture();
+    const WPE_AssetHandle sound = load_sound(&f, "sounds/stereo.wav"); /* 0.5 s */
+    const WPE_Voice voice = wpe_audio_play(f.audio, sound, NULL);
+    advance(&f, 0.25f);
+    wpe_audio_set_voice_pitch(f.audio, voice, 2.0f);
+    wpe_audio_set_voice_pitch(f.audio, voice, 0.0f); /* Refused (logged): still 2. */
+    advance(&f, 0.08f);
+    WPE_TEST_ASSERT(wpe_audio_is_playing(f.audio, voice));
+    advance(&f, 0.1f);
+    WPE_TEST_ASSERT(!wpe_audio_is_playing(f.audio, voice));
+    wpe_audio_set_voice_pitch(f.audio, voice, 1.0f); /* A stale id: nothing. */
+    wpe_asset_release(f.assets.assets, sound);
+    free_fixture(&f);
+}
+
 static void test_audio_time_scale_slows_effects(void) {
     Fixture f = make_fixture();
     const WPE_AssetHandle sound = load_sound(&f, "sounds/stereo.wav"); /* 0.5 s */
@@ -263,6 +280,53 @@ static void test_audio_voice_volume_fades(void) {
     render_rms(&f, 480); /* (A new voice's gain settles over its first few milliseconds.) */
     WPE_TEST_ASSERT_NEAR(0.0, render_rms(&f, 4800), 1e-4);
     wpe_audio_set_voice_volume(f.audio, quiet, 0.8f, 0.0f);
+    render_rms(&f, 480);
+    WPE_TEST_ASSERT_NEAR(full, render_rms(&f, 4800), full * 0.05);
+    wpe_audio_stop(f.audio, quiet);
+    wpe_asset_release(f.assets.assets, sound);
+    free_fixture(&f);
+}
+
+/* Turned up past the volume it started at, a voice plays at the new volume, undistorted: set every frame
+ * (an engine following its revs) from a near-silent start, or faded up from a quiet one. */
+static void test_audio_voice_volume_rises_above_start(void) {
+    Fixture f = make_fixture();
+    const WPE_AssetHandle sound = load_sound(&f, "sounds/long.wav");
+    const WPE_Voice reference =
+        wpe_audio_play(f.audio, sound, &(WPE_AudioPlayDesc){.volume = 0.5f, .loop = true});
+    render_rms(&f, 480);
+    const float full = render_rms(&f, 4800);
+    wpe_audio_stop(f.audio, reference);
+    WPE_TEST_ASSERT_OK(wpe_audio_update(f.audio));
+    const WPE_Voice engine =
+        wpe_audio_play(f.audio, sound, &(WPE_AudioPlayDesc){.volume = 1e-4f, .loop = true});
+    float rms = 0.0f;
+    for (int frame = 0; frame < 30; ++frame) {
+        wpe_audio_set_voice_volume(f.audio, engine, 0.5f, 0.0f);
+        rms = render_rms(&f, RATE / 60);
+        WPE_TEST_ASSERT_OK(wpe_audio_update(f.audio));
+    }
+    WPE_TEST_ASSERT_MSG(fabsf(rms / full - 1.0f) < 0.05f, "rms %f full %f", (double)rms, (double)full);
+    wpe_audio_stop(f.audio, engine);
+    WPE_TEST_ASSERT_OK(wpe_audio_update(f.audio));
+    /* A fade up from 0.05 to 0.5: halfway there in the middle, then all of it (a clipped wave would be
+     * louder than the reference: its peaks flattened at the fader). */
+    const WPE_Voice quiet =
+        wpe_audio_play(f.audio, sound, &(WPE_AudioPlayDesc){.volume = 0.05f, .loop = true});
+    render_rms(&f, 480);
+    wpe_audio_set_voice_volume(f.audio, quiet, 0.5f, 0.4f);
+    advance(&f, 0.18f);
+    const float middle = render_rms(&f, 960);
+    WPE_TEST_ASSERT_MSG(middle > full * 0.4f && middle < full * 0.7f, "middle %f", (double)middle);
+    advance(&f, 0.3f);
+    rms = render_rms(&f, 4800);
+    WPE_TEST_ASSERT_MSG(fabsf(rms / full - 1.0f) < 0.05f, "rms %f full %f", (double)rms, (double)full);
+    /* Down to silence at once, and up again from it. */
+    wpe_audio_set_voice_volume(f.audio, quiet, 0.0f, 0.0f);
+    render_rms(&f, 480);
+    WPE_TEST_ASSERT_NEAR(0.0, render_rms(&f, 4800), 1e-4);
+    wpe_audio_set_voice_volume(f.audio, quiet, 0.0f, 0.5f);
+    wpe_audio_set_voice_volume(f.audio, quiet, 0.5f, 0.0f);
     render_rms(&f, 480);
     WPE_TEST_ASSERT_NEAR(full, render_rms(&f, 4800), full * 0.05);
     wpe_audio_stop(f.audio, quiet);
@@ -623,9 +687,10 @@ static void test_audio_create_validation(void) {
 }
 
 WPE_TEST_MAIN(WPE_TEST_CASE(test_audio_sound_assets), WPE_TEST_CASE(test_audio_one_shot_plays_and_finishes),
-              WPE_TEST_CASE(test_audio_pitch_changes_duration),
+              WPE_TEST_CASE(test_audio_pitch_changes_duration), WPE_TEST_CASE(test_audio_voice_pitch_changes),
               WPE_TEST_CASE(test_audio_time_scale_slows_effects), WPE_TEST_CASE(test_audio_volume_buses),
-              WPE_TEST_CASE(test_audio_voice_volume_fades), WPE_TEST_CASE(test_audio_lowpass),
+              WPE_TEST_CASE(test_audio_voice_volume_fades),
+              WPE_TEST_CASE(test_audio_voice_volume_rises_above_start), WPE_TEST_CASE(test_audio_lowpass),
               WPE_TEST_CASE(test_audio_spatial_panning_and_attenuation),
               WPE_TEST_CASE(test_audio_source_components), WPE_TEST_CASE(test_audio_voice_stealing),
               WPE_TEST_CASE(test_audio_music_streams_and_crossfades),

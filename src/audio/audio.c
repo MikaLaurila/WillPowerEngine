@@ -728,18 +728,33 @@ void wpe_audio_set_voice_volume(WPE_Audio* audio, WPE_Voice id, float volume, fl
         wpe_log_error("invalid voice volume %g or fade %g", (double)volume, (double)fade_seconds);
         return;
     }
-    /* The fader multiplies the volume it was played at, from wherever a fade has it now (a fade of 0 frames
-     * would hold the start until the cursor moves: at least 1 ms). A voice played silent fades from 0 at a
-     * volume of 1 instead. */
-    float start = -1.0f;
-    if (voice->volume < 1e-6f) {
-        start = 0.0f;
-        voice->volume = 1.0f;
-        ma_sound_set_fade_in_milliseconds(&voice->sound, 0.0f, 0.0f, 1);
-        ma_sound_set_volume(&voice->sound, 1.0f);
-    }
+    /* The fader multiplies the voice's base volume (voice->volume), and miniaudio clips the fader's output to
+     * [-1, 1] before the base applies: a fader above 1 would distort, so it never goes there. A louder
+     * target becomes the new base, and the fade runs from where the voice is now (as a share of it) up to 1.
+     * At once is a fade of 1 ms: a fade of 0 frames would hold the start until the cursor moves. */
     const uint64_t ms = wpe__fade_ms(fade_seconds);
-    ma_sound_set_fade_in_milliseconds(&voice->sound, start, volume / voice->volume, ms > 0 ? ms : 1);
+    const uint64_t length = ms > 0 ? ms : 1;
+    if (ms == 0 || volume > voice->volume) {
+        const float now = voice->volume * ma_sound_get_current_fade_volume(&voice->sound);
+        const float start = ms == 0 ? 1.0f : (volume > 0.0f ? now / volume : 1.0f);
+        voice->volume = volume;
+        ma_sound_set_volume(&voice->sound, volume);
+        ma_sound_set_fade_in_milliseconds(&voice->sound, start, 1.0f, length);
+        return;
+    }
+    if (voice->volume <= 0.0f) return; /* (Silent already, and asked for silence.) */
+    ma_sound_set_fade_in_milliseconds(&voice->sound, -1.0f, volume / voice->volume, length);
+}
+
+void wpe_audio_set_voice_pitch(WPE_Audio* audio, WPE_Voice id, float pitch) {
+    wpe__Voice* voice = wpe__voice(audio, id);
+    if (!voice || voice->kind != WPE__VOICE_ONESHOT) return;
+    if (!(pitch > 0.0f) || !isfinite(pitch)) {
+        wpe_log_error("invalid voice pitch %g", (double)pitch);
+        return;
+    }
+    voice->pitch = pitch;
+    wpe__apply_pitch(audio, voice);
 }
 
 void wpe_audio_set_voice_position(WPE_Audio* audio, WPE_Voice id, WPE_Vec3 position) {

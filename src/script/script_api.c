@@ -1820,6 +1820,17 @@ static int wpe__api_set_sound_volume(lua_State* L) {
     return 0;
 }
 
+static int wpe__api_set_sound_pitch(lua_State* L) {
+    WPE_Audio* audio = wpe__audio(L);
+    const double voice = luaL_checknumber(L, 1);
+    const double pitch = luaL_checknumber(L, 2);
+    if (!(pitch > 0.0 && pitch <= 1e3))
+        luaL_errorL(L, "wpe.set_sound_pitch: pitch must be above 0 (at most 1000)");
+    if (voice >= 1.0 && voice <= (double)UINT32_MAX && voice == floor(voice))
+        wpe_audio_set_voice_pitch(audio, (WPE_Voice)voice, (float)pitch);
+    return 0;
+}
+
 static int wpe__api_add_audio_source(lua_State* L) {
     WPE_ScriptHost* host = wpe__check_unrestricted(L, "add_audio_source");
     wpe__audio(L);
@@ -4889,6 +4900,7 @@ static const luaL_Reg wpe__api[] = {
     {"play_sound", wpe__api_play_sound},
     {"stop_sound", wpe__api_stop_sound},
     {"set_sound_volume", wpe__api_set_sound_volume},
+    {"set_sound_pitch", wpe__api_set_sound_pitch},
     {"add_audio_source", wpe__api_add_audio_source},
     {"remove_audio_source", wpe__api_remove_audio_source},
     {"set_audio_playing", wpe__api_set_audio_playing},

@@ -5,6 +5,8 @@ All notable changes to WillPowerEngine are recorded here. Backward-incompatible 
 ## [Unreleased]
 
 ### Added
+- `wpe.set_sound_pitch(voice, pitch)` (C: `wpe_audio_set_voice_pitch`): change a playing voice's pitch at once,
+  for engine sounds that follow the revs.
 - Sun rays: the `sun_rays` post effect, beams of light fanning out from a screen point (which may lie off the
   screen: a sunrise below its edge), screen-blended over the image. Each beam has its own brightness and
   length and can `shimmer`; `angle` sweeps them, `glow` lights the point itself, and with `occlusion` things
@@ -144,6 +146,9 @@ All notable changes to WillPowerEngine are recorded here. Backward-incompatible 
   sweep until length/(1 + length), so a crescent can fly whole (drawn in quickly, let go at the end).
 
 ### Fixed
+- `wpe.set_sound_volume` (`wpe_audio_set_voice_volume`) turning a voice up past the volume it was played at:
+  miniaudio's fader clips before the voice's own volume applies, so the sound came out clipped and near its
+  starting volume, or dropped out when set every frame. A louder volume now becomes the voice's base.
 - Saving a scene with a prefab instance under a parent logged a false warning that the instance's root "was
   moved within it".
 - The editor camera jumped back to its starting view whenever the scene was rebuilt from a snapshot (undo,

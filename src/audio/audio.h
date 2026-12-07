@@ -193,6 +193,11 @@ bool wpe_audio_is_playing(const WPE_Audio* audio, WPE_Voice voice);
  * invalid values are logged and ignored. @thread_safety Owning thread */
 void wpe_audio_set_voice_volume(WPE_Audio* audio, WPE_Voice voice, float volume, float fade_seconds);
 
+/** Changes the pitch (playback rate, > 0) of a voice started by wpe_audio_play(), at once: an engine's note
+ * following its revs. Effects voices still play at it times the time scale. No-op for stale ids; invalid
+ * values are logged and ignored. @thread_safety Owning thread */
+void wpe_audio_set_voice_pitch(WPE_Audio* audio, WPE_Voice voice, float pitch);
+
 /** Moves a spatial voice started by wpe_audio_play(). @thread_safety Owning thread */
 void wpe_audio_set_voice_position(WPE_Audio* audio, WPE_Voice voice, WPE_Vec3 position);
 
