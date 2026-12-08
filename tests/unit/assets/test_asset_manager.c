@@ -257,13 +257,15 @@ static WPE_Model* parse_prim(const char* text) {
     return result == WPE_RESULT_OK ? model : NULL;
 }
 
-/* The vertex color of the box face facing `normal`, at its upper (`top`) or lower corners. */
+/* The vertex color of the box face facing `normal`, at its upper (`top`) or lower corners (-1s: none, so the
+ * checks fail). */
 static const float* face_color(const WPE_Model* m, WPE_Vec3 normal, bool top) {
+    static const float none[4] = {-1, -1, -1, -1};
     for (uint32_t v = 0; v < m->vertex_count; ++v) {
         if (wpe_vec3_dot(m->vertices[v].normal, normal) > 0.5f && (m->vertices[v].position.y > 0.0f) == top)
             return m->vertices[v].color;
     }
-    return NULL;
+    return none;
 }
 
 static void test_assets_primitive_face_colors(void) {
