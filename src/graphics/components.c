@@ -167,6 +167,8 @@ WPE_Result wpe_graphics_register_components(WPE_Ecs* ecs, WPE_AssetManager* asse
           .on_add = wpe__trail_on_add}},
         {WPE_COMP_SLASH, {.name = "Slash", .size = sizeof(WPE_Slash), .alignment = alignof(WPE_Slash)}},
         {WPE_COMP_WATER, {.name = "Water", .size = sizeof(WPE_Water), .alignment = alignof(WPE_Water)}},
+        {WPE_COMP_BLOB_SHADOW,
+         {.name = "BlobShadow", .size = sizeof(WPE_BlobShadow), .alignment = alignof(WPE_BlobShadow)}},
         {WPE_COMP_ANIM_STATES,
          {.name = "AnimStates",
           .size = sizeof(WPE_AnimStates),

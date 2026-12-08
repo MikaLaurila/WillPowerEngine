@@ -2861,10 +2861,10 @@ static void wpe__ui_inspector(WPE_EditorUi* ui) {
         wpe__ui_entity_command(ui, "fit_collider", entity);
     /* Adding a component: those needing an asset take the path typed here. */
     static const char* const addable[] = {
-        "transform", "mesh",      "camera",    "light",        "billboard",    "particles", "rigidbody",
-        "collider",  "character", "nav_agent", "nav_obstacle", "audio_source", "ui",        "sprite",
-        "text",      "button",    "toggle",    "slider",       "text_input",   "trail",     "slash",
-        "water",     "env_zone",  "net",       "script"};
+        "transform", "mesh",        "camera",    "light",        "billboard",    "particles", "rigidbody",
+        "collider",  "character",   "nav_agent", "nav_obstacle", "audio_source", "ui",        "sprite",
+        "text",      "button",      "toggle",    "slider",       "text_input",   "trail",     "slash",
+        "water",     "blob_shadow", "env_zone",  "net",          "script"};
     igSetNextItemWidth(-1.0f);
     igInputText("##asset_path", ui->add_path, sizeof ui->add_path, 0, NULL, NULL);
     (void)wpe__asset_drop(WPE__ASSET_ANY, ui->add_path,

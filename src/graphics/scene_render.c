@@ -21,6 +21,7 @@ struct WPE_SceneRenderer {
 
 /* Per-mesh-entity data computed once and shared by the shadow and main passes. */
 typedef struct wpe__MeshInstance {
+    WPE_Entity entity;
     const WPE_MeshRenderer* mesh;
     WPE_Mat4 world; /* Identity for skinned meshes (palette is world space). */
     const WPE_Mat4* palette;
@@ -305,7 +306,7 @@ static WPE_Result wpe__gather_meshes(WPE_SceneRenderer* sr, const WPE_Ecs* ecs,
         const WPE_Mat4 world = transform ? transform->world : wpe_mat4_identity();
         if (!mesh->visible || !mesh->model || mesh->mesh >= mesh->model->mesh_count) continue;
         wpe__MeshInstance* inst = &instances[count];
-        *inst = (wpe__MeshInstance){.mesh = mesh, .world = world};
+        *inst = (wpe__MeshInstance){.entity = it.entity, .mesh = mesh, .world = world};
         inst->clip_count = wpe__world_clip_planes(ecs, mesh, inst->clip_planes);
         inst->capped = mesh->cap_color.w > 0.0f && inst->clip_count > 0;
         const WPE_Aabb bounds = mesh->model->meshes[mesh->mesh].bounds;
@@ -448,6 +449,89 @@ static uint32_t wpe__select_lights(const WPE_ShaderLight* lights, uint32_t count
         }
         out[slot] = lights[i];
         scores[slot] = score;
+    }
+    return chosen;
+}
+
+/* ---- Blob shadows --------------------------------------------------------------------------------- */
+
+typedef struct wpe__Blob {
+    WPE_Entity entity;
+    WPE_BlobShadowUniforms shader;
+    float camera_distance; /* Its rank when a mesh is under too many. */
+} wpe__Blob;
+
+/* Collects the world's blob shadows (those that can darken anything). */
+static WPE_Result wpe__gather_blobs(WPE_SceneRenderer* sr, const WPE_Ecs* ecs, WPE_Vec3 camera_position,
+                                    wpe__Blob** out, uint32_t* out_count) {
+    *out = NULL;
+    *out_count = 0;
+    const uint32_t capacity = wpe_ecs_component_count(ecs, WPE_COMP_BLOB_SHADOW);
+    if (capacity == 0) return WPE_RESULT_OK;
+    wpe__Blob* blobs = wpe_arena_alloc(&sr->frame, (size_t)capacity * sizeof *blobs, 0);
+    if (!blobs) return WPE_RESULT_ERROR_OUT_OF_MEMORY;
+    uint32_t count = 0;
+    WPE_EcsIter it = wpe_ecs_query((WPE_Ecs*)ecs, (WPE_EcsQuery){.all = WPE_ECS_MASK(WPE_COMP_BLOB_SHADOW) |
+                                                                        WPE_ECS_MASK(WPE_COMP_TRANSFORM)});
+    while (wpe_ecs_iter_next(&it)) {
+        const WPE_BlobShadow* blob = wpe_ecs_iter_get(&it, WPE_COMP_BLOB_SHADOW);
+        const WPE_Transform* t = wpe_ecs_iter_get(&it, WPE_COMP_TRANSFORM);
+        if (!(blob->radius > 0.0f && blob->opacity > 0.0f && blob->reach > 0.0f)) continue;
+        const WPE_Vec3 position = wpe_mat4_transform_point(&t->world, blob->offset);
+        blobs[count++] =
+            (wpe__Blob){.entity = it.entity,
+                        .shader = {.position = position,
+                                   .radius = blob->radius,
+                                   .opacity = blob->opacity,
+                                   .reach = blob->reach,
+                                   .softness = blob->softness,
+                                   .shrink = blob->shrink},
+                        .camera_distance = wpe_vec3_length(wpe_vec3_sub(position, camera_position))};
+    }
+    *out = blobs;
+    *out_count = count;
+    return WPE_RESULT_OK;
+}
+
+/* Whether `entity` is `ancestor` or below it. */
+static bool wpe__within(const WPE_Ecs* ecs, WPE_Entity entity, WPE_Entity ancestor) {
+    for (uint32_t depth = 0; depth < 256 && entity != WPE_ENTITY_NULL; ++depth) {
+        if (entity == ancestor) return true;
+        const WPE_Hierarchy* node = wpe_ecs_get_component(ecs, entity, WPE_COMP_HIERARCHY);
+        entity = node ? node->parent : WPE_ENTITY_NULL;
+    }
+    return false;
+}
+
+/* Picks the blob shadows that can fall on a mesh instance (not its own). When there are too many (a long
+ * floor under a crowd), those nearest the camera win, being the ones in view (deterministic: ties keep world
+ * order). */
+static uint32_t wpe__select_blobs(const WPE_Ecs* ecs, const wpe__Blob* blobs, uint32_t count,
+                                  const wpe__MeshInstance* inst,
+                                  WPE_BlobShadowUniforms out[WPE_MAX_DRAW_BLOB_SHADOWS]) {
+    if (count == 0 || !inst->mesh->receive_shadows) return 0;
+    float distances[WPE_MAX_DRAW_BLOB_SHADOWS];
+    uint32_t chosen = 0;
+    const WPE_Vec3 c = inst->sphere_center;
+    const float r = inst->sphere_radius;
+    for (uint32_t i = 0; i < count; ++i) {
+        const WPE_BlobShadowUniforms* b = &blobs[i].shader;
+        /* Its reach is a cylinder from half the radius above the point down `reach`. */
+        if (c.y - r > b->position.y + 0.5f * b->radius || c.y + r < b->position.y - b->reach) continue;
+        const float dx = c.x - b->position.x, dz = c.z - b->position.z;
+        if (!(sqrtf(dx * dx + dz * dz) - r < b->radius)) continue;
+        if (wpe__within(ecs, inst->entity, blobs[i].entity)) continue;
+        const float distance = blobs[i].camera_distance;
+        uint32_t slot = chosen < WPE_MAX_DRAW_BLOB_SHADOWS ? chosen++ : WPE_MAX_DRAW_BLOB_SHADOWS;
+        if (slot == WPE_MAX_DRAW_BLOB_SHADOWS) {
+            uint32_t farthest = 0;
+            for (uint32_t k = 1; k < WPE_MAX_DRAW_BLOB_SHADOWS; ++k)
+                farthest = distances[k] > distances[farthest] ? k : farthest;
+            if (!(distance < distances[farthest])) continue;
+            slot = farthest;
+        }
+        out[slot] = *b;
+        distances[slot] = distance;
     }
     return chosen;
 }
@@ -1064,6 +1148,9 @@ WPE_Result wpe_scene_render(WPE_SceneRenderer* sr, WPE_Renderer* renderer, const
     uint32_t light_count = 0;
     if (result == WPE_RESULT_OK) result = wpe__gather_lights(sr, ecs, settings, &sun, &lights, &light_count);
     stats.lights = light_count;
+    wpe__Blob* blobs = NULL;
+    uint32_t blob_count = 0;
+    if (result == WPE_RESULT_OK) result = wpe__gather_blobs(sr, ecs, camera_position, &blobs, &blob_count);
     if (settings->sun_tinted)
         sun.color = wpe_vec3(sun.color.x * settings->sun_tint.x, sun.color.y * settings->sun_tint.y,
                              sun.color.z * settings->sun_tint.z);
@@ -1130,6 +1217,7 @@ WPE_Result wpe_scene_render(WPE_SceneRenderer* sr, WPE_Renderer* renderer, const
         wpe__surface_uniforms(inst, &view_projection, &uniforms);
         uniforms.light_count = wpe__select_lights(lights, light_count, inst->sphere_center,
                                                   inst->sphere_radius, uniforms.lights);
+        uniforms.blob_shadow_count = wpe__select_blobs(ecs, blobs, blob_count, inst, uniforms.blob_shadows);
 
         for (uint32_t p = 0; p < mesh_data->primitive_count && result == WPE_RESULT_OK; ++p) {
             const WPE_MeshPrimitive* prim = &model->primitives[mesh_data->first_primitive + p];

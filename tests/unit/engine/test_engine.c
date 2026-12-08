@@ -278,6 +278,7 @@ static void test_engine_scene_round_trip(void) {
                                      WPE_COMP_TRAIL,
                                      WPE_COMP_SLASH,
                                      WPE_COMP_WATER,
+                                     WPE_COMP_BLOB_SHADOW,
                                      WPE_COMP_NAV_AGENT,
                                      WPE_COMP_NAV_OBSTACLE,
                                      WPE_COMP_TEXT_INPUT,

@@ -4436,6 +4436,75 @@ static int wpe__api_remove_water(lua_State* L) {
     return 0;
 }
 
+/* ---- Blob shadows ---------------------------------------------------------------------------------- */
+
+/* Changes (or adds) an entity's blob shadow. */
+static int wpe__api_set_blob_shadow(lua_State* L) {
+    const WPE_Entity entity = wpe__check_entity(L, 1);
+    luaL_checktype(L, 2, LUA_TTABLE);
+    WPE_ScriptHost* host = wpe__script_host_from(L);
+    const WPE_BlobShadow* existing = wpe_ecs_get_component(host->ecs, entity, WPE_COMP_BLOB_SHADOW);
+    WPE_BlobShadow blob = existing ? *existing : wpe_blob_shadow_default();
+    blob.radius = wpe__field_number(L, 2, "radius", blob.radius);
+    blob.opacity = wpe__field_number(L, 2, "opacity", blob.opacity);
+    blob.reach = wpe__field_number(L, 2, "reach", blob.reach);
+    blob.softness = wpe__field_number(L, 2, "softness", blob.softness);
+    blob.shrink = wpe__field_number(L, 2, "shrink", blob.shrink);
+    blob.offset = wpe__field_vec3(L, 2, "offset", blob.offset);
+    if (!(blob.radius >= 0.0f && blob.radius <= 1e3f)) luaL_errorL(L, "radius must be 0..1000");
+    if (!(blob.opacity >= 0.0f && blob.opacity <= 1.0f)) luaL_errorL(L, "opacity must be 0..1");
+    if (!(blob.reach >= 0.01f && blob.reach <= 1e4f)) luaL_errorL(L, "reach must be 0.01..10000");
+    if (!(blob.softness >= 0.0f && blob.softness <= 1.0f)) luaL_errorL(L, "softness must be 0..1");
+    if (!(blob.shrink >= 0.0f && blob.shrink <= 1.0f)) luaL_errorL(L, "shrink must be 0..1");
+    if (!(isfinite(blob.offset.x) && isfinite(blob.offset.y) && isfinite(blob.offset.z)))
+        luaL_errorL(L, "offset must be finite");
+    WPE_BlobShadow* live = wpe_ecs_get_component(host->ecs, entity, WPE_COMP_BLOB_SHADOW); /* Re-fetch. */
+    if (live) {
+        *live = blob;
+        return 0;
+    }
+    wpe__check_unrestricted(L, "set_blob_shadow");
+    wpe__raise_result(L, "set_blob_shadow",
+                      wpe_ecs_add_component(host->ecs, entity, WPE_COMP_BLOB_SHADOW, &blob, NULL));
+    return 0;
+}
+
+static int wpe__api_get_blob_shadow(lua_State* L) {
+    const WPE_Entity entity = wpe__check_entity(L, 1);
+    const WPE_BlobShadow* found =
+        wpe_ecs_get_component(wpe__script_host_from(L)->ecs, entity, WPE_COMP_BLOB_SHADOW);
+    if (!found) {
+        lua_pushnil(L);
+        return 1;
+    }
+    const WPE_BlobShadow b = *found; /* Copy before pushing. */
+    lua_createtable(L, 0, 6);
+    const struct {
+        const char* key;
+        double value;
+    } numbers[] = {{"radius", b.radius},
+                   {"opacity", b.opacity},
+                   {"reach", b.reach},
+                   {"softness", b.softness},
+                   {"shrink", b.shrink}};
+    for (size_t i = 0; i < sizeof numbers / sizeof numbers[0]; ++i) {
+        lua_pushnumber(L, numbers[i].value);
+        lua_setfield(L, -2, numbers[i].key);
+    }
+    wpe__push_vec3(L, b.offset);
+    lua_setfield(L, -2, "offset");
+    return 1;
+}
+
+static int wpe__api_remove_blob_shadow(lua_State* L) {
+    WPE_ScriptHost* host = wpe__check_unrestricted(L, "remove_blob_shadow");
+    const WPE_Entity entity = wpe__check_entity(L, 1);
+    if (wpe_ecs_has_component(host->ecs, entity, WPE_COMP_BLOB_SHADOW))
+        wpe__raise_result(L, "remove_blob_shadow",
+                          wpe_ecs_remove_component(host->ecs, entity, WPE_COMP_BLOB_SHADOW));
+    return 0;
+}
+
 /* ---- Environment zones -------------------------------------------------------------------------------- */
 
 /* A zone's strength, priority and blend distance (the rest is set in the editor or the scene file). */
@@ -4855,6 +4924,9 @@ static const luaL_Reg wpe__api[] = {
     {"set_env_zone_focus", wpe__api_set_env_zone_focus},
     {"get_env_zone_focus", wpe__api_get_env_zone_focus},
     {"remove_water", wpe__api_remove_water},
+    {"set_blob_shadow", wpe__api_set_blob_shadow},
+    {"get_blob_shadow", wpe__api_get_blob_shadow},
+    {"remove_blob_shadow", wpe__api_remove_blob_shadow},
     {"play_animation", wpe__api_play_animation},
     {"stop_animation", wpe__api_stop_animation},
     {"animation_time", wpe__api_animation_time},

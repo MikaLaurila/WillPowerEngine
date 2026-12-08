@@ -190,7 +190,9 @@ Implemented in `src/ecs/ecs.h` (see its file comment for the full contract):
 // Component type ids are integers; built-ins have stable values (they are serialized),
 // games use ids from WPE_COMP_USER_FIRST upward.
 typedef uint32_t WPE_ComponentType;
-enum WPE_BuiltinComponent { WPE_COMP_NONE = 0, WPE_COMP_TRANSFORM = 1, /* ... */ WPE_COMP_USER_FIRST = 32 };
+enum WPE_BuiltinComponent { WPE_COMP_NONE = 0, WPE_COMP_TRANSFORM = 1, /* ... */ WPE_COMP_USER_FIRST = 48 };
+// WPE_COMP_USER_FIRST was 32 until built-ins filled 1..31; blob shadows (32) raised it to 48 (2026-12-08).
+// No game had C components then (games are Luau); raise it again the same way when 47 is taken.
 
 // Each module registers its own components (with optional on_add/on_remove hooks) at init.
 wpe_ecs_register_component(ecs, WPE_COMP_MESH, &(WPE_ComponentDesc){.name = "Mesh", .size = sizeof(WPE_Mesh), .alignment = alignof(WPE_Mesh)});
@@ -251,6 +253,7 @@ Output (SDL texture)
 - **Materials:** traditional diffuse/specular/gloss. Metallic-roughness inputs are converted per pixel, and ambient is also reflected specularly as a uniform environment.
 - **Fog:** applied in the material, billboard and sky shaders. Distance fog (linear or exponential) and height fog (`WPE_HeightFog`, ground mist): the mist along the line of sight, integrated analytically over height (full density below the layer's top, thinning exponentially above it), from the camera's height (`wpe_fog_set_camera`, per frame) to the pixel's world height (a varying). The sky takes it as if at the camera's far plane.
 - **Area looks (decided after v1.0):** environment zones (`WPE_EnvZone`, component 31, `graphics/env_zone.h`) blend their settings over a *copy* of the scene's render settings each frame at the camera's position (`wpe_env_zones_blend`; priority, then spawn order); the environment itself is never changed, so saving and scripts see the scene's own settings. Color grading is a lookup table (`graphics/color_grade.h`): the scene's grade and the zones' are mixed into one 32³ table by `WPE_ColorGrader` (rebaked only when the mix changes) and applied as the first post pass, before the scene's effects.
+- **Blob shadows (decided after v1.0):** `WPE_BlobShadow` (component 32) drops a round shadow straight down from a point of its entity, computed per pixel in the material shader from the pixel's world position (varyings 26..28, so all 32 varyings are used). The scene renderer gathers them each frame and gives each mesh up to `WPE_MAX_DRAW_BLOB_SHADOWS` (8) whose reach overlaps its bounding sphere (those nearest the camera when more do), skipping the caster's own subtree and meshes that don't receive shadows. They darken the lit color before emission and fog. They are not real occlusion: they show on lower floors under higher ones too, which side views want.
 - **Light falloff:** windowed and inverse-square-like, `(1 - (d/r)^4)^2 / (1 + (4d/r)^2)`. It is exactly zero at the light's range.
 - **Shadow limits:** only the main directional light casts shadows. Point and spot lights don't (NOTE: limitation).
 

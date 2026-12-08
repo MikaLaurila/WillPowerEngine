@@ -153,6 +153,7 @@
       "id": 13,
       "name": "figure",
       "transform": {"position": [-4, 0, 2], "euler": [0, 30, 0]},
+      "blob_shadow": {"radius": 0.5, "opacity": 0.6, "shrink": 0.7, "offset": [0, 0.05, 0]},
       "instance": {"model": "meshes/RiggedFigure.glb", "animation": 0, "play": true}
     },
     {

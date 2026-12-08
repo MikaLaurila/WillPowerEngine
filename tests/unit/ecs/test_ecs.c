@@ -18,6 +18,7 @@ enum {
     COMP_POSITION = WPE_COMP_USER_FIRST,
     COMP_VELOCITY,
     COMP_TAG,
+    COMP_UNREGISTERED, /* Never registered. */
 };
 
 typedef struct HookLog {
@@ -251,13 +252,14 @@ static void test_ecs_add_component_error_cases(void) {
 
     wpe_log_set_stderr_enabled(false);
     void* out = (void*)&out;
-    WPE_TEST_ASSERT_EQ_INT(WPE_RESULT_ERROR_INVALID_ARG, wpe_ecs_add_component(ecs, e, 50, NULL, &out));
+    WPE_TEST_ASSERT_EQ_INT(WPE_RESULT_ERROR_INVALID_ARG,
+                           wpe_ecs_add_component(ecs, e, COMP_UNREGISTERED, NULL, &out));
     WPE_TEST_ASSERT(out == NULL);
     WPE_TEST_ASSERT_EQ_INT(WPE_RESULT_ERROR_INVALID_ARG,
                            wpe_ecs_add_component(ecs, e, WPE_COMP_NONE, NULL, NULL));
     wpe_log_set_stderr_enabled(true);
 
-    WPE_TEST_ASSERT_EQ_INT(WPE_RESULT_ERROR_INVALID_ARG, wpe_ecs_remove_component(ecs, e, 50));
+    WPE_TEST_ASSERT_EQ_INT(WPE_RESULT_ERROR_INVALID_ARG, wpe_ecs_remove_component(ecs, e, COMP_UNREGISTERED));
     WPE_TEST_ASSERT_EQ_INT(WPE_RESULT_ERROR_NULL_ARG,
                            wpe_ecs_add_component(NULL, e, COMP_POSITION, NULL, NULL));
 
@@ -393,7 +395,7 @@ static void test_ecs_pool_view_is_contiguous(void) {
     }
     WPE_TEST_ASSERT_EQ_UINT(450, sum);
 
-    WPE_TEST_ASSERT_EQ_INT(WPE_RESULT_ERROR_INVALID_ARG, wpe_ecs_pool_view(ecs, 50, &view));
+    WPE_TEST_ASSERT_EQ_INT(WPE_RESULT_ERROR_INVALID_ARG, wpe_ecs_pool_view(ecs, COMP_UNREGISTERED, &view));
     WPE_TEST_ASSERT_EQ_UINT(0, view.count);
     wpe_ecs_destroy(ecs);
 }
@@ -461,8 +463,8 @@ static void test_ecs_query_unregistered_type_matches_nothing(void) {
     WPE_Ecs* ecs = make_world(NULL);
     const WPE_Entity e = wpe_ecs_spawn(ecs);
     WPE_TEST_ASSERT_OK(wpe_ecs_add_component(ecs, e, COMP_POSITION, NULL, NULL));
-    WPE_EcsIter it =
-        wpe_ecs_query(ecs, (WPE_EcsQuery){.all = WPE_ECS_MASK(COMP_POSITION) | WPE_ECS_MASK(50)});
+    WPE_EcsIter it = wpe_ecs_query(
+        ecs, (WPE_EcsQuery){.all = WPE_ECS_MASK(COMP_POSITION) | WPE_ECS_MASK(COMP_UNREGISTERED)});
     WPE_TEST_ASSERT(!wpe_ecs_iter_next(&it));
     wpe_ecs_destroy(ecs);
 }

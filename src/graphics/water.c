@@ -7,6 +7,10 @@ WPE_Water wpe_water_default(void) {
     return (WPE_Water){.amplitude = 0.1f, .wavelength = 3.0f, .speed = 1.0f, .shimmer = 0.2f};
 }
 
+WPE_BlobShadow wpe_blob_shadow_default(void) {
+    return (WPE_BlobShadow){.radius = 0.4f, .opacity = 0.5f, .reach = 8.0f, .softness = 0.5f, .shrink = 0.5f};
+}
+
 /* Keeps `value` in [0, period) (0 for a non-positive or non-finite period). */
 static float wpe__wrap(float value, float period) {
     if (!(period > 0.0f) || !isfinite(period) || !isfinite(value)) return 0.0f;

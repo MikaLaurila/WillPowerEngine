@@ -146,11 +146,12 @@ static void wpe__write_ref(wpe__Saver* s, const char* key, WPE_Entity entity) {
     }
 }
 
-static void wpe__save_trail(wpe__Saver* s, WPE_Entity e);    /* With the trail's loader, below. */
-static void wpe__save_slash(wpe__Saver* s, WPE_Entity e);    /* Likewise. */
-static void wpe__save_water(wpe__Saver* s, WPE_Entity e);    /* Likewise. */
-static void wpe__save_env_zone(wpe__Saver* s, WPE_Entity e); /* Likewise. */
-static void wpe__save_net(wpe__Saver* s, WPE_Entity e);      /* Likewise. */
+static void wpe__save_trail(wpe__Saver* s, WPE_Entity e);       /* With the trail's loader, below. */
+static void wpe__save_slash(wpe__Saver* s, WPE_Entity e);       /* Likewise. */
+static void wpe__save_water(wpe__Saver* s, WPE_Entity e);       /* Likewise. */
+static void wpe__save_blob_shadow(wpe__Saver* s, WPE_Entity e); /* Likewise. */
+static void wpe__save_env_zone(wpe__Saver* s, WPE_Entity e);    /* Likewise. */
+static void wpe__save_net(wpe__Saver* s, WPE_Entity e);         /* Likewise. */
 
 static void wpe__write_refs(wpe__Saver* s, const char* key, const WPE_Entity* entities, uint32_t count) {
     wpe_json_write_key(s->w, key);
@@ -464,6 +465,7 @@ void wpe__save_entity(wpe__Saver* s, WPE_Entity e) {
     wpe__save_trail(s, e);
     wpe__save_slash(s, e);
     wpe__save_water(s, e);
+    wpe__save_blob_shadow(s, e);
     wpe__save_env_zone(s, e);
     wpe__save_net(s, e);
     const WPE_Animator* animator = wpe_ecs_get_component(ecs, e, WPE_COMP_ANIMATOR);
@@ -1071,6 +1073,35 @@ static bool wpe__load_water(wpe__Loader* l, WPE_Entity e, const WPE_JsonValue* v
         !wpe__json_read_float(&l->r, v, "shimmer", 0.0, 1.0, &water.shimmer))
         return false;
     return wpe__add(l, v, e, WPE_COMP_WATER, &water, "water");
+}
+
+static void wpe__save_blob_shadow(wpe__Saver* s, WPE_Entity e) {
+    const WPE_BlobShadow* blob = wpe_ecs_get_component(s->context->ecs, e, WPE_COMP_BLOB_SHADOW);
+    if (!blob) return;
+    WPE_JsonWriter* w = s->w;
+    wpe_json_write_key(w, "blob_shadow");
+    wpe_json_write_object_begin(w);
+    wpe__write_number(w, "radius", blob->radius);
+    wpe__write_number(w, "opacity", blob->opacity);
+    wpe__write_number(w, "reach", blob->reach);
+    wpe__write_number(w, "softness", blob->softness);
+    wpe__write_number(w, "shrink", blob->shrink);
+    wpe__write_vec3(w, "offset", blob->offset);
+    wpe_json_write_object_end(w);
+}
+
+static bool wpe__load_blob_shadow(wpe__Loader* l, WPE_Entity e, const WPE_JsonValue* v) {
+    WPE_BlobShadow blob = wpe_blob_shadow_default();
+    if (!WPE__JSON_CHECK_OBJECT(&l->r, v, "blob_shadow", "radius", "opacity", "reach", "softness", "shrink",
+                                "offset") ||
+        !wpe__json_read_float(&l->r, v, "radius", 0.0, 1e3, &blob.radius) ||
+        !wpe__json_read_float(&l->r, v, "opacity", 0.0, 1.0, &blob.opacity) ||
+        !wpe__json_read_float(&l->r, v, "reach", 0.01, 1e4, &blob.reach) ||
+        !wpe__json_read_float(&l->r, v, "softness", 0.0, 1.0, &blob.softness) ||
+        !wpe__json_read_float(&l->r, v, "shrink", 0.0, 1.0, &blob.shrink) ||
+        !wpe__json_read_vec3(&l->r, v, "offset", &blob.offset))
+        return false;
+    return wpe__add(l, v, e, WPE_COMP_BLOB_SHADOW, &blob, "blob_shadow");
 }
 
 static const char* const wpe__zone_shapes[] = {"box", "sphere"};
@@ -2021,10 +2052,10 @@ bool wpe__load_entities(wpe__Loader* l, const WPE_JsonValue* entities, WPE_Entit
         const WPE_JsonValue* v = wpe_json_at(entities, i);
         if (!WPE__JSON_CHECK_OBJECT(&l->r, v, "entity", "id", "name", "parent", "transform", "instance",
                                     "mesh", "camera", "light", "billboard", "particles", "trail", "slash",
-                                    "water", "env_zone", "net", "animator", "rigidbody", "collider",
-                                    "character", "nav_agent", "nav_obstacle", "audio_source", "ui", "sprite",
-                                    "text", "button", "toggle", "slider", "text_input", "script",
-                                    "components", "prefab"))
+                                    "water", "blob_shadow", "env_zone", "net", "animator", "rigidbody",
+                                    "collider", "character", "nav_agent", "nav_obstacle", "audio_source",
+                                    "ui", "sprite", "text", "button", "toggle", "slider", "text_input",
+                                    "script", "components", "prefab"))
             return false;
         uint32_t id = 0;
         if (!wpe__read_file_id(l, wpe_json_get(v, "id"), v, &id))
@@ -2091,6 +2122,7 @@ bool wpe__load_entities(wpe__Loader* l, const WPE_JsonValue* entities, WPE_Entit
         {"trail", wpe__load_trail},
         {"slash", wpe__load_slash},
         {"water", wpe__load_water},
+        {"blob_shadow", wpe__load_blob_shadow},
         {"env_zone", wpe__load_env_zone},
         {"net", wpe__load_net},
         {"animator", wpe__load_animator},
@@ -2255,6 +2287,7 @@ static const struct {
     {"trail", WPE_COMP_TRAIL, wpe__load_trail},
     {"slash", WPE_COMP_SLASH, wpe__load_slash},
     {"water", WPE_COMP_WATER, wpe__load_water},
+    {"blob_shadow", WPE_COMP_BLOB_SHADOW, wpe__load_blob_shadow},
     {"env_zone", WPE_COMP_ENV_ZONE, wpe__load_env_zone},
     {"net", WPE_COMP_NET_IDENTITY, wpe__load_net},
     {"animator", WPE_COMP_ANIMATOR, wpe__load_animator},
@@ -2382,9 +2415,10 @@ WPE_Result wpe_scene_create_entity(const WPE_SceneContext* context, const WPE_Js
     /* "id" is accepted and ignored, so a saved entity (wpe_scene_save_entity) can be fed back as a copy. */
     if (!WPE__JSON_CHECK_OBJECT(&l.r, description, "entity", "id", "name", "parent", "transform", "instance",
                                 "mesh", "camera", "light", "billboard", "particles", "trail", "slash",
-                                "water", "env_zone", "net", "animator", "rigidbody", "collider", "character",
-                                "nav_agent", "nav_obstacle", "audio_source", "ui", "sprite", "text", "button",
-                                "toggle", "slider", "text_input", "script", "components", "prefab"))
+                                "water", "blob_shadow", "env_zone", "net", "animator", "rigidbody",
+                                "collider", "character", "nav_agent", "nav_obstacle", "audio_source", "ui",
+                                "sprite", "text", "button", "toggle", "slider", "text_input", "script",
+                                "components", "prefab"))
         return l.r.result;
     /* A prefab instance starts from its prefab; the description's parts then replace the root's. */
     const WPE_JsonValue* prefab = wpe_json_get(description, "prefab");
@@ -2398,10 +2432,11 @@ WPE_Result wpe_scene_create_entity(const WPE_SceneContext* context, const WPE_Js
     }
     /* The scene-file order: identity first, then components, scripts last. */
     static const char* const order[] = {
-        "name",      "transform", "parent",   "instance",  "mesh",      "camera",       "light",
-        "billboard", "particles", "trail",    "slash",     "water",     "env_zone",     "net",
-        "animator",  "rigidbody", "collider", "character", "nav_agent", "nav_obstacle", "audio_source",
-        "ui",        "sprite",    "text",     "button",    "toggle",    "slider",       "text_input"};
+        "name",        "transform", "parent",       "instance",     "mesh",      "camera",
+        "light",       "billboard", "particles",    "trail",        "slash",     "water",
+        "blob_shadow", "env_zone",  "net",          "animator",     "rigidbody", "collider",
+        "character",   "nav_agent", "nav_obstacle", "audio_source", "ui",        "sprite",
+        "text",        "button",    "toggle",       "slider",       "text_input"};
     bool ok = true;
     for (size_t i = 0; ok && i < sizeof order / sizeof order[0]; ++i) {
         const WPE_JsonValue* value = wpe_json_get(description, order[i]);

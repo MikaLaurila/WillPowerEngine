@@ -2507,6 +2507,138 @@ static void test_graphics_uv_offset_and_water_render(void) {
     wpe_test_assets_destroy(&t);
 }
 
+/* ---- Blob shadows -------------------------------------------------------------------------------------- */
+
+static void test_graphics_blob_shadow_amount(void) {
+    const WPE_BlobShadowUniforms b = {.position = {{1, 2, 0}},
+                                      .radius = 1.0f,
+                                      .opacity = 0.8f,
+                                      .reach = 4.0f,
+                                      .softness = 0.5f,
+                                      .shrink = 0.5f};
+    /* Right below: the full opacity in the middle (soft edge: the inner half), fading to the rim. */
+    WPE_TEST_ASSERT_NEAR(0.8, wpe_blob_shadow_amount(&b, wpe_vec3(1, 2, 0)), 1e-6);
+    WPE_TEST_ASSERT_NEAR(0.8, wpe_blob_shadow_amount(&b, wpe_vec3(1.4f, 2, 0)), 1e-6);
+    WPE_TEST_ASSERT_NEAR(0.4, wpe_blob_shadow_amount(&b, wpe_vec3(1, 2, 0.75f)), 1e-5); /* Halfway out. */
+    WPE_TEST_ASSERT_NEAR(0.0, wpe_blob_shadow_amount(&b, wpe_vec3(2.01f, 2, 0)), 0.0);
+    /* 2 m down (half its reach): half as dark, the radius three quarters. */
+    WPE_TEST_ASSERT_NEAR(0.4, wpe_blob_shadow_amount(&b, wpe_vec3(1, 0, 0)), 1e-6);
+    WPE_TEST_ASSERT(wpe_blob_shadow_amount(&b, wpe_vec3(1.7f, 0, 0)) > 0.0f);
+    WPE_TEST_ASSERT_NEAR(0.0, wpe_blob_shadow_amount(&b, wpe_vec3(1.8f, 0, 0)), 0.0);
+    /* Gone at its reach; above the point only up to half the radius. */
+    WPE_TEST_ASSERT_NEAR(0.0, wpe_blob_shadow_amount(&b, wpe_vec3(1, -2, 0)), 0.0);
+    WPE_TEST_ASSERT(wpe_blob_shadow_amount(&b, wpe_vec3(1, 2.4f, 0)) > 0.7f);
+    WPE_TEST_ASSERT_NEAR(0.0, wpe_blob_shadow_amount(&b, wpe_vec3(1, 2.6f, 0)), 0.0);
+    /* Softness 0: a hard edge. */
+    const WPE_BlobShadowUniforms hard = {
+        .position = {{0, 0, 0}}, .radius = 1.0f, .opacity = 1.0f, .reach = 4.0f, .softness = 0.0f};
+    WPE_TEST_ASSERT_NEAR(1.0, wpe_blob_shadow_amount(&hard, wpe_vec3(0.99f, 0, 0)), 1e-6);
+    /* Shrink 1: gone to nothing at its reach, so a quarter of the radius left 3 m down; 0: no smaller. */
+    WPE_BlobShadowUniforms shrinking = hard;
+    shrinking.shrink = 1.0f;
+    WPE_TEST_ASSERT(wpe_blob_shadow_amount(&shrinking, wpe_vec3(0.24f, -3, 0)) > 0.0f);
+    WPE_TEST_ASSERT_NEAR(0.0, wpe_blob_shadow_amount(&shrinking, wpe_vec3(0.26f, -3, 0)), 0.0);
+    WPE_TEST_ASSERT(wpe_blob_shadow_amount(&hard, wpe_vec3(0.99f, -3, 0)) > 0.0f);
+}
+
+static void test_graphics_blob_shadow_render(void) {
+    WPE_TestAssets t = wpe_test_assets_create(NULL, 0);
+    WPE_Ecs* ecs = make_world(t.assets);
+    const WPE_Material gray = wpe_material_solid(wpe_vec4(0.8f, 0.8f, 0.8f, 1), 0.0f, 1.0f);
+    WPE_Model *plane = NULL, *box = NULL;
+    WPE_TEST_ASSERT_OK(wpe_model_create_plane(8.0f, 1, &gray, &plane));
+    WPE_TEST_ASSERT_OK(wpe_model_create_box(wpe_vec3(0.5f, 0.5f, 0.5f), &gray, &box));
+    const WPE_AssetHandle plane_asset = wpe_test_add_model(t.assets, "test/floor", plane);
+    const WPE_AssetHandle box_asset = wpe_test_add_model(t.assets, "test/crate", box);
+    /* A floor seen from straight above, and a crate hanging over its middle. */
+    const WPE_Entity floor = spawn_mesh(ecs, plane_asset, wpe_vec3(0, 0, 0));
+    const WPE_Entity crate = spawn_mesh(ecs, box_asset, wpe_vec3(0, 1, 0));
+    mesh_of(ecs, floor)->unlit = true;
+    mesh_of(ecs, crate)->unlit = true;
+    const WPE_Quat down = wpe_quat_from_axis_angle(wpe_vec3(1, 0, 0), -WPE_PI * 0.5f);
+    const WPE_Entity camera = spawn_camera(ecs, wpe_vec3(0, 6, 0), down);
+    WPE_Renderer* renderer = NULL;
+    WPE_TEST_ASSERT_OK(wpe_renderer_create(&(WPE_RendererDesc){.width = 64, .height = 48}, &renderer));
+    WPE_SceneRenderer* sr = NULL;
+    WPE_TEST_ASSERT_OK(wpe_scene_renderer_create(&sr));
+    static WPE_Color plain[64 * 48];
+    const WPE_Framebuffer* fb = render_scene(renderer, sr, ecs, camera, NULL);
+    memcpy(plain, fb->color, sizeof plain);
+
+    /* The crate drops a shadow from above itself: the floor around it darkens, the crate (its own) doesn't,
+     * and the corners (out of its radius) stay. */
+    WPE_BlobShadow blob = wpe_blob_shadow_default();
+    blob.radius = 1.5f;
+    blob.opacity = 1.0f;
+    blob.offset = wpe_vec3(0, 1, 0);
+    WPE_TEST_ASSERT_OK(wpe_ecs_add_component(ecs, crate, WPE_COMP_BLOB_SHADOW, &blob, NULL));
+    fb = render_scene(renderer, sr, ecs, camera, NULL);
+    const size_t width = fb->width, middle = (size_t)(fb->height / 2) * width + width / 2;
+    WPE_TEST_ASSERT_EQ_UINT(plain[middle], fb->color[middle]);
+    WPE_TEST_ASSERT_EQ_UINT(plain[0], fb->color[0]);
+    uint32_t darker = 0;
+    for (size_t i = 0; i < width * fb->height; ++i) {
+        const uint32_t before = plain[i] & 0xFFu, after = fb->color[i] & 0xFFu;
+        WPE_TEST_ASSERT(after <= before);
+        darker += after < before;
+    }
+    WPE_TEST_ASSERT(darker > 20);
+
+    /* A floor that doesn't receive shadows doesn't take it. */
+    mesh_of(ecs, floor)->receive_shadows = false;
+    WPE_TEST_ASSERT(same_frame(render_scene(renderer, sr, ecs, camera, NULL), plain));
+
+    wpe_scene_renderer_destroy(sr);
+    wpe_renderer_destroy(renderer);
+    wpe_ecs_destroy(ecs);
+    wpe_asset_release(t.assets, plane_asset);
+    wpe_asset_release(t.assets, box_asset);
+    wpe_test_assets_destroy(&t);
+}
+
+/* A floor under more blob shadows than one draw takes: those nearest the camera win. */
+static void test_graphics_blob_shadow_crowd(void) {
+    WPE_TestAssets t = wpe_test_assets_create(NULL, 0);
+    WPE_Ecs* ecs = make_world(t.assets);
+    const WPE_Material gray = wpe_material_solid(wpe_vec4(0.8f, 0.8f, 0.8f, 1), 0.0f, 1.0f);
+    WPE_Model* plane = NULL;
+    WPE_TEST_ASSERT_OK(wpe_model_create_plane(12.0f, 1, &gray, &plane));
+    const WPE_AssetHandle plane_asset = wpe_test_add_model(t.assets, "test/floor", plane);
+    mesh_of(ecs, spawn_mesh(ecs, plane_asset, wpe_vec3(0, 0, 0)))->unlit = true;
+    /* The camera looks down at x = 4; a crowd stands near the floor's middle, one under the camera. */
+    const WPE_Quat down = wpe_quat_from_axis_angle(wpe_vec3(1, 0, 0), -WPE_PI * 0.5f);
+    const WPE_Entity camera = spawn_camera(ecs, wpe_vec3(4, 6, 0), down);
+    WPE_BlobShadow blob = wpe_blob_shadow_default();
+    blob.opacity = 1.0f;
+    for (uint32_t i = 0; i < WPE_MAX_DRAW_BLOB_SHADOWS + 2; ++i) {
+        const WPE_Entity e = wpe_ecs_spawn(ecs);
+        WPE_Transform tr = wpe_transform_identity();
+        tr.position = wpe_vec3(-0.5f + 0.1f * (float)i, 1, 0);
+        WPE_TEST_ASSERT_OK(wpe_ecs_add_component(ecs, e, WPE_COMP_TRANSFORM, &tr, NULL));
+        WPE_TEST_ASSERT_OK(wpe_ecs_add_component(ecs, e, WPE_COMP_BLOB_SHADOW, &blob, NULL));
+    }
+    const WPE_Entity hero = wpe_ecs_spawn(ecs);
+    WPE_Transform tr = wpe_transform_identity();
+    tr.position = wpe_vec3(4, 1, 0);
+    WPE_TEST_ASSERT_OK(wpe_ecs_add_component(ecs, hero, WPE_COMP_TRANSFORM, &tr, NULL));
+    WPE_TEST_ASSERT_OK(wpe_ecs_add_component(ecs, hero, WPE_COMP_BLOB_SHADOW, &blob, NULL));
+    WPE_Renderer* renderer = NULL;
+    WPE_TEST_ASSERT_OK(wpe_renderer_create(&(WPE_RendererDesc){.width = 64, .height = 48}, &renderer));
+    WPE_SceneRenderer* sr = NULL;
+    WPE_TEST_ASSERT_OK(wpe_scene_renderer_create(&sr));
+    static WPE_Color with_hero[64 * 48];
+    memcpy(with_hero, render_scene(renderer, sr, ecs, camera, NULL)->color, sizeof with_hero);
+    /* The hero's shadow is in the picture: without it, the frame differs. */
+    WPE_TEST_ASSERT_OK(wpe_ecs_remove_component(ecs, hero, WPE_COMP_BLOB_SHADOW));
+    WPE_TEST_ASSERT(!same_frame(render_scene(renderer, sr, ecs, camera, NULL), with_hero));
+
+    wpe_scene_renderer_destroy(sr);
+    wpe_renderer_destroy(renderer);
+    wpe_ecs_destroy(ecs);
+    wpe_asset_release(t.assets, plane_asset);
+    wpe_test_assets_destroy(&t);
+}
+
 /* ---- Wind ---------------------------------------------------------------------------------------------- */
 
 static void test_graphics_wind_offset_bends_by_height(void) {
@@ -2929,6 +3061,7 @@ WPE_TEST_MAIN(
     WPE_TEST_CASE(test_graphics_surface_update_wraps),
     WPE_TEST_CASE(test_graphics_water_wave_is_periodic_with_matching_slopes),
     WPE_TEST_CASE(test_graphics_wind_offset_bends_by_height), WPE_TEST_CASE(test_graphics_wind_sways_meshes),
-    WPE_TEST_CASE(test_graphics_uv_offset_and_water_render), WPE_TEST_CASE(test_graphics_transition_shapes),
-    WPE_TEST_CASE(test_graphics_camera_matrices_validation),
+    WPE_TEST_CASE(test_graphics_uv_offset_and_water_render), WPE_TEST_CASE(test_graphics_blob_shadow_amount),
+    WPE_TEST_CASE(test_graphics_blob_shadow_render), WPE_TEST_CASE(test_graphics_blob_shadow_crowd),
+    WPE_TEST_CASE(test_graphics_transition_shapes), WPE_TEST_CASE(test_graphics_camera_matrices_validation),
     WPE_TEST_CASE(test_graphics_draw2d_text_is_pixel_exact), WPE_TEST_CASE(test_graphics_debug_lines))

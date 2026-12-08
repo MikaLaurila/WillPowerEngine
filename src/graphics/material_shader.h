@@ -10,7 +10,8 @@
  *   sun's diffuse/specular evaluated with the tangent-space normal from the normal map.
  * Material inputs are sampled per pixel; metallic-roughness materials are converted per pixel
  * (diffuse = base * (1 - metallic), specular = mix(0.04, base, metallic), gloss = 1 - roughness).
- * Ambient light also reflects specularly (uniform environment). Fog is applied last.
+ * Ambient light also reflects specularly (uniform environment). Blob shadows darken the lit color per pixel
+ * (not emission); fog is applied last.
  * Skinning (up to 4 weighted joints per vertex) runs in the vertex shader when a palette is given.
  *
  * - Dependencies: renderer, assets
@@ -26,6 +27,8 @@
 
 /** Point/spot lights evaluated per object (the most influential ones are chosen). */
 #define WPE_MAX_OBJECT_LIGHTS 4u
+/** Blob shadows (WPE_BlobShadow) one draw takes at once (those nearest the camera are chosen). */
+#define WPE_MAX_DRAW_BLOB_SHADOWS 8u
 /** Clip planes a mesh can be cut by at once (WPE_MeshRenderer.clip_normal): enough for a wedge or a chunk. */
 #define WPE_MAX_CLIP_PLANES 3u
 
@@ -89,6 +92,21 @@ typedef struct WPE_WindUniforms {
     WPE_Vec3 height;
     float height_base;
 } WPE_WindUniforms;
+
+/** A blob shadow (WPE_BlobShadow) as the shader applies it: a disc below `position` darkening what is under
+ * it, shrinking by `shrink` of its radius and fading out over `reach` meters down. */
+typedef struct WPE_BlobShadowUniforms {
+    WPE_Vec3 position; /* World space: where it drops from. */
+    float radius;
+    float opacity;
+    float reach;    /* > 0. */
+    float softness; /* 0..1. */
+    float shrink;   /* 0..1. */
+} WPE_BlobShadowUniforms;
+
+/** @return How dark blob shadow `b` makes the world point `p`, 0 (untouched) to its opacity. @thread_safety
+ * Any thread */
+float wpe_blob_shadow_amount(const WPE_BlobShadowUniforms* b, WPE_Vec3 p);
 
 /** A point or spot light in world space, as consumed by the shader. */
 typedef struct WPE_ShaderLight {
@@ -158,6 +176,10 @@ typedef struct WPE_MaterialUniforms {
     bool wind;
     WPE_WindUniforms winds;
     WPE_Mat4 view_projection;
+    /* Blob shadows over this mesh, the first `blob_shadow_count`: the darkest one at each pixel scales the
+     * color (before fog) by 1 - its amount. */
+    WPE_BlobShadowUniforms blob_shadows[WPE_MAX_DRAW_BLOB_SHADOWS];
+    uint32_t blob_shadow_count;
 } WPE_MaterialUniforms;
 
 /** @return The material program (static storage); supports subdivision. @thread_safety Any thread */

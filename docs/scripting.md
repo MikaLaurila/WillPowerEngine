@@ -721,6 +721,9 @@ Every mesh can scroll its textures (`uv_scroll` in [scenes.md](scenes.md), in te
 | `wpe.set_water(entity, table)` | Changes the fields given, adding water (with the defaults) if the entity has none: `amplitude`, `wavelength`, `speed`, `shimmer`. The waves go on from where they are. |
 | `wpe.get_water(entity) -> table?` | The settings plus `time` (seconds into the wave cycle), or nil. |
 | `wpe.remove_water(entity)` | Removes the water: the mesh lies flat again. |
+| `wpe.set_blob_shadow(entity, table)` | Changes the fields given, adding a blob shadow (with the defaults) if the entity has none: `radius`, `opacity`, `reach`, `softness`, `shrink`, `offset` (a vector). See [scenes.md](scenes.md#entities) (`blob_shadow`). Fade one out with `opacity` (a dying enemy's). |
+| `wpe.get_blob_shadow(entity) -> table?` | The settings, or nil. |
+| `wpe.remove_blob_shadow(entity)` | Removes the blob shadow. |
 
 `scenes/water.scene` is a shallow lagoon to wade through: `meshes/water.glb` with waves and a slow scroll. Calm the water as a storm passes:
 

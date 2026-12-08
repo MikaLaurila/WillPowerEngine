@@ -18,8 +18,9 @@ enum {
     WPE__V_DISTANCE = 19, /* 1: view distance (fog) */
     WPE__V_SUN_TS = 20,   /* 3: sun direction in tangent space (normal-mapped only) */
     WPE__V_HALF_TS = 23,  /* 3: sun half vector in tangent space (normal-mapped only) */
-    WPE__V_WORLD_Y = 26,  /* 1: world height (height fog) */
-    WPE__V_CLIP = 27,     /* 3: signed distances to the clip planes (scaled; only their signs matter) */
+    WPE__V_WORLD = 26,    /* 3: world position (x, z: blob shadows; y: those and height fog) */
+    WPE__V_WORLD_Y = WPE__V_WORLD + 1,
+    WPE__V_CLIP = 29, /* 3: signed distances to the clip planes (scaled; only their signs matter) */
     WPE__V_COUNT = WPE__V_CLIP + WPE_MAX_CLIP_PLANES,
     /* The depth programs use UV0..COLOR, then the clip distances. */
     WPE__V_DEPTH_CLIP = WPE__V_COLOR + 4,
@@ -234,7 +235,9 @@ static void wpe__material_vs(const void* uniforms, const void* vertex, WPE_Vec4*
 
     const WPE_Vec3 to_camera = wpe_vec3_sub(u->camera_position, world_position);
     out[WPE__V_DISTANCE] = wpe_vec3_length(to_camera);
+    out[WPE__V_WORLD + 0] = world_position.x;
     out[WPE__V_WORLD_Y] = world_position.y;
+    out[WPE__V_WORLD + 2] = world_position.z;
 
     if (u->sun_shadow) {
         const WPE_Vec3 s = wpe_mat4_transform_point(&u->shadow_matrix, world_position);
@@ -477,6 +480,31 @@ WPE_Vec3 wpe_fog_apply(const WPE_FogParams* fog, WPE_Vec3 color, float distance,
     return color;
 }
 
+float wpe_blob_shadow_amount(const WPE_BlobShadowUniforms* b, WPE_Vec3 p) {
+    const float below = b->position.y - p.y;
+    /* Surfaces a little above the point (a slope rising beside the feet) take it too. */
+    if (below < -0.5f * b->radius || !(below < b->reach)) return 0.0f;
+    const float depth = fmaxf(below, 0.0f) / b->reach; /* 0 right below, 1 where it ends. */
+    const float radius = b->radius * (1.0f - fminf(fmaxf(b->shrink, 0.0f), 1.0f) * depth);
+    const float dx = p.x - b->position.x, dz = p.z - b->position.z;
+    const float distance_sq = dx * dx + dz * dz;
+    if (!(distance_sq < radius * radius)) return 0.0f;
+    const float distance = sqrtf(distance_sq);
+    const float inner = radius * (1.0f - fminf(fmaxf(b->softness, 0.0f), 1.0f));
+    float edge = distance <= inner ? 1.0f : (radius - distance) / (radius - inner);
+    edge = edge * edge * (3.0f - 2.0f * edge); /* Smoothstep. */
+    return fminf(fmaxf(b->opacity, 0.0f), 1.0f) * (1.0f - depth) * edge;
+}
+
+/* The darkest blob shadow over a pixel (0: none). */
+static float wpe__blob_shade(const WPE_MaterialUniforms* u, const float* v) {
+    float shade = 0.0f;
+    const WPE_Vec3 p = wpe_vec3(v[WPE__V_WORLD], v[WPE__V_WORLD_Y], v[WPE__V_WORLD + 2]);
+    for (uint32_t i = 0; i < u->blob_shadow_count; ++i)
+        shade = fmaxf(shade, wpe_blob_shadow_amount(&u->blob_shadows[i], p));
+    return shade;
+}
+
 static bool wpe__material_fs(const void* uniforms, const WPE_FragmentInput* in, WPE_Vec4* out_color) {
     const WPE_MaterialUniforms* u = uniforms;
     const WPE_Material* m = u->material;
@@ -568,6 +596,7 @@ static bool wpe__material_fs(const void* uniforms, const WPE_FragmentInput* in, 
         }
     }
 
+    if (u->blob_shadow_count > 0) color = wpe_vec3_scale(color, 1.0f - wpe__blob_shade(u, v));
     const WPE_Vec4 emissive_tex = wpe__sample_ref(u, &m->emissive_texture, in, one);
     for (int i = 0; i < 3; ++i)
         color.v[i] += m->emissive_factor.v[i] * emissive_tex.v[i];

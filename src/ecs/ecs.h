@@ -96,9 +96,11 @@ enum WPE_BuiltinComponent {
     WPE_COMP_NET_IDENTITY = 27, /* Networked entities (engine/replication.h). */
     WPE_COMP_NAV_AGENT = 28,    /* Navigation agents and obstacles (navigation/nav_agents.h). */
     WPE_COMP_NAV_OBSTACLE = 29,
-    WPE_COMP_TEXT_INPUT = 30, /* UI text fields (ui/ui.h). */
-    WPE_COMP_ENV_ZONE = 31,   /* Environment zones (graphics/env_zone.h). */
-    WPE_COMP_USER_FIRST = 32,
+    WPE_COMP_TEXT_INPUT = 30,  /* UI text fields (ui/ui.h). */
+    WPE_COMP_ENV_ZONE = 31,    /* Environment zones (graphics/env_zone.h). */
+    WPE_COMP_BLOB_SHADOW = 32, /* Round shadows dropped under things (graphics/graphics.h). */
+    /* Was 32 until blob shadows; raised to leave room for more built-ins. */
+    WPE_COMP_USER_FIRST = 48,
 };
 
 /** Bit for a component type in a WPE_EcsQuery mask. */

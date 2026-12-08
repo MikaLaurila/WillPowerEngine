@@ -5,6 +5,13 @@ All notable changes to WillPowerEngine are recorded here. Backward-incompatible 
 ## [Unreleased]
 
 ### Added
+- Blob shadows: the `blob_shadow` component drops a soft round shadow straight down from an entity (`radius`,
+  `opacity`, `reach`, `softness`, `shrink`, `offset`) onto every mesh below it that receives shadows, shrinking and
+  fading as the ground falls away, so a jump shows where it will land. Scripts: `wpe.set_blob_shadow`,
+  `get_blob_shadow`, `remove_blob_shadow`; the editor adds it like any component. C: `WPE_BlobShadow`.
+
+### Changed
+- `WPE_COMP_USER_FIRST` is now 48 (was 32): blob shadows took id 32. C code with its own components moves up.
 - `.prim` boxes: `faces` colors single faces (`front`, `back`, `left`, `right`, `top`, `bottom`, or `sides`
   for the four upright ones), with an optional `top`-to-`bottom` gradient on upright faces, multiplying the
   color and texture. For side-view ground whose camera-facing front darkens from the lip down.

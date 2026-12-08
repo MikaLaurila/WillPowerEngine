@@ -22,6 +22,7 @@
  *   they were lately (wpe_trail_update()), drawn by wpe_scene_render() through the billboard shader.
  * - WPE_COMP_SLASH (WPE_Slash): a slash sweeping along a Bezier curve (wpe_slash_update()), drawn by
  *   wpe_scene_render() as a camera-facing ribbon, thin at both ends.
+ * - WPE_COMP_BLOB_SHADOW (WPE_BlobShadow): a round shadow on whatever is below the entity.
  * - WPE_COMP_WATER (WPE_Water): makes the entity's mesh a retro water surface: its vertices bob on two
  * crossing waves in world space and brighten and darken as they pass (wpe_surface_update() moves them).
  *
@@ -469,6 +470,26 @@ typedef struct WPE_Water {
 WPE_Water wpe_water_default(void);
 
 /**
+ * A round shadow dropped straight down from a point of the entity (its origin plus `offset`, in the entity's
+ * space), darkening every mesh below it that receives shadows, except the entity's own (and its children's):
+ * it shows where something stands or will land, which a side view hides. It shrinks (by `shrink`) and fades
+ * out as the ground falls away, gone `reach` meters down. Surfaces up to half the radius above the point (a
+ * slope rising beside the feet) take it too. Billboards and particles don't.
+ */
+typedef struct WPE_BlobShadow {
+    float radius;    /* Meters, on the ground right below. */
+    float opacity;   /* 0..1: how dark its middle gets right below. */
+    float reach;     /* Meters down it reaches (> 0). */
+    float softness;  /* 0..1: the share of the radius over which its edge fades (0: a hard edge). */
+    float shrink;    /* 0..1: the share of the radius gone at `reach` (0: the same size all the way down). */
+    WPE_Vec3 offset; /* Where it drops from, in the entity's space. */
+} WPE_BlobShadow;
+
+/** @return Radius 0.4 m, opacity 0.5, reach 8 m, softness 0.5, shrink 0.5, from the origin. @thread_safety
+ * Any thread */
+WPE_BlobShadow wpe_blob_shadow_default(void);
+
+/**
  * Animates surfaces: moves every mesh's uv_offset by its uv_scroll and advances every water's waves.
  *
  * @thread_safety Thread owning the world
@@ -504,9 +525,9 @@ WPE_Light wpe_light_default(WPE_LightType type);
 
 /**
  * Registers WPE_COMP_MESH, WPE_COMP_CAMERA, WPE_COMP_LIGHT, WPE_COMP_ANIMATOR, WPE_COMP_BILLBOARD and
- * WPE_COMP_PARTICLES, WPE_COMP_TRAIL, WPE_COMP_SLASH, WPE_COMP_WATER, WPE_COMP_ANIM_STATES and
- * WPE_COMP_ENV_ZONE (graphics/env_zone.h). Scene components
- * must be registered too (wpe_scene_register_components()).
+ * WPE_COMP_PARTICLES, WPE_COMP_TRAIL, WPE_COMP_SLASH, WPE_COMP_WATER, WPE_COMP_BLOB_SHADOW,
+ * WPE_COMP_ANIM_STATES and WPE_COMP_ENV_ZONE (graphics/env_zone.h). Scene components must be registered too
+ * (wpe_scene_register_components()).
  *
  * @param assets Borrowed; must outlive the world (component hooks release model references).
  * @return WPE_RESULT_OK, WPE_RESULT_ERROR_NULL_ARG or a registration error.
