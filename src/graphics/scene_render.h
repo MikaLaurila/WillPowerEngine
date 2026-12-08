@@ -158,6 +158,22 @@ typedef struct WPE_SceneRenderStats {
 
 typedef struct WPE_SceneRenderer WPE_SceneRenderer;
 
+/* Split screen: up to this many views, each a camera and the part of the screen it fills. */
+#define WPE_MAX_SCREEN_VIEWS 4u
+
+typedef struct WPE_ScreenView {
+    WPE_Entity camera;
+    float x, y, width, height; /* Fractions of the screen from its top-left, 0..1. */
+} WPE_ScreenView;
+
+/**
+ * @return The view's rectangle on a `width` x `height` screen, in pixels. Edges round the same way for every
+ *         view, so views sharing an edge meet without a gap or an overlap; at least 1x1 and inside the
+ *         screen (all zeros for NULL or an empty screen).
+ * @thread_safety Any thread
+ */
+WPE_Viewport wpe_screen_view_pixels(const WPE_ScreenView* view, uint32_t width, uint32_t height);
+
 /**
  * @return Defaults: dim ambient, no fog, 1024 shadows over 30 units, culling on, subdivision of
  *         edges longer than 24 pixels (3 levels), a default sun when the world has no lights.

@@ -2435,6 +2435,22 @@ static int wpe__api_input_device(lua_State* L) {
     return 2;
 }
 
+/* Who the keyboard and mouse belong to (split screen with one pad: the keyboard for player 2). */
+static int wpe__api_set_keyboard_player(lua_State* L) {
+    WPE_Input* input = wpe__input(L);
+    const uint32_t player = wpe__check_player(L, 1);
+    WPE_InputSettings settings = wpe_input_settings(input);
+    settings.keyboard_player = player;
+    if (wpe_input_set_settings(input, &settings) != WPE_RESULT_OK)
+        luaL_errorL(L, "wpe.set_keyboard_player: the input settings refused player %u", player + 1);
+    return 0;
+}
+
+static int wpe__api_get_keyboard_player(lua_State* L) {
+    lua_pushnumber(L, (double)wpe_input_settings(wpe__input(L)).keyboard_player + 1.0);
+    return 1;
+}
+
 static int wpe__api_action_prompt(lua_State* L) {
     WPE_Input* input = wpe__input(L);
     const WPE_InputAction action = wpe__check_action(L, input, 1);
@@ -4538,6 +4554,82 @@ static int wpe__api_set_env_zone_focus(lua_State* L) {
     return 0;
 }
 
+/* Split screen: {{camera = entity, x, y, width, height}, ...} (fractions of the screen), nil or {}: one
+ * camera. Every view is checked before any changes. */
+static int wpe__api_set_views(lua_State* L) {
+    WPE_ScriptHost* host = wpe__script_host_from(L);
+    const WPE_ScriptApp* app = wpe__app(L, host->app.screen_views != NULL, "set_views");
+    WPE_ScreenView views[WPE_MAX_SCREEN_VIEWS];
+    uint32_t count = 0;
+    if (!lua_isnoneornil(L, 1)) {
+        luaL_checktype(L, 1, LUA_TTABLE);
+        const int length = lua_objlen(L, 1);
+        if (length > (int)WPE_MAX_SCREEN_VIEWS)
+            luaL_errorL(L, "wpe.set_views: %d views; at most %u", length, WPE_MAX_SCREEN_VIEWS);
+        for (int i = 1; i <= length; ++i) {
+            lua_rawgeti(L, 1, i);
+            if (!lua_istable(L, -1)) luaL_errorL(L, "wpe.set_views: view %d is not a table", i);
+            const int view = lua_gettop(L);
+            lua_getfield(L, view, "camera");
+            const WPE_Entity camera = wpe__check_entity(L, -1);
+            lua_pop(L, 1);
+            if (!wpe_ecs_has_component(host->ecs, camera, WPE_COMP_CAMERA))
+                luaL_errorL(L, "wpe.set_views: view %d's entity 0x%08x has no camera", i, camera);
+            const float x = wpe__field_ranged(L, view, "set_views", "x", 0.0f, 1.0f, 0.0f);
+            const float y = wpe__field_ranged(L, view, "set_views", "y", 0.0f, 1.0f, 0.0f);
+            const float width = wpe__field_ranged(L, view, "set_views", "width", 0.0f, 1.0f, 1.0f);
+            const float height = wpe__field_ranged(L, view, "set_views", "height", 0.0f, 1.0f, 1.0f);
+            if (!(width > 0.0f && height > 0.0f) || x + width > 1.0001f || y + height > 1.0001f)
+                luaL_errorL(L, "wpe.set_views: view %d must have a size and fit on the screen", i);
+            views[count++] =
+                (WPE_ScreenView){.camera = camera, .x = x, .y = y, .width = width, .height = height};
+            lua_pop(L, 1);
+        }
+    }
+    uint32_t* out_count = NULL;
+    WPE_ScreenView* target = app->screen_views(app->user_data, &out_count);
+    if (count > 0) memcpy(target, views, count * sizeof *views);
+    *out_count = count;
+    return 0;
+}
+
+/* The split-screen views, with each one's rectangle in pixels too (for drawing its HUD); {} when one camera
+ * fills the screen. */
+static int wpe__api_get_views(lua_State* L) {
+    WPE_ScriptHost* host = wpe__script_host_from(L);
+    const WPE_ScriptApp* app =
+        wpe__app(L, host->app.screen_views != NULL && host->app.screen_size != NULL, "get_views");
+    uint32_t* count = NULL;
+    const WPE_ScreenView* views = app->screen_views(app->user_data, &count);
+    uint32_t width = 0, height = 0;
+    app->screen_size(app->user_data, &width, &height);
+    lua_createtable(L, (int)*count, 0);
+    for (uint32_t i = 0; i < *count; ++i) {
+        const WPE_Viewport pixels = wpe_screen_view_pixels(&views[i], width, height);
+        lua_createtable(L, 0, 9);
+        lua_pushnumber(L, (double)views[i].camera);
+        lua_setfield(L, -2, "camera");
+        lua_pushnumber(L, (double)views[i].x);
+        lua_setfield(L, -2, "x");
+        lua_pushnumber(L, (double)views[i].y);
+        lua_setfield(L, -2, "y");
+        lua_pushnumber(L, (double)views[i].width);
+        lua_setfield(L, -2, "width");
+        lua_pushnumber(L, (double)views[i].height);
+        lua_setfield(L, -2, "height");
+        lua_pushnumber(L, (double)pixels.x);
+        lua_setfield(L, -2, "pixel_x");
+        lua_pushnumber(L, (double)pixels.y);
+        lua_setfield(L, -2, "pixel_y");
+        lua_pushnumber(L, (double)pixels.width);
+        lua_setfield(L, -2, "pixel_width");
+        lua_pushnumber(L, (double)pixels.height);
+        lua_setfield(L, -2, "pixel_height");
+        lua_rawseti(L, -2, (int)i + 1);
+    }
+    return 1;
+}
+
 static int wpe__api_get_env_zone_focus(lua_State* L) {
     const WPE_Entity focus = *wpe__zone_focus(L, "get_env_zone_focus");
     if (focus == WPE_ENTITY_NULL) {
@@ -4923,6 +5015,8 @@ static const luaL_Reg wpe__api[] = {
     {"get_env_zone", wpe__api_get_env_zone},
     {"set_env_zone_focus", wpe__api_set_env_zone_focus},
     {"get_env_zone_focus", wpe__api_get_env_zone_focus},
+    {"set_views", wpe__api_set_views},
+    {"get_views", wpe__api_get_views},
     {"remove_water", wpe__api_remove_water},
     {"set_blob_shadow", wpe__api_set_blob_shadow},
     {"get_blob_shadow", wpe__api_get_blob_shadow},
@@ -5024,6 +5118,8 @@ static const luaL_Reg wpe__api[] = {
     {"stop_listening", wpe__api_stop_listening},
     {"is_listening", wpe__api_is_listening},
     {"input_device", wpe__api_input_device},
+    {"set_keyboard_player", wpe__api_set_keyboard_player},
+    {"get_keyboard_player", wpe__api_get_keyboard_player},
     {"action_prompt", wpe__api_action_prompt},
     {"binding_label", wpe__api_binding_label},
     {"load_scene", wpe__api_load_scene},

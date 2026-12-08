@@ -41,6 +41,23 @@ typedef struct wpe__MeshInstance {
     bool capped; /* Clipped with a cap color: back faces drawn too. */
 } wpe__MeshInstance;
 
+/* A view's edge at fraction `f` of `size` pixels. */
+static uint32_t wpe__view_edge(float f, uint32_t size) {
+    const float clamped = f > 0.0f ? (f < 1.0f ? f : 1.0f) : 0.0f; /* (NaN: 0.) */
+    return (uint32_t)lroundf(clamped * (float)size);
+}
+
+WPE_Viewport wpe_screen_view_pixels(const WPE_ScreenView* view, uint32_t width, uint32_t height) {
+    if (!view || width == 0 || height == 0) return (WPE_Viewport){0};
+    uint32_t x0 = wpe__view_edge(view->x, width), x1 = wpe__view_edge(view->x + view->width, width);
+    uint32_t y0 = wpe__view_edge(view->y, height), y1 = wpe__view_edge(view->y + view->height, height);
+    x0 = x0 < width ? x0 : width - 1;
+    y0 = y0 < height ? y0 : height - 1;
+    x1 = x1 > x0 ? x1 : x0 + 1;
+    y1 = y1 > y0 ? y1 : y0 + 1;
+    return (WPE_Viewport){.x = x0, .y = y0, .width = x1 - x0, .height = y1 - y0};
+}
+
 WPE_SceneRenderSettings wpe_scene_render_settings_default(void) {
     return (WPE_SceneRenderSettings){
         .ambient = wpe_vec3(0.25f, 0.26f, 0.30f),
@@ -1128,8 +1145,9 @@ WPE_Result wpe_scene_render(WPE_SceneRenderer* sr, WPE_Renderer* renderer, const
     wpe_arena_reset(&sr->frame);
     sr->has_shadow = false;
 
-    const WPE_Framebuffer* fb = wpe_renderer_framebuffer(renderer);
-    const float aspect = (float)fb->width / (float)fb->height;
+    const WPE_Viewport viewport =
+        wpe_renderer_viewport(renderer); /* (A split-screen view's, or all of it.) */
+    const float aspect = (float)viewport.width / (float)viewport.height;
     WPE_Mat4 view, projection;
     if (!wpe_scene_camera_matrices(ecs, camera, aspect, &view, &projection)) {
         wpe_log_error("entity 0x%08x is not a valid camera (needs Transform and a valid Camera)", camera);

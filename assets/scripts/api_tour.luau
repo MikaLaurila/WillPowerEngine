@@ -391,6 +391,16 @@ function Tour:on_start()
 	assert(wpe.get_env_zone_focus() == e and not pcall(wpe.set_env_zone_focus, "hero"))
 	wpe.set_env_zone_focus(nil)
 	assert(wpe.get_env_zone_focus() == nil)
+	-- Split screen: two views (here both from the scene's camera), then one camera again.
+	local split_camera = wpe.get_camera()
+	if split_camera then
+		wpe.set_views({ { camera = split_camera, width = 0.5 }, { camera = split_camera, x = 0.5, width = 0.5 } })
+		local views = wpe.get_views()
+		assert(#views == 2 and views[2].pixel_x > 0 and views[1].pixel_width + views[2].pixel_width == wpe.screen_size())
+		assert(not pcall(wpe.set_views, { { camera = e } }) and #wpe.get_views() == 2)
+		wpe.set_views(nil)
+	end
+	assert(#wpe.get_views() == 0)
 	-- Animated textures and retro water. An instantiated model is a tree: the UV functions reach its meshes.
 	local pool = wpe.instantiate("box")
 	assert(wpe.get_uv_scroll(pool) == 0 and wpe.get_uv_offset(pool) == 0)
@@ -636,6 +646,11 @@ function Tour:on_start()
 	assert(not pcall(wpe.set_bindings, "jump", { { button = "k" } }))
 	assert(not pcall(wpe.set_bindings, "jump", { { key = "k", range = "positive" } })) -- axes only
 	assert(wpe.get_bindings("jump")[1].key == "k") -- a failed call changes nothing
+	-- The keyboard can change hands (split screen); this test scene's is player 1's.
+	assert(wpe.get_keyboard_player() == 1)
+	wpe.set_keyboard_player(2)
+	assert(wpe.get_keyboard_player() == 2 and not pcall(wpe.set_keyboard_player, 5))
+	wpe.set_keyboard_player(1)
 	if wpe.input_device(4) == "keyboard" then -- player 4 has no pad (normally): keyboard prompts
 		local label, binding = wpe.action_prompt("jump", 4)
 		assert(label == "K" and binding.key == "k")

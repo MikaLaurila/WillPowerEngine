@@ -34,6 +34,7 @@
 
 typedef struct wpe__Draw {
     WPE_DrawDesc desc;     /* desc.uniforms points at the frame arena copy. */
+    WPE_Viewport viewport; /* The renderer's when it was submitted. */
     uint32_t submit_index; /* Tie-breaker that makes the key sort stable. */
     uint32_t triangle_count;
     uint32_t vertex_base; /* Index of this draw's first vertex in the shaded vertex arrays. */
@@ -101,6 +102,7 @@ struct WPE_Renderer {
 
     bool recording;
     WPE_ClearDesc clear;
+    WPE_Viewport viewport; /* For draws submitted from now on (wpe_renderer_set_viewport). */
     WPE_Arena frame_arena;
 
     wpe__Draw* draws; /* Submission order; grows across frames. */

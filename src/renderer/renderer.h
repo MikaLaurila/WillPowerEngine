@@ -250,8 +250,13 @@ void wpe_renderer_destroy(WPE_Renderer* renderer);
  */
 WPE_Result wpe_renderer_resize(WPE_Renderer* renderer, uint32_t width, uint32_t height);
 
+/* A rectangle of the framebuffer, in pixels from the top-left. */
+typedef struct WPE_Viewport {
+    uint32_t x, y, width, height;
+} WPE_Viewport;
+
 /**
- * Starts recording a frame.
+ * Starts recording a frame. The viewport is the whole framebuffer again.
  *
  * @param clear Optional clears applied before any draw (NULL = keep previous contents).
  * @return WPE_RESULT_OK, WPE_RESULT_ERROR_NULL_ARG or WPE_RESULT_ERROR_INVALID_STATE (already
@@ -271,6 +276,25 @@ WPE_Result wpe_renderer_begin_frame(WPE_Renderer* renderer, const WPE_ClearDesc*
  * @thread_safety Owning thread
  */
 WPE_Result wpe_renderer_submit(WPE_Renderer* renderer, const WPE_DrawDesc* draw);
+
+/**
+ * Sets the viewport of the draws submitted after it (until the next call or the end of the frame): their clip
+ * space maps onto this rectangle instead of the whole framebuffer, and they touch only pixels inside it (a
+ * draw's scissor limits it further). Split-screen views use one each; the clears stay whole-frame.
+ *
+ * @return WPE_RESULT_OK; WPE_RESULT_ERROR_NULL_ARG; WPE_RESULT_ERROR_INVALID_STATE outside a frame;
+ *         WPE_RESULT_ERROR_INVALID_ARG for an empty rectangle or one reaching outside the framebuffer (an
+ *         ERROR is logged, the viewport stays).
+ *
+ * @thread_safety Owning thread
+ */
+WPE_Result wpe_renderer_set_viewport(WPE_Renderer* renderer, WPE_Viewport viewport);
+
+/**
+ * @return The viewport draws are submitted with now: the whole framebuffer unless wpe_renderer_set_viewport()
+ *         changed it in this frame (all zeros for NULL). @thread_safety Owning thread
+ */
+WPE_Viewport wpe_renderer_viewport(const WPE_Renderer* renderer);
 
 /**
  * Executes all recorded draws into the framebuffer and ends the frame.

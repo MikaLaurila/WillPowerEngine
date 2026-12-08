@@ -57,8 +57,12 @@ struct WPE_Engine {
     WPE_ProjectSettings project;
     WPE_JobSystem* jobs;
     WPE_Renderer* renderer;
-    WPE_Window* window; /* NULL when headless. */
-    WPE_SceneRenderer* scene_renderer;
+    WPE_Window* window;                         /* NULL when headless. */
+    WPE_SceneRenderer* scene_renderer;          /* (The first view's.) */
+    WPE_ScreenView views[WPE_MAX_SCREEN_VIEWS]; /* Split screen (wpe_engine_set_views)... */
+    uint32_t view_count;                        /* ...0: the camera fills the screen. */
+    WPE_SceneRenderer*
+        view_renderers[WPE_MAX_SCREEN_VIEWS - 1]; /* The other views' (made when first used). */
     WPE_PostChain* postfx;
     WPE_Draw2D* draw2d;
     WPE_DebugLines* debug_lines;
@@ -483,6 +487,11 @@ static WPE_SceneRenderSettings* wpe__app_render_settings(void* user_data) {
 static WPE_Entity* wpe__app_env_zone_focus(void* user_data) {
     return &((WPE_Engine*)user_data)->zone_focus;
 }
+static WPE_ScreenView* wpe__app_screen_views(void* user_data, uint32_t** out_count) {
+    WPE_Engine* engine = user_data;
+    *out_count = &engine->view_count;
+    return engine->views;
+}
 static char* wpe__app_color_grade(void* user_data, float** out_strength) {
     WPE_Engine* engine = user_data;
     *out_strength = &engine->environment.grade_strength;
@@ -665,6 +674,7 @@ static WPE_Result wpe__create_world(WPE_Engine* engine, const WPE_EngineDesc* de
                                    .render_settings = wpe__app_render_settings,
                                    .color_grade = wpe__app_color_grade,
                                    .env_zone_focus = wpe__app_env_zone_focus,
+                                   .screen_views = wpe__app_screen_views,
                                    .game_feel = wpe__app_game_feel,
                                    .capture_screen = wpe__app_capture_screen,
                                    .save_bindings = wpe__app_save_bindings,
@@ -785,6 +795,8 @@ void wpe_engine_destroy(WPE_Engine* engine) {
     wpe_postfx_destroy(engine->postfx);
     wpe_color_grader_destroy(engine->grader);
     wpe_scene_renderer_destroy(engine->scene_renderer);
+    for (uint32_t i = 0; i < WPE_MAX_SCREEN_VIEWS - 1; ++i)
+        wpe_scene_renderer_destroy(engine->view_renderers[i]);
     wpe_window_destroy(engine->window);
     wpe_renderer_destroy(engine->renderer);
     wpe_jobs_destroy(engine->jobs);
@@ -818,9 +830,15 @@ WPE_Result wpe_engine_load_scene_text(WPE_Engine* engine, const char* text, size
     engine->scene_name[0] = '\0';            /* Set with it, or by wpe_engine_set_scene_name(). */
     wpe_engine_invalidate_nav_grid(engine);  /* The next scene has its own level. */
     wpe_input_stop_listening(engine->input); /* Whoever listened for a binding is gone. */
+    WPE_InputSettings input_settings = wpe_input_settings(engine->input); /* (wpe.set_keyboard_player) */
+    if (input_settings.keyboard_player != engine->project.input.keyboard_player) {
+        input_settings.keyboard_player = engine->project.input.keyboard_player;
+        (void)wpe_input_set_settings(engine->input, &input_settings); /* (Valid: it was the project's.) */
+    }
     WPE_Result result = wpe_scene_clear(engine->ecs);
     engine->camera = WPE_ENTITY_NULL;
     engine->zone_focus = WPE_ENTITY_NULL;
+    engine->view_count = 0; /* (The cameras were the old scene's.) */
     engine->look_wind_valid = false;
     engine->environment = wpe_scene_environment_default();
     wpe_game_feel_reset(&engine->feel, NULL); /* The world is gone: nothing to restore. */
@@ -1573,13 +1591,14 @@ static WPE_Result wpe__draw_debug(WPE_Engine* engine, WPE_Entity camera) {
     const WPE_EngineDebugDraw* debug = &engine->debug_draw;
     if (!debug->physics && !debug->grid && !debug->navigation && !debug->extra_lines) return WPE_RESULT_OK;
     const WPE_NavGrid* nav = debug->navigation ? wpe_engine_nav_grid(engine) : NULL;
-    const WPE_Framebuffer* fb = wpe_renderer_framebuffer(engine->renderer);
+    const WPE_Viewport viewport =
+        wpe_renderer_viewport(engine->renderer); /* (A split view's, or all of it.) */
     WPE_Mat4 view, projection;
-    if (!wpe_scene_camera_matrices(engine->ecs, camera, (float)fb->width / (float)fb->height, &view,
+    if (!wpe_scene_camera_matrices(engine->ecs, camera, (float)viewport.width / (float)viewport.height, &view,
                                    &projection))
         return WPE_RESULT_OK;
     const WPE_Mat4 view_projection = wpe_mat4_mul(&projection, &view);
-    wpe_debug_lines_begin(engine->debug_lines, &view_projection, fb->width, fb->height, 1.0f);
+    wpe_debug_lines_begin(engine->debug_lines, &view_projection, viewport.width, viewport.height, 1.0f);
     if (debug->grid) {
         WPE_Mat4 world;
         if (wpe_scene_compute_world_matrix(engine->ecs, camera, &world))
@@ -1629,8 +1648,10 @@ static void wpe__resolve_grade(WPE_Engine* engine) {
 }
 
 /* The scene's look where the camera (or the zone focus) is: the environment with the zones around it blended
- * over it, the grade they make together (NULL: none) and their heat haze (strength 0: none). */
-static const WPE_ColorLut* wpe__current_look(WPE_Engine* engine, WPE_Entity camera,
+ * over it, the grade they make together (NULL: none) and their heat haze (strength 0: none). Only the `main`
+ * view's (the first) makes the grade and sets the wind and clouds the simulation follows; the others' return
+ * NULL and change nothing. */
+static const WPE_ColorLut* wpe__current_look(WPE_Engine* engine, WPE_Entity camera, bool main,
                                              WPE_SceneRenderSettings* out_render, WPE_Vec3* out_clear,
                                              WPE_HeatHazeParams* out_haze) {
     wpe__resolve_grade(engine);
@@ -1645,6 +1666,7 @@ static const WPE_ColorLut* wpe__current_look(WPE_Engine* engine, WPE_Entity came
     if (t && wpe_ecs_component_count(engine->ecs, WPE_COMP_ENV_ZONE) > 0)
         (void)wpe_env_zones_blend(engine->ecs, wpe_vec3(t->world.m[3][0], t->world.m[3][1], t->world.m[3][2]),
                                   out_render, out_clear, &grade, out_haze);
+    if (!main) return NULL;
     engine->look_wind = out_render->wind;
     engine->look_cloud_speed = out_render->sky.clouds.speed;
     engine->look_wind_valid = true;
@@ -1779,13 +1801,47 @@ static double wpe__ms_since(double* mark) {
     return ms;
 }
 
+/* The scene renderer of view `index` (each has its own frame data and shadow map), made when first needed;
+ * NULL when it can't be (logged). */
+static WPE_SceneRenderer* wpe__view_renderer(WPE_Engine* engine, uint32_t index) {
+    if (index == 0) return engine->scene_renderer;
+    WPE_SceneRenderer** slot = &engine->view_renderers[index - 1];
+    if (!*slot && wpe_scene_renderer_create(slot) != WPE_RESULT_OK) {
+        wpe_log_error("cannot make the renderer of split-screen view %u", index + 1);
+        *slot = NULL;
+    }
+    return *slot;
+}
+
+/* The views to draw: the split-screen views whose cameras are there, or `camera` filling the screen (none
+ * without a camera). Returns how many; *out_split tells the split views apart from the plain one. */
+static uint32_t wpe__live_views(const WPE_Engine* engine, WPE_Entity camera,
+                                WPE_ScreenView out[WPE_MAX_SCREEN_VIEWS], bool* out_split) {
+    *out_split = false;
+    if (camera == WPE_ENTITY_NULL) return 0;
+    uint32_t count = 0;
+    for (uint32_t i = 0; i < engine->view_count; ++i)
+        if (wpe_ecs_has_component(engine->ecs, engine->views[i].camera, WPE_COMP_CAMERA))
+            out[count++] = engine->views[i];
+    if (count > 0) {
+        *out_split = true;
+        return count;
+    }
+    out[0] = (WPE_ScreenView){.camera = camera, .width = 1.0f, .height = 1.0f};
+    return 1;
+}
+
 static WPE_Result wpe__render(WPE_Engine* engine, WPE_Entity camera) {
     wpe__resolve_sky(engine);
     const WPE_SceneEnvironment* env = &engine->environment;
+    WPE_ScreenView views[WPE_MAX_SCREEN_VIEWS];
+    bool split;
+    const uint32_t view_count = wpe__live_views(engine, camera, views, &split);
+    if (view_count > 0) camera = views[0].camera; /* (Post effects and overlays go by the first view's.) */
     WPE_SceneRenderSettings render;
     WPE_Vec3 clear_color;
     WPE_HeatHazeParams haze;
-    WPE_ColorLutParams grade = {.lut = wpe__current_look(engine, camera, &render, &clear_color, &haze),
+    WPE_ColorLutParams grade = {.lut = wpe__current_look(engine, camera, true, &render, &clear_color, &haze),
                                 .strength = 1.0f};
     const WPE_Color clear = wpe_color_rgba8(wpe__channel(clear_color.x), wpe__channel(clear_color.y),
                                             wpe__channel(clear_color.z), 255);
@@ -1794,9 +1850,26 @@ static WPE_Result wpe__render(WPE_Engine* engine, WPE_Entity camera) {
         &(WPE_ClearDesc){.clear_color = true, .color = clear, .clear_depth = true, .depth = 1.0f});
     if (result != WPE_RESULT_OK) return result;
     double mark = wpe_platform_time_seconds();
-    if (camera != WPE_ENTITY_NULL)
-        result =
-            wpe_scene_render(engine->scene_renderer, engine->renderer, engine->ecs, camera, &render, NULL);
+    const WPE_Framebuffer* frame = wpe_renderer_framebuffer(engine->renderer);
+    for (uint32_t i = 0; i < view_count && result == WPE_RESULT_OK; ++i) {
+        /* Each split view in its own rectangle, with the look of the zones round its own camera. */
+        WPE_SceneRenderSettings view_render = render;
+        if (split) {
+            result = wpe_renderer_set_viewport(
+                engine->renderer, wpe_screen_view_pixels(&views[i], frame->width, frame->height));
+            if (i > 0) {
+                WPE_Vec3 view_clear;
+                WPE_HeatHazeParams view_haze;
+                (void)wpe__current_look(engine, views[i].camera, false, &view_render, &view_clear,
+                                        &view_haze);
+            }
+        }
+        WPE_SceneRenderer* scene_renderer = wpe__view_renderer(engine, i);
+        if (result == WPE_RESULT_OK && !scene_renderer) result = WPE_RESULT_ERROR_OUT_OF_MEMORY;
+        if (result == WPE_RESULT_OK)
+            result = wpe_scene_render(scene_renderer, engine->renderer, engine->ecs, views[i].camera,
+                                      &view_render, NULL);
+    }
     const WPE_Result ended = wpe_renderer_end_frame(engine->renderer);
     if (result == WPE_RESULT_OK) result = ended;
     engine->stats.scene = wpe_renderer_stats(engine->renderer); /* Before the overlay frame resets them. */
@@ -1814,8 +1887,9 @@ static WPE_Result wpe__render(WPE_Engine* engine, WPE_Entity camera) {
         const WPE_Framebuffer* fb = wpe_renderer_framebuffer(engine->renderer);
         WPE_Mat4 view, projection;
         uint32_t count = 0;
-        if (wpe_scene_camera_matrices(engine->ecs, camera, (float)fb->width / (float)fb->height, &view,
-                                      &projection)) {
+        /* (Slashes' distortions are placed on the whole screen: not in split screen.) */
+        if (!split && wpe_scene_camera_matrices(engine->ecs, camera, (float)fb->width / (float)fb->height,
+                                                &view, &projection)) {
             const WPE_Mat4 view_projection = wpe_mat4_mul(&projection, &view);
             count = wpe_slash_distortions(engine->ecs, &view_projection, fb->width, fb->height, distortions,
                                           points, WPE__SLASH_DISTORTIONS);
@@ -1834,7 +1908,15 @@ static WPE_Result wpe__render(WPE_Engine* engine, WPE_Entity camera) {
     /* Debug overlays, the UI and script 2D drawing go on top, untouched by post-processing. */
     if (result == WPE_RESULT_OK) result = wpe_renderer_begin_frame(engine->renderer, &(WPE_ClearDesc){0});
     if (result == WPE_RESULT_OK) {
-        if (camera != WPE_ENTITY_NULL) result = wpe__draw_debug(engine, camera);
+        for (uint32_t i = 0; i < view_count && result == WPE_RESULT_OK; ++i) {
+            if (split)
+                result = wpe_renderer_set_viewport(
+                    engine->renderer, wpe_screen_view_pixels(&views[i], frame->width, frame->height));
+            if (result == WPE_RESULT_OK) result = wpe__draw_debug(engine, views[i].camera);
+        }
+        if (result == WPE_RESULT_OK && split) /* The UI and the 2D drawing cover the whole screen. */
+            result = wpe_renderer_set_viewport(
+                engine->renderer, (WPE_Viewport){.width = frame->width, .height = frame->height});
         if (result == WPE_RESULT_OK && engine->draw_ui) result = wpe_ui_draw(engine->ui, engine->renderer);
         wpe__draw_net_stats(engine);
         if (engine->debug_draw.profiler) /* The last frame's numbers (this one is still running). */
@@ -2075,6 +2157,25 @@ WPE_Renderer* wpe_engine_renderer(const WPE_Engine* engine) {
 
 const WPE_ProjectSettings* wpe_engine_project(const WPE_Engine* engine) {
     return engine ? &engine->project : NULL;
+}
+
+bool wpe_engine_set_views(WPE_Engine* engine, const WPE_ScreenView* views, uint32_t count) {
+    if (!engine || (count > 0 && !views)) {
+        wpe_log_error("wpe_engine_set_views: no engine, or no views to copy");
+        return false;
+    }
+    if (count > WPE_MAX_SCREEN_VIEWS) {
+        wpe_log_error("%u split-screen views asked for; at most %u", count, WPE_MAX_SCREEN_VIEWS);
+        return false;
+    }
+    if (count > 0) memcpy(engine->views, views, count * sizeof *views);
+    engine->view_count = count;
+    return true;
+}
+
+uint32_t wpe_engine_views(const WPE_Engine* engine, const WPE_ScreenView** out_views) {
+    if (out_views) *out_views = engine ? engine->views : NULL;
+    return engine ? engine->view_count : 0;
 }
 
 void wpe_engine_set_env_zone_focus(WPE_Engine* engine, WPE_Entity entity) {

@@ -911,6 +911,103 @@ static void write_menu_game(void) {
         "return S\n");
 }
 
+/* Split screen: two cameras back to back, a red wall in front of the first and a blue one in front of the
+ * second, a green clear color. */
+static void write_split_game(void) {
+    WPE_TEST_ASSERT_OK(wpe_directory_create(ROOT "/split/scenes"));
+    WPE_TEST_ASSERT_OK(wpe_directory_create(ROOT "/split/meshes"));
+    write_text(ROOT "/split/project.json",
+               "{\"format\": \"wpe.project\", \"version\": 1, \"name\": \"Split\", \"start_scene\": "
+               "\"scenes/split.scene\",\n \"display\": {\"width\": 64, \"height\": 48}}\n");
+    /* (The red wall spans about 30 degrees to each side: wider than a half-screen view's 21, narrower than
+     * the whole screen's 38.) */
+    write_text(ROOT "/split/meshes/red.prim",
+               "{\"shape\": \"box\", \"size\": [11.5, 40, 1], \"color\": [1, 0, 0]}");
+    write_text(ROOT "/split/meshes/blue.prim",
+               "{\"shape\": \"box\", \"size\": [40, 40, 1], \"color\": [0, 0, 1]}");
+    write_text(
+        ROOT "/split/scenes/split.scene",
+        "{\"format\": \"wpe.scene\", \"version\": 1, \"camera\": 1,\n"
+        " \"environment\": {\"clear_color\": [0, 1, 0]},\n"
+        " \"entities\": [\n"
+        "  {\"id\": 1, \"name\": \"front\", \"transform\": {}, \"camera\": {\"fov\": 60}},\n"
+        "  {\"id\": 2, \"name\": \"back\", \"transform\": {\"euler\": [0, 180, 0]}, \"camera\": {\"fov\": "
+        "60}},\n"
+        "  {\"id\": 3, \"transform\": {\"position\": [0, 0, -10]},\n"
+        "   \"mesh\": {\"model\": \"meshes/red.prim\", \"unlit\": true, \"receive_shadows\": false}},\n"
+        "  {\"id\": 4, \"transform\": {\"position\": [0, 0, 10]},\n"
+        "   \"mesh\": {\"model\": \"meshes/blue.prim\", \"unlit\": true, \"receive_shadows\": false}}]}\n");
+}
+
+/* The strongest channel of a pixel: 'r', 'g' or 'b'. */
+static char dominant(const WPE_Framebuffer* fb, uint32_t x, uint32_t y) {
+    const uint32_t c = fb->color[(size_t)y * fb->width + x];
+    const uint32_t r = (c >> 16) & 0xFFu, g = (c >> 8) & 0xFFu, b = c & 0xFFu;
+    return r > g && r > b ? 'r' : (g > b ? 'g' : 'b');
+}
+
+static void test_engine_split_screen_views(void) {
+    write_split_game();
+    WPE_Engine* engine = NULL;
+    WPE_TEST_ASSERT_OK(wpe_engine_create(
+        &(WPE_EngineDesc){
+            .project_dir = ROOT "/split", .embedded = true, .no_audio_device = true, .workers = 2},
+        &engine));
+    const WPE_Framebuffer* fb = wpe_renderer_framebuffer(wpe_engine_renderer(engine));
+    WPE_TEST_ASSERT_OK(wpe_engine_frame(engine, 1.0 / 30.0));
+    /* One camera: the red wall, the clear color beyond its edges. */
+    WPE_TEST_ASSERT_EQ_INT('r', dominant(fb, 16, 24));
+    WPE_TEST_ASSERT_EQ_INT('r', dominant(fb, 48, 24));
+    WPE_TEST_ASSERT_EQ_INT('g', dominant(fb, 0, 24));
+    WPE_TEST_ASSERT_EQ_INT('g', dominant(fb, 63, 24));
+
+    /* Two views side by side from a script: each half from its own camera. */
+    WPE_ScriptHost* scripts = wpe_engine_scripts(engine);
+    WPE_TEST_ASSERT_OK(wpe_script_host_run(
+        scripts, "split",
+        "wpe.set_views({{camera = wpe.find('front'), x = 0, width = 0.5},\n"
+        "               {camera = wpe.find('back'), x = 0.5, width = 0.5}})\n"
+        "local views = wpe.get_views()\n"
+        "assert(#views == 2 and views[2].camera == wpe.find('back') and views[2].x == 0.5)\n"
+        "assert(views[2].pixel_x == 32 and views[2].pixel_width == 32 and views[2].pixel_height == 48)\n"
+        "assert(not pcall(wpe.set_views, {{camera = wpe.find('front'), x = 0.6, width = 0.5}}))\n"
+        "assert(not pcall(wpe.set_views, {{camera = wpe.find('front'), width = 0}}))\n"
+        "assert(#wpe.get_views() == 2) -- (refused: unchanged)\n"));
+    WPE_TEST_ASSERT_OK(wpe_engine_frame(engine, 1.0 / 30.0));
+    WPE_TEST_ASSERT_EQ_INT('r', dominant(fb, 16, 24));
+    WPE_TEST_ASSERT_EQ_INT('b', dominant(fb, 48, 24));
+    WPE_TEST_ASSERT_EQ_INT('r', dominant(fb, 31, 0));
+    WPE_TEST_ASSERT_EQ_INT('b', dominant(fb, 32, 47));
+    /* The half-screen view keeps its camera's proportions (a narrower angle across): the wall fills it. */
+    WPE_TEST_ASSERT_EQ_INT('r', dominant(fb, 0, 24));
+    const WPE_ScreenView* views = NULL;
+    WPE_TEST_ASSERT_EQ_UINT(2, wpe_engine_views(engine, &views));
+
+    /* A view whose camera is gone is skipped; none left: the one camera fills the screen again. */
+    const WPE_ScreenView only_back[1] = {{.camera = views[1].camera, .x = 0.5f, .width = 0.5f, .height = 1}};
+    WPE_TEST_ASSERT(wpe_engine_set_views(engine, only_back, 1));
+    WPE_TEST_ASSERT_OK(wpe_engine_frame(engine, 1.0 / 30.0));
+    WPE_TEST_ASSERT_EQ_INT('g', dominant(fb, 16, 24)); /* (Nothing drawn there: the clear color.) */
+    WPE_TEST_ASSERT_EQ_INT('b', dominant(fb, 48, 24));
+    wpe_ecs_despawn(wpe_engine_ecs(engine), only_back[0].camera);
+    WPE_TEST_ASSERT_OK(wpe_engine_frame(engine, 1.0 / 30.0));
+    WPE_TEST_ASSERT_EQ_INT('r', dominant(fb, 48, 24));
+    wpe_log_set_stderr_enabled(false);
+    WPE_ScreenView too_many[WPE_MAX_SCREEN_VIEWS + 1] = {0};
+    WPE_TEST_ASSERT(!wpe_engine_set_views(engine, too_many, WPE_MAX_SCREEN_VIEWS + 1));
+    wpe_log_set_stderr_enabled(true);
+
+    /* Loading a scene goes back to one camera, and gives the keyboard back to the project's player. */
+    WPE_TEST_ASSERT(wpe_engine_set_views(engine, only_back, 1));
+    WPE_TEST_ASSERT_OK(wpe_script_host_run(scripts, "keys", "wpe.set_keyboard_player(2)"));
+    WPE_TEST_ASSERT_OK(wpe_engine_load_scene(engine, "scenes/split.scene"));
+    WPE_TEST_ASSERT_EQ_UINT(0, wpe_engine_views(engine, NULL));
+    WPE_TEST_ASSERT_OK(
+        wpe_script_host_run(wpe_engine_scripts(engine), "keys", "assert(wpe.get_keyboard_player() == 1)"));
+    WPE_TEST_ASSERT_EQ_UINT(0, wpe_script_host_stats(wpe_engine_scripts(engine)).errors);
+    wpe_engine_destroy(engine);
+}
+
 static void send_event(WPE_Engine* engine, SDL_Event e) {
     wpe_engine_handle_event(engine, (const WPE_PlatformEvent*)&e);
 }
@@ -1595,7 +1692,8 @@ WPE_TEST_MAIN(
     WPE_TEST_CASE(test_engine_captures_the_frame_before_post_effects),
     WPE_TEST_CASE(test_engine_grade_and_zones), WPE_TEST_CASE(test_engine_runs_scenes_headless),
     WPE_TEST_CASE(test_engine_navigation_grid), WPE_TEST_CASE(test_engine_ui_clicks_reach_scripts),
-    WPE_TEST_CASE(test_engine_player_bindings), WPE_TEST_CASE(test_engine_profiler),
-    WPE_TEST_CASE(test_engine_projects_get_the_claude_skill), WPE_TEST_CASE(test_engine_hit_stop_and_shake),
-    WPE_TEST_CASE(test_engine_scene_transition), WPE_TEST_CASE(test_engine_falls_back_to_the_builtin_font),
+    WPE_TEST_CASE(test_engine_split_screen_views), WPE_TEST_CASE(test_engine_player_bindings),
+    WPE_TEST_CASE(test_engine_profiler), WPE_TEST_CASE(test_engine_projects_get_the_claude_skill),
+    WPE_TEST_CASE(test_engine_hit_stop_and_shake), WPE_TEST_CASE(test_engine_scene_transition),
+    WPE_TEST_CASE(test_engine_falls_back_to_the_builtin_font),
     WPE_TEST_CASE(test_engine_creates_new_projects), WPE_TEST_CASE(test_engine_export_embeds_the_project))

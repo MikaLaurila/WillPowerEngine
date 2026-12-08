@@ -261,6 +261,24 @@ const WPE_ProjectSettings* wpe_engine_project(const WPE_Engine* engine);
  */
 uint32_t wpe_engine_reload_changed_assets(WPE_Engine* engine);
 
+/**
+ * Splits the screen: each of the `count` views (at most WPE_MAX_SCREEN_VIEWS) is drawn from its own camera
+ * into its part of the screen (2 players side by side: x 0 and 0.5, each 0.5 wide and 1 high). 0 goes back to
+ * the one camera filling the screen. Views whose camera is gone are skipped (none left: the one camera). Each
+ * view has its own shadows and the environment zones round its camera; the color grade, heat haze and the
+ * environment's post effects come from the first view's and cover the whole screen, slashes' distortions are
+ * off, and the UI, the 2D drawing and the audio listener stay whole-screen and the main camera's. Scene loads
+ * reset it (wpe.set_views sets it from scripts).
+ *
+ * @return false (logged) for more than WPE_MAX_SCREEN_VIEWS views, nothing changed.
+ * @thread_safety Owning thread
+ */
+bool wpe_engine_set_views(WPE_Engine* engine, const WPE_ScreenView* views, uint32_t count);
+
+/** @return How many split-screen views there are (0: none), and through out_views (optional) the engine's
+ *          array of them (borrowed, until the next change). @thread_safety Owning thread */
+uint32_t wpe_engine_views(const WPE_Engine* engine, const WPE_ScreenView** out_views);
+
 /** Makes environment zones (graphics/env_zone.h) blend by `entity`'s position instead of the camera's (a
  * side-scroller's player, whom the camera watches from afar); WPE_ENTITY_NULL, or an entity that is gone or
  * has no Transform, goes back to the camera. Scene loads reset it (wpe.set_env_zone_focus sets it from

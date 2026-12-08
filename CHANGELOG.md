@@ -5,6 +5,13 @@ All notable changes to WillPowerEngine are recorded here. Backward-incompatible 
 ## [Unreleased]
 
 ### Added
+- Split screen: `wpe.set_views({{camera = one, width = 0.5}, {camera = two, x = 0.5, width = 0.5}})` draws up to
+  4 views, each from its own camera into its part of the screen, with its own shadows and the environment zones
+  round its camera; `wpe.get_views` gives each one's pixels for its HUD. C: `wpe_engine_set_views`,
+  `WPE_ScreenView`, `wpe_screen_view_pixels`, and the renderer's `wpe_renderer_set_viewport` (draws map into a
+  rectangle of the framebuffer and stay inside it).
+- `wpe.set_keyboard_player(player)` / `get_keyboard_player`: hand the keyboard and mouse to another player
+  (split screen with one pad and the keyboard). Loading a scene gives it back to the project's player.
 - Blob shadows: the `blob_shadow` component drops a soft round shadow straight down from an entity (`radius`,
   `opacity`, `reach`, `softness`, `shrink`, `offset`) onto every mesh below it that receives shadows, shrinking and
   fading as the ground falls away, so a jump shows where it will land. Scripts: `wpe.set_blob_shadow`,

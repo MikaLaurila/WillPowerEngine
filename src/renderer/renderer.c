@@ -116,8 +116,33 @@ WPE_Result wpe_renderer_begin_frame(WPE_Renderer* renderer, const WPE_ClearDesc*
     wpe_arena_reset(&renderer->frame_arena);
     renderer->draw_count = 0;
     renderer->clear = clear ? *clear : (WPE_ClearDesc){0};
+    renderer->viewport =
+        (WPE_Viewport){.width = renderer->framebuffer.width, .height = renderer->framebuffer.height};
     renderer->recording = true;
     return WPE_RESULT_OK;
+}
+
+WPE_Result wpe_renderer_set_viewport(WPE_Renderer* renderer, WPE_Viewport viewport) {
+    if (!renderer) return WPE_RESULT_ERROR_NULL_ARG;
+    if (!renderer->recording) {
+        wpe_log_error("set_viewport called outside begin_frame/end_frame");
+        return WPE_RESULT_ERROR_INVALID_STATE;
+    }
+    /* 64-bit sums: huge values cannot wrap round into range. */
+    if (viewport.width == 0 || viewport.height == 0 ||
+        (uint64_t)viewport.x + viewport.width > renderer->framebuffer.width ||
+        (uint64_t)viewport.y + viewport.height > renderer->framebuffer.height) {
+        wpe_log_error("viewport %u,%u %ux%u is empty or outside the %ux%u framebuffer", viewport.x,
+                      viewport.y, viewport.width, viewport.height, renderer->framebuffer.width,
+                      renderer->framebuffer.height);
+        return WPE_RESULT_ERROR_INVALID_ARG;
+    }
+    renderer->viewport = viewport;
+    return WPE_RESULT_OK;
+}
+
+WPE_Viewport wpe_renderer_viewport(const WPE_Renderer* renderer) {
+    return renderer ? renderer->viewport : (WPE_Viewport){0};
 }
 
 static bool wpe__renderer_validate_draw(const WPE_DrawDesc* draw) {
@@ -209,6 +234,7 @@ WPE_Result wpe_renderer_submit(WPE_Renderer* renderer, const WPE_DrawDesc* draw)
 
     renderer->draws[renderer->draw_count] = (wpe__Draw){
         .desc = copy,
+        .viewport = renderer->viewport,
         .submit_index = renderer->draw_count,
         .triangle_count = triangle_count,
     };

@@ -180,6 +180,9 @@ typedef struct WPE_ScriptApp {
     char* (*color_grade)(void* user_data, float** out_strength);
     /* The entity environment zones blend by (wpe.set_env_zone_focus; WPE_ENTITY_NULL: the camera). */
     WPE_Entity* (*env_zone_focus)(void* user_data);
+    /* The split-screen views (wpe.set_views): WPE_MAX_SCREEN_VIEWS of them, the first *out_count in use (0:
+     * the one camera fills the screen). */
+    WPE_ScreenView* (*screen_views)(void* user_data, uint32_t** out_count);
     /* The game clock's speed and shakes, which scripts drive (wpe.slow_motion, wpe.hit_stop, wpe.shake). */
     WPE_GameFeel* (*game_feel)(void* user_data);
     /* Captures this frame (as the scene renders it, before post effects and 2D) into slot 1..8, and

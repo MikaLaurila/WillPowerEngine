@@ -113,8 +113,11 @@ static wpe__SetupTri* wpe__output_push(WPE_Renderer* renderer, wpe__TriOutput* o
 static void wpe__setup_triangle(WPE_Renderer* renderer, wpe__TriOutput* output, uint32_t draw_index,
                                 const WPE_DrawDesc* desc, const WPE_Vec4* positions[3],
                                 const float* varyings[3]) {
-    const float width = (float)renderer->framebuffer.width;
-    const float height = (float)renderer->framebuffer.height;
+    /* Clip space maps onto the draw's viewport (the whole framebuffer unless split). */
+    const WPE_Viewport viewport = renderer->sorted[draw_index]->viewport;
+    const float left = (float)viewport.x, top = (float)viewport.y;
+    const float width = (float)viewport.width;
+    const float height = (float)viewport.height;
     const uint32_t varying_count = desc->program->varying_count;
     const float snap = desc->vertex_snap;
     const bool affine = desc->affine_textures && desc->program->uv_derivatives;
@@ -125,8 +128,8 @@ static void wpe__setup_triangle(WPE_Renderer* renderer, wpe__TriOutput* output, 
     for (int i = 0; i < 3; ++i) {
         const WPE_Vec4 p = *positions[i];
         inv_w[i] = 1.0f / p.w;
-        float sx = (p.x * inv_w[i] * 0.5f + 0.5f) * width;
-        float sy = (0.5f - p.y * inv_w[i] * 0.5f) * height;
+        float sx = left + (p.x * inv_w[i] * 0.5f + 0.5f) * width;
+        float sy = top + (0.5f - p.y * inv_w[i] * 0.5f) * height;
         if (snap >
             0.0f) { /* PS1 wobble: whole grid steps (a shared vertex snaps the same in every triangle). */
             sx = floorf(sx / snap + 0.5f) * snap;
@@ -172,12 +175,13 @@ static void wpe__setup_triangle(WPE_Renderer* renderer, wpe__TriOutput* output, 
     int32_t min_py = wpe__floor_div(min_y - half + WPE__RASTER_SUBPIXEL_ONE - 1, WPE__RASTER_SUBPIXEL_ONE);
     int32_t max_px = wpe__floor_div(max_x - half, WPE__RASTER_SUBPIXEL_ONE);
     int32_t max_py = wpe__floor_div(max_y - half, WPE__RASTER_SUBPIXEL_ONE);
-    min_px = min_px < 0 ? 0 : min_px;
-    min_py = min_py < 0 ? 0 : min_py;
-    max_px =
-        max_px > (int32_t)renderer->framebuffer.width - 1 ? (int32_t)renderer->framebuffer.width - 1 : max_px;
-    max_py = max_py > (int32_t)renderer->framebuffer.height - 1 ? (int32_t)renderer->framebuffer.height - 1
-                                                                : max_py;
+    /* (The viewport lies inside the framebuffer: wpe_renderer_set_viewport checks.) */
+    const int32_t vx0 = (int32_t)viewport.x, vy0 = (int32_t)viewport.y;
+    const int32_t vx1 = vx0 + (int32_t)viewport.width - 1, vy1 = vy0 + (int32_t)viewport.height - 1;
+    min_px = min_px < vx0 ? vx0 : min_px;
+    min_py = min_py < vy0 ? vy0 : min_py;
+    max_px = max_px > vx1 ? vx1 : max_px;
+    max_py = max_py > vy1 ? vy1 : max_py;
     if (desc->scissor) {
         /* 64-bit so huge rectangles cannot overflow; the bounds are hard limits for the rasterizer. */
         const int64_t sx1 = (int64_t)desc->scissor_x + desc->scissor_width - 1;
@@ -301,12 +305,12 @@ static void wpe__process_triangle(WPE_Renderer* renderer, wpe__TriOutput* output
  * Whether an edge must be split. Depends only on the two endpoint positions (symmetric), so both
  * triangles sharing an edge make the same decision and no T-junctions appear.
  */
-static bool wpe__edge_needs_split(const WPE_Renderer* renderer, WPE_Vec4 a, WPE_Vec4 b, float threshold) {
+static bool wpe__edge_needs_split(WPE_Viewport viewport, WPE_Vec4 a, WPE_Vec4 b, float threshold) {
     const bool a_front = a.w > WPE__CLIP_W_EPSILON, b_front = b.w > WPE__CLIP_W_EPSILON;
     if (!a_front && !b_front) return false; /* Entirely behind the camera: will be rejected. */
     if (a_front != b_front) return true;    /* Crosses the camera plane: refine near the viewer. */
-    const float dx = (a.x / a.w - b.x / b.w) * 0.5f * (float)renderer->framebuffer.width;
-    const float dy = (a.y / a.w - b.y / b.w) * 0.5f * (float)renderer->framebuffer.height;
+    const float dx = (a.x / a.w - b.x / b.w) * 0.5f * (float)viewport.width;
+    const float dy = (a.y / a.w - b.y / b.w) * 0.5f * (float)viewport.height;
     return dx * dx + dy * dy > threshold * threshold;
 }
 
@@ -382,7 +386,8 @@ static void wpe__subdivide_triangle(WPE_Renderer* renderer, wpe__TriOutput* outp
         int split_count = 0;
         if (t.level < max_level) {
             for (int k = 0; k < 3; ++k) {
-                split[k] = wpe__edge_needs_split(renderer, s->vertices[t.v[k]].position,
+                split[k] = wpe__edge_needs_split(renderer->sorted[draw_index]->viewport,
+                                                 s->vertices[t.v[k]].position,
                                                  s->vertices[t.v[(k + 1) % 3]].position, threshold);
                 split_count += split[k];
             }

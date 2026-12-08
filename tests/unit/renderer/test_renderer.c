@@ -275,6 +275,56 @@ static void test_renderer_scissor_limits_pixels(void) {
     wpe_renderer_destroy(renderer);
 }
 
+/* Split screen: each draw maps clip space onto the viewport it was submitted with and touches only it. */
+static void test_renderer_viewport_maps_and_limits(void) {
+    WPE_Renderer* renderer = make_renderer(W, H, NULL);
+    static uint32_t counts[W * H];
+    memset(counts, 0, sizeof counts);
+    const ClipVertex full[6] = {cv(-1, -1, 0, 1), cv(1, -1, 0, 1), cv(1, 1, 0, 1),
+                                cv(-1, -1, 0, 1), cv(1, 1, 0, 1),  cv(-1, 1, 0, 1)};
+    /* The left half of clip space, reaching far past the top and bottom (clipped to the viewport). */
+    const ClipVertex left[6] = {cv(-1, -3, 0, 1), cv(0, -3, 0, 1), cv(0, 3, 0, 1),
+                                cv(-1, -3, 0, 1), cv(0, 3, 0, 1),  cv(-1, 3, 0, 1)};
+    const TestUniforms u = {.color = wpe_vec4(1, 1, 1, 1), .counts = counts, .width = W};
+    const WPE_Viewport a = {.x = 5, .y = 7, .width = 40, .height = 30};
+    const WPE_Viewport b = {.x = 60, .y = 20, .width = 30, .height = 40};
+    WPE_TEST_ASSERT_OK(wpe_renderer_begin_frame(renderer, &k_clear_black));
+    WPE_TEST_ASSERT_EQ_UINT(W, wpe_renderer_viewport(renderer).width); /* (A frame starts whole.) */
+    WPE_TEST_ASSERT_OK(wpe_renderer_set_viewport(renderer, a));
+    WPE_DrawDesc d = draw_of(full, 6, &u, wpe_render_state_default());
+    d.subdivision_levels = 3; /* (Splits measure edges in the viewport's pixels; still watertight.) */
+    d.subdivision_edge_pixels = 4.0f;
+    WPE_TEST_ASSERT_OK(wpe_renderer_submit(renderer, &d));
+    WPE_TEST_ASSERT_OK(wpe_renderer_set_viewport(renderer, b));
+    const WPE_DrawDesc half = draw_of(left, 6, &u, wpe_render_state_default());
+    WPE_TEST_ASSERT_OK(wpe_renderer_submit(renderer, &half));
+    WPE_TEST_ASSERT_OK(wpe_renderer_end_frame(renderer));
+    for (uint32_t y = 0; y < H; ++y) {
+        for (uint32_t x = 0; x < W; ++x) {
+            const bool in_a = x >= a.x && x < a.x + a.width && y >= a.y && y < a.y + a.height;
+            const bool in_b = x >= b.x && x < b.x + b.width / 2 && y >= b.y && y < b.y + b.height;
+            WPE_TEST_ASSERT_MSG(counts[y * W + x] == (in_a || in_b ? 1u : 0u), "pixel %u,%u: %u", x, y,
+                                counts[y * W + x]);
+        }
+    }
+    /* Outside a frame, empty or off the framebuffer: refused, the viewport kept. */
+    wpe_log_set_stderr_enabled(false);
+    WPE_TEST_ASSERT_EQ_INT(WPE_RESULT_ERROR_INVALID_STATE, wpe_renderer_set_viewport(renderer, a));
+    WPE_TEST_ASSERT_OK(wpe_renderer_begin_frame(renderer, NULL));
+    WPE_TEST_ASSERT_OK(wpe_renderer_set_viewport(renderer, a));
+    const WPE_Viewport bad[4] = {{.x = 0, .y = 0, .width = 0, .height = 5},
+                                 {.x = W - 3, .y = 0, .width = 4, .height = 5},
+                                 {.x = 0, .y = 1, .width = 5, .height = H},
+                                 {.x = UINT32_MAX, .y = 0, .width = 2, .height = 2}};
+    for (int i = 0; i < 4; ++i)
+        WPE_TEST_ASSERT_EQ_INT(WPE_RESULT_ERROR_INVALID_ARG, wpe_renderer_set_viewport(renderer, bad[i]));
+    WPE_TEST_ASSERT_EQ_UINT(a.x, wpe_renderer_viewport(renderer).x);
+    WPE_TEST_ASSERT_EQ_UINT(a.width, wpe_renderer_viewport(renderer).width);
+    WPE_TEST_ASSERT_OK(wpe_renderer_end_frame(renderer));
+    wpe_log_set_stderr_enabled(true);
+    wpe_renderer_destroy(renderer);
+}
+
 static void run_jittered_mesh_coverage(uint32_t subdivision_levels) {
     /* A grid of irregular triangles with shared edges and vertices must cover every pixel exactly once. */
     enum { CELLS_X = 13, CELLS_Y = 9 };
@@ -1026,7 +1076,7 @@ WPE_TEST_MAIN(
     WPE_TEST_CASE(test_renderer_frame_state_machine), WPE_TEST_CASE(test_renderer_submit_validates_draws),
     WPE_TEST_CASE(test_renderer_clear_only_frame),
     WPE_TEST_CASE(test_renderer_fullscreen_quad_covers_each_pixel_once),
-    WPE_TEST_CASE(test_renderer_scissor_limits_pixels),
+    WPE_TEST_CASE(test_renderer_scissor_limits_pixels), WPE_TEST_CASE(test_renderer_viewport_maps_and_limits),
     WPE_TEST_CASE(test_renderer_jittered_mesh_is_watertight),
     WPE_TEST_CASE(test_renderer_fill_rule_on_pixel_center_edges),
     WPE_TEST_CASE(test_renderer_vertex_snap_rounds_to_the_grid),
