@@ -94,6 +94,14 @@ struct WPE_EditorUi {
     WPE_Transform* gizmo_starts;
     WPE_Vec3* gizmo_start_world;
     uint32_t gizmo_count, gizmo_capacity;
+    /* Corner snap: a corner of `corner_entity`'s box being dragged, and the corners of every other box it
+     * can land on (owned; gathered when the drag starts, 8 per entity in corner_owners). */
+    bool corner_dragging;
+    int corner_index;
+    WPE_Entity corner_entity;
+    WPE_Vec3* corner_points;
+    WPE_Entity* corner_owners;
+    uint32_t corner_count;
 
     /* Hierarchy rows in the order drawn (Shift+click selects a range of them), and a range click waiting
      * for the rows to be complete. */
@@ -1137,6 +1145,150 @@ static bool wpe__gizmo_collect(WPE_EditorUi* ui) {
     return ui->gizmo_count > 0;
 }
 
+/* Ends a corner-snap drag (and frees what it gathered). */
+static void wpe__corner_end(WPE_EditorUi* ui) {
+    ui->corner_dragging = false;
+    wpe_free(ui->corner_points);
+    wpe_free(ui->corner_owners);
+    ui->corner_points = NULL;
+    ui->corner_owners = NULL;
+    ui->corner_count = 0;
+}
+
+/* Gathers the corners a drag of `entity`'s box can snap to: every other box but its own subtree's and its
+ * ancestors' (theirs move with it). */
+static void wpe__corner_gather(WPE_EditorUi* ui, WPE_Entity entity) {
+    WPE_Ecs* ecs = wpe__ui_ecs(ui);
+    const uint32_t capacity = wpe_ecs_component_count(ecs, WPE_COMP_TRANSFORM);
+    ui->corner_points = wpe_alloc((size_t)capacity * 8u * sizeof *ui->corner_points);
+    ui->corner_owners = wpe_alloc((size_t)capacity * sizeof *ui->corner_owners);
+    ui->corner_count = 0;
+    if (!ui->corner_points || !ui->corner_owners) return;
+    uint32_t boxes = 0;
+    WPE_EcsIter it = wpe_ecs_query(ecs, (WPE_EcsQuery){.all = WPE_ECS_MASK(WPE_COMP_TRANSFORM)});
+    while (wpe_ecs_iter_next(&it) && boxes < capacity) {
+        const WPE_Entity other = it.entity;
+        if (other == entity || wpe_scene_is_ancestor(ecs, entity, other) ||
+            wpe_scene_is_ancestor(ecs, other, entity))
+            continue;
+        if (!wpe__editor_box_corners(ecs, other, &ui->corner_points[(size_t)boxes * 8u])) continue;
+        ui->corner_owners[boxes++] = other;
+    }
+    ui->corner_count = boxes * 8u;
+}
+
+/* Draws a box's 12 edges (corners on screen; those behind the camera are skipped). */
+static void wpe__draw_box_edges(ImDrawList* draw, const ImVec2_c* corners, const bool* shown, uint32_t color,
+                                float thickness) {
+    for (int i = 0; i < 8; ++i) {
+        for (int bit = 1; bit < 8; bit <<= 1) {
+            const int j = i | bit;
+            if (j != i && shown[i] && shown[j])
+                ImDrawList_AddLine(draw, corners[i], corners[j], color, thickness);
+        }
+    }
+}
+
+/* The corner-snap gizmo: the primary selection's box (its meshes' bounds in its own space, turning with it)
+ * with a handle at each corner. Drag one onto a corner of another entity's box and let go: the entity moves
+ * (only moves) so the two meet, through the snap_corner command. Esc cancels. Returns true while it uses
+ * the mouse. */
+static bool wpe__ui_corner_snap(WPE_EditorUi* ui, ImDrawList* draw, const WPE_Mat4* view_projection) {
+    WPE_Ecs* ecs = wpe__ui_ecs(ui);
+    const WPE_Entity entity = wpe_editor_selection(ui->editor);
+    WPE_Vec3 box[8];
+    if (!wpe__editor_box_corners(ecs, entity, box) || (ui->corner_dragging && ui->corner_entity != entity)) {
+        wpe__corner_end(ui);
+        return false;
+    }
+    ImVec2_c screen[8];
+    bool shown[8];
+    for (int i = 0; i < 8; ++i)
+        shown[i] = wpe__to_screen(ui, view_projection, box[i], &screen[i]);
+    const ImVec2_c mouse = igGetMousePos();
+    const uint32_t shadow = WPE__COL(15, 15, 18, 190), handle = WPE__COL(250, 200, 80, 255),
+                   hot = WPE__COL(255, 255, 255, 255), snap = WPE__COL(90, 230, 120, 255);
+    wpe__draw_box_edges(draw, screen, shown, WPE__COL(250, 200, 80, 150), 1.5f);
+    int hover = -1;
+    float best = 12.0f * 12.0f;
+    for (int i = 0; i < 8 && !ui->corner_dragging && ui->view_hovered; ++i) {
+        const float dx = screen[i].x - mouse.x, dy = screen[i].y - mouse.y;
+        if (shown[i] && dx * dx + dy * dy < best) {
+            best = dx * dx + dy * dy;
+            hover = i;
+        }
+    }
+    for (int i = 0; i < 8; ++i) {
+        if (!shown[i]) continue;
+        const bool lit = i == hover || (ui->corner_dragging && i == ui->corner_index);
+        ImDrawList_AddCircleFilled(draw, screen[i], lit ? 6.5f : 5.0f, shadow, 12);
+        ImDrawList_AddCircleFilled(draw, screen[i], lit ? 4.5f : 3.5f, lit ? hot : handle, 12);
+    }
+    if (!ui->corner_dragging) {
+        if (hover >= 0 && igIsMouseClicked_Bool(ImGuiMouseButton_Left, false)) {
+            wpe__corner_gather(ui, entity);
+            ui->corner_dragging = true;
+            ui->corner_index = hover;
+            ui->corner_entity = entity;
+        }
+        return hover >= 0 || ui->corner_dragging;
+    }
+    if (igIsKeyPressed_Bool(ImGuiKey_Escape, false)) {
+        wpe__corner_end(ui);
+        return true;
+    }
+    /* The nearest corner of another box (others near the mouse are shown as dots). */
+    int target = -1;
+    best = 16.0f * 16.0f;
+    ImVec2_c target_at = mouse;
+    for (uint32_t k = 0; k < ui->corner_count; ++k) {
+        ImVec2_c at;
+        if (!wpe__to_screen(ui, view_projection, ui->corner_points[k], &at)) continue;
+        const float dx = at.x - mouse.x, dy = at.y - mouse.y, d2 = dx * dx + dy * dy;
+        if (d2 > 160.0f * 160.0f) continue;
+        ImDrawList_AddCircleFilled(draw, at, 3.0f, WPE__COL(200, 230, 255, 200), 8);
+        if (d2 < best) {
+            best = d2;
+            target = (int)k;
+            target_at = at;
+        }
+    }
+    const ImVec2_c from = screen[ui->corner_index];
+    if (target >= 0) {
+        /* Where the box would go. */
+        const WPE_Vec3 delta = wpe_vec3_sub(ui->corner_points[target], box[ui->corner_index]);
+        ImVec2_c moved[8];
+        bool moved_shown[8];
+        for (int i = 0; i < 8; ++i)
+            moved_shown[i] = wpe__to_screen(ui, view_projection, wpe_vec3_add(box[i], delta), &moved[i]);
+        wpe__draw_box_edges(draw, moved, moved_shown, snap, 2.0f);
+        ImDrawList_AddCircle(draw, target_at, 8.0f, snap, 16, 2.5f);
+        const char* name = wpe_scene_get_name(ecs, ui->corner_owners[target / 8]);
+        char label[96];
+        snprintf(label, sizeof label, "snap to %s", name && name[0] ? name : "entity");
+        ImDrawList_AddText_Vec2(draw, (ImVec2_c){target_at.x + 12.0f, target_at.y - 22.0f}, hot, label, NULL);
+    }
+    if (shown[ui->corner_index]) ImDrawList_AddLine(draw, from, target_at, target >= 0 ? snap : hot, 1.5f);
+    if (!igIsMouseDown_Nil(ImGuiMouseButton_Left)) {
+        if (target >= 0) {
+            WPE_JsonWriter* w = wpe__ui_begin("snap_corner");
+            if (w) {
+                wpe_json_write_key(w, "id");
+                wpe_json_write_integer(w, entity);
+                wpe_json_write_key(w, "corner");
+                wpe_json_write_integer(w, ui->corner_index);
+                wpe_json_write_key(w, "target");
+                wpe_json_write_integer(w, ui->corner_owners[target / 8]);
+                wpe_json_write_key(w, "target_corner");
+                wpe_json_write_integer(w, target % 8);
+                wpe__ui_send(ui, w);
+            }
+        }
+        wpe__corner_end(ui);
+    }
+    return true;
+}
+
 /* Draws the gizmo of the selection and handles dragging; returns true while it uses the mouse. The gizmo
  * sits on the primary selection and moves every selected entity. Move and scale have a handle per axis;
  * rotate has a ring per axis, dragged along the ring where it was grabbed. */
@@ -1147,11 +1299,14 @@ static bool wpe__ui_gizmo(WPE_EditorUi* ui, ImDrawList* draw) {
     WPE_Mat4 view_projection;
     if (!t || wpe_editor_mode(ui->editor) != WPE_EDITOR_EDIT || !wpe__view_projection(ui, &view_projection)) {
         ui->gizmo_axis = -1;
+        wpe__corner_end(ui);
         return false;
     }
     WPE_Mat4 world;
     wpe_scene_compute_world_matrix(ecs, entity, &world);
     const WPE_EditorView view = wpe_editor_view(ui->editor);
+    if (view.gizmo == WPE_EDITOR_GIZMO_CORNER) return wpe__ui_corner_snap(ui, draw, &view_projection);
+    wpe__corner_end(ui);
     /* Handle axes in world space: the entity's own (local space, and always for scaling, which acts
      * along them) or the world's. */
     const bool own_axes = view.gizmo_local || view.gizmo == WPE_EDITOR_GIZMO_SCALE;
@@ -3674,6 +3829,11 @@ static void wpe__ui_menu(WPE_EditorUi* ui) {
         wpe__ui_set_view(ui, "gizmo", "rotate", 0, false);
     if (igMenuItem_Bool("Scale", "R", view.gizmo == WPE_EDITOR_GIZMO_SCALE, true))
         wpe__ui_set_view(ui, "gizmo", "scale", 0, false);
+    if (igMenuItem_Bool("Corner", "T", view.gizmo == WPE_EDITOR_GIZMO_CORNER, true))
+        wpe__ui_set_view(ui, "gizmo", "corner", 0, false);
+    if (igIsItemHovered(0))
+        igSetTooltip(
+            "Corner snap: drag a corner of the selection's box onto a corner of another entity's box");
     /* One item showing the current space; clicking switches it. */
     if (igMenuItem_Bool(view.gizmo_local ? "Local" : "World", "X", false, true))
         wpe__ui_set_view(ui, "gizmo_space", view.gizmo_local ? "world" : "local", 0, false);
@@ -3842,6 +4002,7 @@ static void wpe__ui_shortcuts(WPE_EditorUi* ui) {
         if (igIsKeyPressed_Bool(ImGuiKey_W, false)) wpe__ui_set_view(ui, "gizmo", "move", 0, false);
         if (igIsKeyPressed_Bool(ImGuiKey_E, false)) wpe__ui_set_view(ui, "gizmo", "rotate", 0, false);
         if (igIsKeyPressed_Bool(ImGuiKey_R, false)) wpe__ui_set_view(ui, "gizmo", "scale", 0, false);
+        if (igIsKeyPressed_Bool(ImGuiKey_T, false)) wpe__ui_set_view(ui, "gizmo", "corner", 0, false);
         if (igIsKeyPressed_Bool(ImGuiKey_X, false))
             wpe__ui_set_view(ui, "gizmo_space", view.gizmo_local ? "world" : "local", 0, false);
         if (igIsKeyPressed_Bool(ImGuiKey_G, false)) wpe__ui_set_view(ui, "grid", NULL, 0, !view.grid);
@@ -3978,6 +4139,8 @@ void wpe_editor_ui_destroy(WPE_EditorUi* ui) {
     wpe_free(ui->assets);
     wpe_free(ui->gizmo_entities);
     wpe_free(ui->gizmo_starts);
+    wpe_free(ui->corner_points);
+    wpe_free(ui->corner_owners);
     wpe_free(ui->gizmo_start_world);
     wpe_free(ui->tree_rows);
     wpe_free(ui);

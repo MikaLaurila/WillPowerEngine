@@ -5,6 +5,10 @@ All notable changes to WillPowerEngine are recorded here. Backward-incompatible 
 ## [Unreleased]
 
 ### Added
+- Editor: corner snap (T, the Corner gizmo mode). Drag a corner of the selection's box onto a corner of
+  another entity's box and the entity moves so the two meet, as one undo step. Boxes turn and scale with
+  their entities, so a flat tile lines up exactly with a sloped one. The `snap_corner` command does the same
+  for scripts and agents.
 - Split screen: `wpe.set_views({{camera = one, width = 0.5}, {camera = two, x = 0.5, width = 0.5}})` draws up to
   4 views, each from its own camera into its part of the screen, with its own shadows and the environment zones
   round its camera; `wpe.get_views` gives each one's pixels for its HUD. C: `wpe_engine_set_views`,

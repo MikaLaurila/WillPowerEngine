@@ -253,6 +253,7 @@ CI (`.github/workflows/ci.yml`) builds Debug and Release on Linux GCC 14 (with A
     - Headless runs rasterize it in software (scissor), so `screenshot` with target `"editor"` works without a window.
     - The `editor_ui_backend` test compares the two paths, running the GPU path on SDL's software renderer.
     - Keep GPU vertices interleaved: SDL's software renderer steps through UVs with the color stride.
+  - Corner snap (`WPE_EDITOR_GIZMO_CORNER`, T): `wpe__editor_box_corners` (editor_commands.c, shared with the UI) gives an entity's box in its own space, through `wpe__subtree_bounds` (as `fit_collider`). The UI gathers every other box's corners when a drag starts (`corner_points`) and applies the snap with the `snap_corner` command on release.
   - Asset files (`asset_references`/`rename_asset`/`duplicate_asset`/`delete_asset`, the Assets panel's right-click menu): a rename rewrites the quoted names (`"path"`, `'path'`, a module's path without `.luau`) in the project's text files and in the open scene's snapshot and its undo/redo snapshots, so editor state never points at the old name.
   - `wpe_editor` is a console program, so PowerShell waits for it and captures its output.
   - The `tools_editor_cli` test drives it like an agent would.

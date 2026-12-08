@@ -1387,7 +1387,9 @@ static WPE_Result wpe__cmd_set_environment(wpe__Call* call) {
     return wpe_scene_write_environment(&environment, call->w);
 }
 
-static const char* const wpe__gizmo_names[] = {"move", "rotate", "scale"};
+static const char* const wpe__gizmo_names[] = {"move", "rotate", "scale", "corner"};
+static_assert(sizeof wpe__gizmo_names / sizeof *wpe__gizmo_names == WPE_EDITOR_GIZMO_CORNER + 1,
+              "a name for every gizmo mode");
 
 static WPE_Result wpe__write_view(WPE_JsonWriter* w, const WPE_EditorView* view) {
     wpe_json_write_object_begin(w);
@@ -1467,13 +1469,13 @@ static WPE_Result wpe__read_view_key(wpe__Call* call, const char* key, const WPE
     }
     const char* text = wpe_json_string(v);
     if (strcmp(key, "gizmo") == 0) {
-        for (int i = 0; text && i < 3; ++i) {
+        for (int i = 0; text && i <= (int)WPE_EDITOR_GIZMO_CORNER; ++i) {
             if (strcmp(text, wpe__gizmo_names[i]) != 0) continue;
             view->gizmo = (WPE_EditorGizmo)i;
             return WPE_RESULT_OK;
         }
         return wpe__fail(call, WPE_RESULT_ERROR_INVALID_ARG,
-                         "\"gizmo\" is \"move\", \"rotate\" or \"scale\"");
+                         "\"gizmo\" is \"move\", \"rotate\", \"scale\" or \"corner\"");
     }
     if (strcmp(key, "gizmo_space") == 0) {
         if (text && (strcmp(text, "world") == 0 || strcmp(text, "local") == 0)) {
@@ -1950,6 +1952,18 @@ static bool wpe__subtree_bounds(WPE_Ecs* ecs, WPE_Entity root, const WPE_Mat4* s
     return found;
 }
 
+bool wpe__editor_box_corners(WPE_Ecs* ecs, WPE_Entity entity, WPE_Vec3 out[8]) {
+    WPE_Mat4 world, to_local;
+    WPE_Vec3 lo, hi;
+    if (!wpe_scene_compute_world_matrix(ecs, entity, &world) || !wpe_mat4_inverse(&world, &to_local) ||
+        !wpe__subtree_bounds(ecs, entity, &to_local, &lo, &hi))
+        return false;
+    for (int corner = 0; corner < 8; ++corner)
+        out[corner] = wpe_mat4_transform_point(
+            &world, wpe_vec3(corner & 1 ? hi.x : lo.x, corner & 2 ? hi.y : lo.y, corner & 4 ? hi.z : lo.z));
+    return true;
+}
+
 /* Fits the entity's collider (a new box when it has none) around its meshes and its descendants' meshes. The
  * bounds are measured in the entity's own space, since colliders are sized there and scaled with the entity.
  */
@@ -2246,6 +2260,71 @@ static bool wpe__vec3_value(const WPE_JsonValue* v, WPE_Vec3* out) {
     return true;
 }
 
+static void wpe__write_vec3_value(WPE_JsonWriter* w, WPE_Vec3 v);
+
+/* A corner index argument: 0..7 (bits: +X, +Y, +Z of the entity's own box). */
+static WPE_Result wpe__corner_arg(wpe__Call* call, const char* key, int* out) {
+    const WPE_JsonValue* v = wpe_json_get(call->args, key);
+    const double corner = wpe_json_number(v, -1.0);
+    if (wpe_json_type(v) != WPE_JSON_NUMBER || !(corner >= 0.0 && corner <= 7.0) || corner != floor(corner))
+        return wpe__fail(call, WPE_RESULT_ERROR_INVALID_ARG,
+                         "\"%s\" is a corner from 0 to 7 (bit 1: +X, 2: +Y, 4: +Z of the box)", key);
+    *out = (int)corner;
+    return WPE_RESULT_OK;
+}
+
+/* Moves an entity (translation only) so that a corner of its box lands on a corner of another entity's box.
+ * Boxes are the entities' mesh bounds (with their children's) in their own space, so they turn and scale with
+ * them: a flat tile's corner meets a sloped tile's exactly. */
+static WPE_Result wpe__cmd_snap_corner(wpe__Call* call) {
+    WPE_Ecs* ecs = wpe__ecs(call);
+    WPE_Entity e = wpe_editor_selection(call->editor), target = WPE_ENTITY_NULL;
+    WPE_Result result = WPE_RESULT_OK;
+    if (wpe_json_get(call->args, "id")) result = wpe__entity_arg(call, "id", &e);
+    if (result == WPE_RESULT_OK) result = wpe__entity_arg(call, "target", &target);
+    int corner = 0, target_corner = 0;
+    if (result == WPE_RESULT_OK) result = wpe__corner_arg(call, "corner", &corner);
+    if (result == WPE_RESULT_OK) result = wpe__corner_arg(call, "target_corner", &target_corner);
+    if (result != WPE_RESULT_OK) return wpe__null(call, result);
+    if (e == WPE_ENTITY_NULL)
+        return wpe__null(call,
+                         wpe__fail(call, WPE_RESULT_ERROR_INVALID_ARG, "select an entity or give \"id\""));
+    if (e == target || wpe_scene_is_ancestor(ecs, e, target))
+        return wpe__null(call,
+                         wpe__fail(call, WPE_RESULT_ERROR_INVALID_ARG,
+                                   "the target is the entity itself or one of its children (it would move "
+                                   "along)"));
+    WPE_Transform* t = wpe_ecs_get_component(ecs, e, WPE_COMP_TRANSFORM);
+    WPE_Vec3 from[8], to[8];
+    if (!t || !wpe__editor_box_corners(ecs, e, from))
+        return wpe__null(
+            call, wpe__fail(call, WPE_RESULT_ERROR_NOT_FOUND,
+                            "entity %u has no box (no transform, or no mesh in it or its children)", e));
+    if (!wpe__editor_box_corners(ecs, target, to))
+        return wpe__null(call, wpe__fail(call, WPE_RESULT_ERROR_NOT_FOUND,
+                                         "target %u has no box (no mesh in it or its children)", target));
+    /* The world move, in the parent's space (the transform is the parent's). */
+    const WPE_Vec3 delta = wpe_vec3_sub(to[target_corner], from[corner]);
+    WPE_Mat4 to_parent = wpe_mat4_identity();
+    const WPE_Entity parent = wpe_scene_get_parent(ecs, e);
+    WPE_Mat4 parent_world;
+    if (parent && (!wpe_scene_compute_world_matrix(ecs, parent, &parent_world) ||
+                   !wpe_mat4_inverse(&parent_world, &to_parent)))
+        return wpe__null(call, wpe__fail(call, WPE_RESULT_ERROR_INVALID_STATE,
+                                         "entity %u's parent has no usable transform (a zero scale?)", e));
+    result = wpe__editor_begin_change(call->editor);
+    if (result != WPE_RESULT_OK) return wpe__null(call, result);
+    t = wpe_ecs_get_component(ecs, e, WPE_COMP_TRANSFORM); /* (Re-fetched after the snapshot.) */
+    t->position = wpe_vec3_add(t->position, wpe_mat4_transform_dir(&to_parent, delta));
+    wpe_json_write_object_begin(call->w);
+    wpe_json_write_key(call->w, "position");
+    wpe__write_vec3_value(call->w, t->position);
+    wpe_json_write_key(call->w, "moved");
+    wpe__write_vec3_value(call->w, delta);
+    wpe_json_write_object_end(call->w);
+    return WPE_RESULT_OK;
+}
+
 static void wpe__write_vec3_value(WPE_JsonWriter* w, WPE_Vec3 v) {
     wpe_json_write_array_begin(w, true);
     for (int i = 0; i < 3; ++i)
@@ -2444,6 +2523,10 @@ static const struct {
     {"fit_ui_image", wpe__cmd_fit_ui_image,
      "{id = selection, scale = 1}: size a sprite UI element to its image (or source region) times scale, "
      "centered where it is, anchors at one point, on whole pixels -> the entity"},
+    {"snap_corner", wpe__cmd_snap_corner,
+     "{id = selection, corner, target, target_corner}: move the entity so a corner of its box (0..7; bit 1 "
+     "+X, 2 +Y, 4 +Z, in its own space: boxes turn with entities) lands on one of the target's -> {position, "
+     "moved}"},
     {"fit_collider", wpe__cmd_fit_collider,
      "{id = selection}: size the collider (a new box if none) to the meshes of the entity and its children "
      "-> "

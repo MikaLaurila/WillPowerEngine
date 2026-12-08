@@ -44,6 +44,8 @@ typedef enum WPE_EditorGizmo {
     WPE_EDITOR_GIZMO_MOVE = 0,
     WPE_EDITOR_GIZMO_ROTATE,
     WPE_EDITOR_GIZMO_SCALE,
+    WPE_EDITOR_GIZMO_CORNER, /* Corner snap: drag a corner of the selection's box onto another box's corner.
+                              */
 } WPE_EditorGizmo;
 
 /** How the editor shows the scene: not part of the scene, never saved with it or undone. */

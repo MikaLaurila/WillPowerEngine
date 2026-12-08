@@ -112,6 +112,11 @@ void wpe__editor_select_only(WPE_Editor* editor, WPE_Entity entity);
  * aren't moved, copied or deleted twice; returns the new count. */
 uint32_t wpe__editor_topmost(const WPE_Editor* editor, WPE_Entity* entities, uint32_t count);
 
+/* The 8 corners, in world space, of the entity's box: the bounds of its meshes and its descendants' in its
+ * own space (so the box turns and scales with it). Corner i has bit 1 at +X, 2 at +Y, 4 at +Z. False when
+ * there are no meshes (or no usable transform). */
+bool wpe__editor_box_corners(WPE_Ecs* ecs, WPE_Entity entity, WPE_Vec3 out[8]);
+
 /* Records an undo step before a change (clears redo). */
 WPE_Result wpe__editor_begin_change(WPE_Editor* editor);
 

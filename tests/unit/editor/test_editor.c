@@ -413,6 +413,65 @@ static WPE_Vec3 position_of(WPE_Editor* editor, WPE_Entity e) {
     return t->position;
 }
 
+/* The topmost corner handle of the corner-snap gizmo (the far top corner; its exact color is only at handle
+ * centers). */
+static void topmost_handle(UiRig* rig, float* out_x, float* out_y) {
+    rig_frames(rig, 2);
+    const WPE_Framebuffer* fb = wpe_renderer_framebuffer(rig->renderer);
+    for (uint32_t y = 0; y < fb->height; ++y)
+        for (uint32_t x = 0; x < fb->width; ++x)
+            if ((fb->color[y * fb->width + x] & 0xFFFFFFu) == 0xFAC850u) {
+                *out_x = (float)x;
+                *out_y = (float)y + 2.0f;
+                return;
+            }
+    WPE_TEST_ASSERT_MSG(false, "no corner handle on screen");
+}
+
+/* Corner snap in the viewport: a's far top corner dragged onto b's, the same corner of an equal box 3 m to
+ * the right, moves a onto b (one undo step). */
+static void test_editor_corner_snap_drag(void) {
+    UiRig rig = {.editor = open_editor()};
+    WPE_TEST_ASSERT_OK(wpe_editor_ui_create(rig.editor, NULL, &rig.ui));
+    WPE_TEST_ASSERT_OK(wpe_renderer_create(&(WPE_RendererDesc){.width = 1280, .height = 720}, &rig.renderer));
+    run_ok(rig.editor,
+           "{\"cmd\": \"create_entity\", \"entity\": {\"name\": \"a\", \"transform\": {\"euler\": [0, "
+           "30, 0]}, \"mesh\": {\"model\": \"meshes/box.prim\"}}}");
+    run_ok(rig.editor,
+           "{\"cmd\": \"create_entity\", \"entity\": {\"name\": \"b\", \"transform\": {\"position\": "
+           "[3, 0.5, 0], \"euler\": [0, 30, 0]}, \"mesh\": {\"model\": \"meshes/box.prim\"}}}");
+    const WPE_Entity a = id_of(rig.editor, "a"), b = id_of(rig.editor, "b");
+    run_ok(rig.editor, "{\"cmd\": \"camera\", \"position\": [1.5, 3, 7], \"target\": [1.5, 0, 0]}");
+    run_ok(rig.editor, "{\"cmd\": \"set_view\", \"value\": {\"gizmo\": \"corner\"}}");
+    rig_frames(&rig, 2);
+    rig_mouse(&rig, SDL_EVENT_MOUSE_MOTION, 298.0f, 37.0f); /* The Viewport tab (see the gizmo test). */
+    rig_mouse(&rig, SDL_EVENT_MOUSE_BUTTON_DOWN, 298.0f, 37.0f);
+    rig_mouse(&rig, SDL_EVENT_MOUSE_BUTTON_UP, 298.0f, 37.0f);
+    char command[64];
+    snprintf(command, sizeof command, "{\"cmd\": \"select\", \"id\": %u}", b);
+    run_ok(rig.editor, command);
+    float bx, by, ax, ay;
+    topmost_handle(&rig, &bx, &by);
+    snprintf(command, sizeof command, "{\"cmd\": \"select\", \"id\": %u}", a);
+    run_ok(rig.editor, command);
+    topmost_handle(&rig, &ax, &ay);
+    const uint32_t undo = wpe_editor_undo_count(rig.editor);
+    rig_mouse(&rig, SDL_EVENT_MOUSE_MOTION, ax, ay);
+    rig_mouse(&rig, SDL_EVENT_MOUSE_BUTTON_DOWN, ax, ay);
+    for (int step = 1; step <= 4; ++step)
+        rig_mouse(&rig, SDL_EVENT_MOUSE_MOTION, ax + (bx - ax) * (float)step / 4.0f,
+                  ay + (by - ay) * (float)step / 4.0f);
+    rig_mouse(&rig, SDL_EVENT_MOUSE_BUTTON_UP, bx, by);
+    const WPE_Vec3 moved = position_of(rig.editor, a);
+    WPE_TEST_ASSERT_NEAR(3.0, (double)moved.x, 1e-4);
+    WPE_TEST_ASSERT_NEAR(0.5, (double)moved.y, 1e-4);
+    WPE_TEST_ASSERT_NEAR(0.0, (double)moved.z, 1e-4);
+    WPE_TEST_ASSERT_EQ_UINT(undo + 1, wpe_editor_undo_count(rig.editor));
+    wpe_renderer_destroy(rig.renderer);
+    wpe_editor_ui_destroy(rig.ui);
+    wpe_editor_destroy(rig.editor);
+}
+
 /* Dragging the gizmo's X handle moves every selected entity by the same amount, as one undo step; a box
  * dragged over empty space selects what's inside it. */
 static void test_editor_gizmo_moves_the_selection(void) {
@@ -1509,6 +1568,95 @@ static void test_editor_fits_colliders_to_meshes(void) {
     wpe_editor_destroy(editor);
 }
 
+/* Corner snap: a flat tile (under a moved, scaled parent) put against a tilted one, corner to corner. */
+static void test_editor_snaps_box_corners(void) {
+    WPE_Editor* editor = open_editor();
+    run_ok(
+        editor,
+        "{\"cmd\": \"create_entity\", \"entity\": {\"name\": \"slope\", \"transform\": {\"position\": [10, "
+        "2, "
+        "0], \"euler\": [0, 0, 20], \"scale\": [4, 0.2, 4]}, \"mesh\": {\"model\": \"meshes/box.prim\"}}}");
+    run_ok(editor,
+           "{\"cmd\": \"create_entity\", \"entity\": {\"name\": \"group\", \"transform\": {\"position\": "
+           "[1, 1, 1], \"scale\": [2, 2, 2]}}}");
+    const WPE_Entity slope = id_of(editor, "slope"), group = id_of(editor, "group");
+    char command[320];
+    snprintf(command, sizeof command,
+             "{\"cmd\": \"create_entity\", \"entity\": {\"name\": \"flat\", \"parent\": %u, \"transform\": "
+             "{\"scale\": [4, 0.2, 4]}, \"mesh\": {\"model\": \"meshes/box.prim\"}}}",
+             group);
+    run_ok(editor, command);
+    const WPE_Entity flat = id_of(editor, "flat");
+    /* The flat tile's +X top corner (1 + 2) onto the slope's -X top corner (2), which the slope's turn
+     * lifts and pulls in: (-2, 0.1, -2) turned 20 degrees about Z, at (10, 2, 0). */
+    const double c = cos(20.0 * 3.14159265358979 / 180.0), s = sin(20.0 * 3.14159265358979 / 180.0);
+    const double target[3] = {10.0 - 2.0 * c - 0.1 * s, 2.0 - 2.0 * s + 0.1 * c, -2.0};
+    /* The flat corner is at group + 2 * (position + (2, 0.1, -2)). */
+    const double expected[3] = {(target[0] - 1.0) / 2.0 - 2.0, (target[1] - 1.0) / 2.0 - 0.1,
+                                (target[2] - 1.0) / 2.0 + 2.0};
+    const uint32_t steps = wpe_editor_undo_count(editor);
+    snprintf(command, sizeof command,
+             "{\"cmd\": \"snap_corner\", \"id\": %u, \"corner\": 3, \"target\": %u, \"target_corner\": 2}",
+             flat, slope);
+    run_ok(editor, command);
+    WPE_TEST_ASSERT_EQ_UINT(steps + 1, wpe_editor_undo_count(editor));
+    WPE_Vec3 at = position_of(editor, flat);
+    for (int i = 0; i < 3; ++i)
+        WPE_TEST_ASSERT_NEAR(expected[i], (double)at.v[i], 1e-4);
+    /* The slope turned the other way round its own Y: its boxes follow (corner 0 is now at +X+Z). */
+    snprintf(
+        command, sizeof command,
+        "{\"cmd\": \"set_component\", \"id\": %u, \"component\": \"transform\", \"value\": {\"position\": "
+        "[0, 0, 0], \"euler\": [0, 180, 0], \"scale\": [4, 0.2, 4]}}",
+        slope);
+    run_ok(editor, command);
+    snprintf(command, sizeof command,
+             "{\"cmd\": \"snap_corner\", \"id\": %u, \"corner\": 0, \"target\": %u, \"target_corner\": 0}",
+             flat, slope);
+    run_ok(editor, command);
+    at = position_of(editor, flat); /* The flat's (-2, -0.1, -2) corner onto (2, -0.1, 2). */
+    const double turned[3] = {(2.0 - 1.0) / 2.0 + 2.0, (-0.1 - 1.0) / 2.0 + 0.1, (2.0 - 1.0) / 2.0 + 2.0};
+    for (int i = 0; i < 3; ++i)
+        WPE_TEST_ASSERT_NEAR(turned[i], (double)at.v[i], 1e-4);
+    /* Undo puts it back. */
+    run_ok(editor, "{\"cmd\": \"undo\"}");
+    at = position_of(editor, id_of(editor, "flat"));
+    for (int i = 0; i < 3; ++i)
+        WPE_TEST_ASSERT_NEAR(expected[i], (double)at.v[i], 1e-4);
+    /* Refused, with no undo step: a corner out of range, a target inside the entity (or itself), no box. */
+    const WPE_Entity flat_now = id_of(editor, "flat"), slope_now = id_of(editor, "slope"),
+                     group_now = id_of(editor, "group");
+    const uint32_t before = wpe_editor_undo_count(editor);
+    snprintf(command, sizeof command,
+             "{\"cmd\": \"snap_corner\", \"id\": %u, \"corner\": 8, \"target\": %u, \"target_corner\": 0}",
+             flat_now, slope_now);
+    wpe_json_free(run(editor, command, false));
+    snprintf(command, sizeof command,
+             "{\"cmd\": \"snap_corner\", \"id\": %u, \"corner\": 1.5, \"target\": %u, \"target_corner\": 0}",
+             flat_now, slope_now);
+    wpe_json_free(run(editor, command, false));
+    snprintf(command, sizeof command, "{\"cmd\": \"snap_corner\", \"id\": %u, \"corner\": 0, \"target\": %u}",
+             flat_now, slope_now);
+    wpe_json_free(run(editor, command, false));
+    snprintf(command, sizeof command,
+             "{\"cmd\": \"snap_corner\", \"id\": %u, \"corner\": 0, \"target\": %u, \"target_corner\": 0}",
+             flat_now, flat_now);
+    wpe_json_free(run(editor, command, false));
+    snprintf(command, sizeof command,
+             "{\"cmd\": \"snap_corner\", \"id\": %u, \"corner\": 0, \"target\": %u, \"target_corner\": 0}",
+             group_now, flat_now);
+    wpe_json_free(run(editor, command, false));
+    run_ok(editor, "{\"cmd\": \"create_entity\", \"entity\": {\"name\": \"empty\", \"transform\": {}}}");
+    const uint32_t with_empty = wpe_editor_undo_count(editor);
+    WPE_TEST_ASSERT_EQ_UINT(before + 1, with_empty);
+    snprintf(command, sizeof command,
+             "{\"cmd\": \"snap_corner\", \"id\": %u, \"corner\": 0, \"target\": %u, \"target_corner\": 0}",
+             id_of(editor, "empty"), slope_now);
+    wpe_json_free(run(editor, command, false));
+    WPE_TEST_ASSERT_EQ_UINT(with_empty, wpe_editor_undo_count(editor));
+    wpe_editor_destroy(editor);
+}
+
 /* A key held when a play test stops must not still be held when the next one starts. */
 static void test_editor_play_does_not_keep_keys_held(void) {
     WPE_Editor* editor = open_editor();
@@ -1884,18 +2032,18 @@ WPE_TEST_MAIN(
     WPE_TEST_CASE(test_editor_orders_siblings), WPE_TEST_CASE(test_editor_2d_view_shows_the_game_and_its_ui),
     WPE_TEST_CASE(test_editor_play_does_not_keep_keys_held), WPE_TEST_CASE(test_editor_play_knows_the_scene),
     WPE_TEST_CASE(test_editor_takes_the_mouse_back_from_the_game),
-    WPE_TEST_CASE(test_editor_fits_colliders_to_meshes), WPE_TEST_CASE(test_editor_guards_unsaved_changes),
-    WPE_TEST_CASE(test_editor_focus_frames_the_selection), WPE_TEST_CASE(test_editor_snap_settings),
-    WPE_TEST_CASE(test_editor_view_settings_and_overlays), WPE_TEST_CASE(test_editor_physics_follows_edits),
-    WPE_TEST_CASE(test_editor_navigation), WPE_TEST_CASE(test_editor_hot_reloads_scripts),
-    WPE_TEST_CASE(test_editor_script_files), WPE_TEST_CASE(test_editor_new_script),
-    WPE_TEST_CASE(test_editor_neutral_lut_and_zones), WPE_TEST_CASE(test_editor_asset_files),
-    WPE_TEST_CASE(test_editor_every_api_function_is_documented), WPE_TEST_CASE(test_editor_script_properties),
-    WPE_TEST_CASE(test_editor_opens_project_in_edit_mode),
+    WPE_TEST_CASE(test_editor_fits_colliders_to_meshes), WPE_TEST_CASE(test_editor_snaps_box_corners),
+    WPE_TEST_CASE(test_editor_guards_unsaved_changes), WPE_TEST_CASE(test_editor_focus_frames_the_selection),
+    WPE_TEST_CASE(test_editor_snap_settings), WPE_TEST_CASE(test_editor_view_settings_and_overlays),
+    WPE_TEST_CASE(test_editor_physics_follows_edits), WPE_TEST_CASE(test_editor_navigation),
+    WPE_TEST_CASE(test_editor_hot_reloads_scripts), WPE_TEST_CASE(test_editor_script_files),
+    WPE_TEST_CASE(test_editor_new_script), WPE_TEST_CASE(test_editor_neutral_lut_and_zones),
+    WPE_TEST_CASE(test_editor_asset_files), WPE_TEST_CASE(test_editor_every_api_function_is_documented),
+    WPE_TEST_CASE(test_editor_script_properties), WPE_TEST_CASE(test_editor_opens_project_in_edit_mode),
     WPE_TEST_CASE(test_editor_edits_with_undo_and_redo), WPE_TEST_CASE(test_editor_duplicate_copies_children),
     WPE_TEST_CASE(test_editor_multi_selection), WPE_TEST_CASE(test_editor_multi_duplicate_and_delete),
-    WPE_TEST_CASE(test_editor_gizmo_moves_the_selection), WPE_TEST_CASE(test_editor_set_parent_many),
-    WPE_TEST_CASE(test_editor_hierarchy_drag_moves_the_selection),
+    WPE_TEST_CASE(test_editor_gizmo_moves_the_selection), WPE_TEST_CASE(test_editor_corner_snap_drag),
+    WPE_TEST_CASE(test_editor_set_parent_many), WPE_TEST_CASE(test_editor_hierarchy_drag_moves_the_selection),
     WPE_TEST_CASE(test_editor_scenes_environment_and_screenshots),
     WPE_TEST_CASE(test_editor_play_mode_restores_the_scene),
     WPE_TEST_CASE(test_editor_reloads_changed_assets))
