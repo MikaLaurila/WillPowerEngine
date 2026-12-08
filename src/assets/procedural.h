@@ -66,7 +66,8 @@ WPE_Material wpe_material_solid(WPE_Vec4 color, float metallic, float roughness)
  * Builds a model from a primitive description (a ".prim" JSON file, see docs/assets.md), e.g.
  * `{"shape": "box", "size": [1, 2, 1], "color": [0.9, 0.5, 0.1], "roughness": 0.4}`.
  * Shapes: "plane" (size, segments), "box" (size [x, y, z]), "sphere" (radius, rings, segments).
- * Material keys: color (RGB or RGBA, sRGB), metallic, roughness, emissive (RGB), double_sided; texture keys
+ * Material keys: color (RGB or RGBA, sRGB), metallic, roughness, emissive (RGB), double_sided; boxes take
+ * "faces" (per-face vertex colors, a top-to-bottom gradient on upright faces); texture keys
  * (texture, tile, tile_space, filter) are read but need wpe_model_load_primitive() to load the image.
  * Unknown keys are errors.
  *

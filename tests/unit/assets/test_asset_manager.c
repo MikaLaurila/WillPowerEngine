@@ -250,6 +250,61 @@ static void test_assets_primitive_textures(void) {
     wpe_test_assets_destroy(&t);
 }
 
+static WPE_Model* parse_prim(const char* text) {
+    WPE_Model* model = NULL;
+    const WPE_Result result = wpe_model_parse_primitive(text, strlen(text), "faces", &model);
+    if (result != WPE_RESULT_OK) wpe_model_destroy(model);
+    return result == WPE_RESULT_OK ? model : NULL;
+}
+
+/* The vertex color of the box face facing `normal`, at its upper (`top`) or lower corners. */
+static const float* face_color(const WPE_Model* m, WPE_Vec3 normal, bool top) {
+    for (uint32_t v = 0; v < m->vertex_count; ++v) {
+        if (wpe_vec3_dot(m->vertices[v].normal, normal) > 0.5f && (m->vertices[v].position.y > 0.0f) == top)
+            return m->vertices[v].color;
+    }
+    return NULL;
+}
+
+static void test_assets_primitive_face_colors(void) {
+    WPE_Model* m = parse_prim("{\"shape\": \"box\", \"faces\": {\"sides\": {\"color\": [0.5, 0.5, 0.5]},\n"
+                              " \"front\": {\"top\": [0.9, 0.8, 0.7], \"bottom\": [0.2, 0.1, 0.3]},\n"
+                              " \"top\": {\"color\": [0, 1, 0]}}}");
+    WPE_TEST_ASSERT(m != NULL);
+    /* The front fades from its upper edge down; other sides take "sides"; top its own; bottom stays white. */
+    const float* front_top = face_color(m, wpe_vec3(0, 0, 1), true);
+    const float* front_bottom = face_color(m, wpe_vec3(0, 0, 1), false);
+    WPE_TEST_ASSERT_NEAR(0.9, front_top[0], 1e-6);
+    WPE_TEST_ASSERT_NEAR(0.3, front_bottom[2], 1e-6);
+    WPE_TEST_ASSERT_NEAR(1.0, front_top[3], 1e-6);
+    WPE_TEST_ASSERT_NEAR(0.5, face_color(m, wpe_vec3(-1, 0, 0), false)[1], 1e-6);
+    WPE_TEST_ASSERT_NEAR(0.5, face_color(m, wpe_vec3(0, 0, -1), true)[2], 1e-6);
+    WPE_TEST_ASSERT_NEAR(0.0, face_color(m, wpe_vec3(0, 1, 0), true)[0], 1e-6);
+    WPE_TEST_ASSERT_NEAR(1.0, face_color(m, wpe_vec3(0, -1, 0), false)[0], 1e-6);
+    wpe_model_destroy(m);
+
+    /* Without "faces", boxes stay white. */
+    m = parse_prim("{\"shape\": \"box\"}");
+    WPE_TEST_ASSERT(m != NULL);
+    for (uint32_t v = 0; v < m->vertex_count; ++v)
+        WPE_TEST_ASSERT_NEAR(1.0, m->vertices[v].color[1], 1e-6);
+    wpe_model_destroy(m);
+
+    quiet(true);
+    const char* bad[] = {
+        "{\"shape\": \"sphere\", \"faces\": {\"front\": {\"color\": [1, 0, 0]}}}",
+        "{\"shape\": \"box\", \"faces\": {\"forward\": {\"color\": [1, 0, 0]}}}",
+        "{\"shape\": \"box\", \"faces\": {\"top\": {\"bottom\": [1, 0, 0]}}}",
+        "{\"shape\": \"box\", \"faces\": {\"front\": {\"colour\": [1, 0, 0]}}}",
+        "{\"shape\": \"box\", \"faces\": {\"front\": {\"color\": [1, 0, 0, 0.5]}}}",
+        "{\"shape\": \"box\", \"faces\": {\"front\": [1, 0, 0]}}",
+        "{\"shape\": \"box\", \"faces\": [1]}",
+    };
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; ++i)
+        WPE_TEST_ASSERT_MSG(parse_prim(bad[i]) == NULL, "accepted: %s", bad[i]);
+    quiet(false);
+}
+
 static void test_assets_add_takes_ownership(void) {
     WPE_TestAssets t = wpe_test_assets_create(NULL, 0);
     WPE_Model* box = NULL;
@@ -453,7 +508,8 @@ static void test_assets_reload_changed_files(void) {
 
 WPE_TEST_MAIN(WPE_TEST_CASE(test_assets_load_caches_and_counts_references),
               WPE_TEST_CASE(test_assets_primitive_models), WPE_TEST_CASE(test_assets_primitive_textures),
-              WPE_TEST_CASE(test_assets_load_errors), WPE_TEST_CASE(test_assets_add_takes_ownership),
-              WPE_TEST_CASE(test_assets_fonts), WPE_TEST_CASE(test_assets_custom_type_from_pak),
+              WPE_TEST_CASE(test_assets_primitive_face_colors), WPE_TEST_CASE(test_assets_load_errors),
+              WPE_TEST_CASE(test_assets_add_takes_ownership), WPE_TEST_CASE(test_assets_fonts),
+              WPE_TEST_CASE(test_assets_custom_type_from_pak),
               WPE_TEST_CASE(test_assets_gltf_with_relative_buffer_from_directory_and_pak),
               WPE_TEST_CASE(test_assets_reload_changed_files))

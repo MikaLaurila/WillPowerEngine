@@ -5,6 +5,9 @@ All notable changes to WillPowerEngine are recorded here. Backward-incompatible 
 ## [Unreleased]
 
 ### Added
+- `.prim` boxes: `faces` colors single faces (`front`, `back`, `left`, `right`, `top`, `bottom`, or `sides`
+  for the four upright ones), with an optional `top`-to-`bottom` gradient on upright faces, multiplying the
+  color and texture. For side-view ground whose camera-facing front darkens from the lip down.
 - `wpe.set_sound_pitch(voice, pitch)` (C: `wpe_audio_set_voice_pitch`): change a playing voice's pitch at once,
   for engine sounds that follow the revs.
 - Sun rays: the `sun_rays` post effect, beams of light fanning out from a screen point (which may lie off the

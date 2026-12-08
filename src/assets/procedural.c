@@ -330,6 +330,78 @@ static WPE_Result wpe__prim_texture(WPE_Model* model, const char* path, bool nea
     return WPE_RESULT_OK;
 }
 
+/* A box face's vertex colors: its upper corners take `top`, its lower ones `bottom` (both `color` unless set;
+ * the top and bottom faces take one color). */
+typedef struct wpe__PrimFace {
+    float top[3], bottom[3];
+} wpe__PrimFace;
+
+/* Box faces in wpe_model_create_box()'s order: +X, -X, +Y, -Y, +Z, -Z. */
+static const char* const wpe__prim_face_names[6] = {"right", "left", "top", "bottom", "front", "back"};
+
+static bool wpe__prim_face(const WPE_JsonValue* value, bool side, wpe__PrimFace* io_face, const char* name,
+                           const char* face_name) {
+    if (wpe_json_type(value) != WPE_JSON_OBJECT) {
+        wpe_log_error("'%s': face \"%s\" must be an object", name, face_name);
+        return false;
+    }
+    for (uint32_t i = 0; i < wpe_json_count(value); ++i) {
+        const char* key = NULL;
+        wpe_json_member(value, i, &key);
+        if (strcmp(key, "color") != 0 && (!side || (strcmp(key, "top") != 0 && strcmp(key, "bottom") != 0))) {
+            wpe_log_error("'%s': face \"%s\": unknown key \"%s\" (%s)", name, face_name, key,
+                          side ? "\"color\", \"top\" or \"bottom\"" : "only \"color\"");
+            return false;
+        }
+    }
+    float color[3] = {1, 1, 1};
+    memcpy(color, io_face->top, sizeof color);
+    const WPE_JsonValue* whole = wpe_json_get(value, "color");
+    if (!wpe__prim_numbers(whole, 3, 3, color, name, "color")) return false;
+    if (whole) {
+        memcpy(io_face->top, color, sizeof color);
+        memcpy(io_face->bottom, color, sizeof color);
+    }
+    return wpe__prim_numbers(wpe_json_get(value, "top"), 3, 3, io_face->top, name, "top") &&
+           wpe__prim_numbers(wpe_json_get(value, "bottom"), 3, 3, io_face->bottom, name, "bottom");
+}
+
+/* Reads "faces" (`value` may be NULL): "sides" first, then each face over it. */
+static bool wpe__prim_faces(const WPE_JsonValue* value, wpe__PrimFace faces[6], const char* name) {
+    for (int f = 0; f < 6; ++f)
+        faces[f] = (wpe__PrimFace){.top = {1, 1, 1}, .bottom = {1, 1, 1}};
+    if (!value) return true;
+    if (wpe_json_type(value) != WPE_JSON_OBJECT) {
+        wpe_log_error("'%s': \"faces\" must be an object", name);
+        return false;
+    }
+    for (uint32_t i = 0; i < wpe_json_count(value); ++i) {
+        const char* key = NULL;
+        wpe_json_member(value, i, &key);
+        bool found = strcmp(key, "sides") == 0;
+        for (int f = 0; f < 6 && !found; ++f)
+            found = strcmp(key, wpe__prim_face_names[f]) == 0;
+        if (!found) {
+            wpe_log_error("'%s': unknown face \"%s\" (front, back, left, right, top, bottom or sides)", name,
+                          key);
+            return false;
+        }
+    }
+    const WPE_JsonValue* sides = wpe_json_get(value, "sides");
+    if (sides) {
+        wpe__PrimFace side = faces[0];
+        if (!wpe__prim_face(sides, true, &side, name, "sides")) return false;
+        for (int f = 0; f < 6; ++f)
+            if (f != 2 && f != 3) faces[f] = side;
+    }
+    for (int f = 0; f < 6; ++f) {
+        const WPE_JsonValue* face = wpe_json_get(value, wpe__prim_face_names[f]);
+        if (face && !wpe__prim_face(face, f != 2 && f != 3, &faces[f], name, wpe__prim_face_names[f]))
+            return false;
+    }
+    return true;
+}
+
 WPE_Result wpe_model_parse_primitive(const char* text, size_t size, const char* name, WPE_Model** out_model) {
     return wpe_model_load_primitive(text, size, name, NULL, out_model);
 }
@@ -349,7 +421,7 @@ WPE_Result wpe_model_load_primitive(const char* text, size_t size, const char* n
     const WPE_JsonValue* root = wpe_json_root(doc);
     static const char* const known[] = {"shape",   "size",     "segments",   "rings",    "radius",
                                         "color",   "metallic", "roughness",  "emissive", "double_sided",
-                                        "texture", "tile",     "tile_space", "filter"};
+                                        "texture", "tile",     "tile_space", "filter",   "faces"};
     result = wpe_json_type(root) == WPE_JSON_OBJECT ? WPE_RESULT_OK : WPE_RESULT_ERROR_PARSE;
     if (result != WPE_RESULT_OK) wpe_log_error("'%s': a primitive description must be a JSON object", name);
     for (uint32_t i = 0; result == WPE_RESULT_OK && i < wpe_json_count(root); ++i) {
@@ -414,6 +486,15 @@ WPE_Result wpe_model_load_primitive(const char* text, size_t size, const char* n
         result = WPE_RESULT_ERROR_PARSE;
     }
 
+    const WPE_JsonValue* faces_value = wpe_json_get(root, "faces");
+    wpe__PrimFace faces[6];
+    if (result == WPE_RESULT_OK && !wpe__prim_faces(faces_value, faces, name))
+        result = WPE_RESULT_ERROR_PARSE;
+    if (result == WPE_RESULT_OK && faces_value && (!shape || strcmp(shape, "box") != 0)) {
+        wpe_log_error("'%s': \"faces\" is for boxes only", name);
+        result = WPE_RESULT_ERROR_PARSE;
+    }
+
     WPE_Material material =
         wpe_material_solid(wpe_vec4(color[0], color[1], color[2], color[3]), metallic, roughness);
     material.emissive_factor = wpe_vec3(emissive[0], emissive[1], emissive[2]);
@@ -442,6 +523,14 @@ WPE_Result wpe_model_load_primitive(const char* text, size_t size, const char* n
         if (!wpe__prim_numbers(size_value, 3, 3, size3, name, "size")) result = WPE_RESULT_ERROR_PARSE;
         if (result == WPE_RESULT_OK)
             result = wpe_model_create_box(wpe_vec3(size3[0], size3[1], size3[2]), &material, out_model);
+        /* Face colors go into the vertex colors (multiplying the material's color and texture). */
+        for (uint32_t i = 0; result == WPE_RESULT_OK && faces_value && i < (*out_model)->vertex_count; ++i) {
+            WPE_MeshVertex* vertex = &(*out_model)->vertices[i];
+            const wpe__PrimFace* face = &faces[i / 4];
+            const float* rgb = vertex->position.y > 0.0f ? face->top : face->bottom;
+            for (int c = 0; c < 3; ++c)
+                vertex->color[c] = rgb[c];
+        }
     } else if (strcmp(shape, "sphere") == 0) {
         result = wpe_model_create_sphere(radius, rings > 0.0f ? (uint32_t)rings : 12u,
                                          segments > 0.0f ? (uint32_t)segments : 24u, &material, out_model);
