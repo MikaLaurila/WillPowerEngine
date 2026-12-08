@@ -237,6 +237,9 @@ static int wpe__api_instantiate(lua_State* L) {
                 t = wpe_ecs_get_component(host->ecs, root, WPE_COMP_TRANSFORM);
             }
             if (has_position && t) t->position = position;
+            /* Its bodies exist at once, as with wpe.add_rigidbody: its script's first on_fixed_update may
+             * come before the next physics step (a frame without one in between). */
+            if (host->physics) wpe__raise_result(L, "instantiate", wpe_physics_create_bodies(host->physics));
             lua_pushnumber(L, (double)root);
             return 1;
         }

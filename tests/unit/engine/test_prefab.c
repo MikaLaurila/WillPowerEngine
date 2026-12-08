@@ -277,6 +277,25 @@ static void test_prefab_save_apply_revert_unpack(void) {
     wpe_engine_destroy(engine);
 }
 
+/* A prefab's bodies exist as soon as a script instantiates it, at the position given: a script started in a
+ * frame without a fixed step runs its on_fixed_update before the next physics step. */
+static void test_prefab_instances_have_bodies_at_once(void) {
+    WPE_Engine* engine = open_project();
+    write_text(PROJECT "/prefabs/ball.prefab",
+               "{\"format\": \"wpe.prefab\", \"version\": 1, \"entities\": [{\"id\": 1, \"name\": \"ball\", "
+               "\"transform\": {}, \"rigidbody\": {\"type\": \"dynamic\"}, \"collider\": {\"shape\": "
+               "\"sphere\", \"size\": [0.5, 0, 0]}}]}");
+    WPE_TEST_ASSERT_OK(
+        wpe_script_host_run(wpe_engine_scripts(engine), "test",
+                            "local b = wpe.instantiate('prefabs/ball.prefab', vector.create(10, 3, 0))\n"
+                            "assert(wpe.get_velocity(b) == vector.zero)\n"
+                            "wpe.set_velocity(b, vector.create(1, 0, 0))\n"
+                            "assert(wpe.get_velocity(b).x == 1)\n"
+                            "local hit = wpe.raycast(vector.create(10, 10, 0), vector.create(0, -1, 0), 20)\n"
+                            "assert(hit and hit.entity == b and math.abs(hit.point.y - 3.5) < 1e-3)\n"));
+    wpe_engine_destroy(engine);
+}
+
 static void test_prefab_mistakes_are_reported(void) {
     WPE_Engine* engine = open_project();
     WPE_Ecs* ecs = wpe_engine_ecs(engine);
@@ -404,5 +423,6 @@ WPE_TEST_MAIN(WPE_TEST_CASE(test_prefab_instances_load_with_overrides),
               WPE_TEST_CASE(test_prefab_scenes_save_references_and_round_trip),
               WPE_TEST_CASE(test_prefab_edits_reach_instances),
               WPE_TEST_CASE(test_prefab_save_apply_revert_unpack),
+              WPE_TEST_CASE(test_prefab_instances_have_bodies_at_once),
               WPE_TEST_CASE(test_prefab_mistakes_are_reported),
               WPE_TEST_CASE(test_prefab_duplicate_copies_subtrees))

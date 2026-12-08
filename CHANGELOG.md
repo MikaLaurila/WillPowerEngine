@@ -167,6 +167,10 @@ All notable changes to WillPowerEngine are recorded here. Backward-incompatible 
   sweep until length/(1 + length), so a crescent can fly whole (drawn in quickly, let go at the end).
 
 ### Fixed
+- A prefab a script instantiated had no physics body until the next physics step, so `wpe.get_velocity` and
+  the other body functions raised "has no rigid body" on it. A script started in a frame without a fixed step
+  (common on fast displays) ran its first `on_fixed_update` before that step. `wpe.instantiate` now makes the
+  instance's bodies at once, at the position given, as `wpe.add_rigidbody` does.
 - `wpe.set_sound_volume` (`wpe_audio_set_voice_volume`) turning a voice up past the volume it was played at:
   miniaudio's fader clips before the voice's own volume applies, so the sound came out clipped and near its
   starting volume, or dropped out when set every frame. A louder volume now becomes the voice's base.
