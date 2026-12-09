@@ -1909,10 +1909,22 @@ static WPE_Result wpe__render(WPE_Engine* engine, WPE_Entity camera) {
         const WPE_Framebuffer* fb = wpe_renderer_framebuffer(engine->renderer);
         WPE_Mat4 view, projection;
         uint32_t count = 0;
-        /* (Slashes' distortions are placed on the whole screen: not in split screen.) */
+        WPE_PostCamera post = {.near_z = cam->near_z, .far_z = cam->far_z, .orthographic = cam->orthographic};
+        /* (Slashes' distortions and the sun's place are on the whole screen: not in split screen.) */
         if (!split && wpe_scene_camera_matrices(engine->ecs, camera, (float)fb->width / (float)fb->height,
                                                 &view, &projection)) {
             const WPE_Mat4 view_projection = wpe_mat4_mul(&projection, &view);
+            WPE_Vec3 sun;
+            if (wpe_scene_sun(engine->ecs, &render, &sun, NULL)) {
+                /* Toward the sun, infinitely far: a direction (w = 0), so only the camera's turn counts. */
+                const WPE_Vec4 clip =
+                    wpe_mat4_mul_vec4(&view_projection, wpe_vec4(-sun.x, -sun.y, -sun.z, 0.0f));
+                if (clip.w > 1e-6f) {
+                    post.has_sun = true;
+                    post.sun_x = 0.5f + 0.5f * clip.x / clip.w;
+                    post.sun_y = 0.5f - 0.5f * clip.y / clip.w;
+                }
+            }
             count = wpe_slash_distortions(engine->ecs, &view_projection, fb->width, fb->height, distortions,
                                           points, WPE__SLASH_DISTORTIONS);
             for (uint32_t i = 0; i < count; ++i)
@@ -1921,8 +1933,6 @@ static WPE_Result wpe__render(WPE_Engine* engine, WPE_Entity camera) {
         if (grade.lut) effects[count++] = wpe_postfx_color_lut(&grade);
         if (haze.strength_pixels > 0.0f) effects[count++] = wpe_postfx_heat_haze(&haze);
         count += wpe_scene_environment_effects(env, &effects[count]);
-        const WPE_PostCamera post = {
-            .near_z = cam->near_z, .far_z = cam->far_z, .orthographic = cam->orthographic};
         if (count > 0) result = wpe_postfx_apply(engine->postfx, engine->renderer, effects, count, &post);
     }
     engine->stats.postfx_ms = wpe__ms_since(&mark);

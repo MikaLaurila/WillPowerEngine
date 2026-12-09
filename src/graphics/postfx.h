@@ -38,6 +38,11 @@ typedef struct WPE_PostCamera {
     float near_z;
     float far_z;
     bool orthographic;
+    /* Where the scene's sun is on screen, for effects that follow it (the lens flare): fractions of the
+     * screen from its top-left, possibly off it; `has_sun` false when there is none or it is behind the
+     * camera. */
+    bool has_sun;
+    float sun_x, sun_y;
 } WPE_PostCamera;
 
 typedef struct WPE_PostContext {
@@ -358,6 +363,37 @@ WPE_PostEffect wpe_postfx_sun_rays(const WPE_SunRaysParams* params);
 /** @return The sun rays' default parameters. @thread_safety Any thread */
 WPE_SunRaysParams wpe_sun_rays_default(void);
 
+/* Lens flare: the sun shining into the camera, as racing games of the 1990s drew it: a glow on the sun, a
+ * horizontal streak through it and a chain of tinted ghosts (polygons, the lens's aperture) along the line
+ * from the sun through the middle of the screen, screen-blended over the image, plus a `wash` lightening the
+ * whole screen the more directly the camera looks at it. It follows the scene's sun (WPE_PostCamera.sun_*)
+ * unless `follow_sun` is 0, then the point `center_x`, `center_y` (fractions of the screen). With depth,
+ * anything in front of the sun (nearer than the far plane: the sky has nothing nearer) hides it: the flare
+ * fades by how much of the sun's disc (`sun_radius` screen heights) is covered, so it flickers through trees.
+ * It fades out as the sun leaves the screen. Distances are fractions of the screen's height. */
+typedef struct WPE_LensFlareParams {
+    float strength;      /* 0..4: everything at once (0: none). */
+    uint32_t follow_sun; /* 1: at the scene's sun (default); 0: at center_x, center_y. */
+    float center_x, center_y;
+    float color_r, color_g, color_b; /* The light's color, 0..4 (the ghosts tint it). */
+    float glow;                      /* 0..4: the glow on the sun... */
+    float glow_radius;               /* ...this big. */
+    float streak;                    /* 0..4: the horizontal streak... */
+    float streak_length;             /* ...reaching this far either side. */
+    float ghosts;                    /* 0..4: the ghosts' brightness... */
+    float ghost_size;                /* ...and size (1 as designed). */
+    uint32_t sides;                  /* The ghosts' corners, 3..12 (6: hexagons), or 0: round. */
+    float wash;                      /* 0..1: how much the whole screen lightens, looking at the sun. */
+    float occlusion;                 /* 0..1: how much things in front of the sun hide the flare... */
+    float sun_radius;                /* ...looking this far around its center. */
+} WPE_LensFlareParams;
+
+/** @return The lens flare effect (the defaults when `params` is NULL). @thread_safety Any thread */
+WPE_PostEffect wpe_postfx_lens_flare(const WPE_LensFlareParams* params);
+
+/** @return The lens flare's default parameters. @thread_safety Any thread */
+WPE_LensFlareParams wpe_lens_flare_default(void);
+
 /* ---- Configured effects (scene files, scripts) ---------------------------------------------------- */
 
 #define WPE_POSTFX_MAX_EFFECTS 8u /* Effects a scene can have. */
@@ -380,8 +416,9 @@ typedef enum WPE_PostFxKind {
     WPE_POSTFX_UNDERWATER,
     WPE_POSTFX_HEAT_HAZE,
     WPE_POSTFX_SUN_RAYS,
+    WPE_POSTFX_LENS_FLARE,
 } WPE_PostFxKind;
-#define WPE_POSTFX_KIND_COUNT 16u
+#define WPE_POSTFX_KIND_COUNT 17u
 
 /** One configured built-in effect; only the parameters matching `kind` are used. */
 typedef struct WPE_PostFxConfig {
@@ -403,6 +440,7 @@ typedef struct WPE_PostFxConfig {
     WPE_UnderwaterParams underwater;
     WPE_HeatHazeParams heat_haze;
     WPE_SunRaysParams sun_rays;
+    WPE_LensFlareParams lens_flare;
 } WPE_PostFxConfig;
 
 /** A parameter of an effect kind: its name (in scene files and scripts), where it lives in a

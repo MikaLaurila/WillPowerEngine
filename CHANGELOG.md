@@ -5,6 +5,11 @@ All notable changes to WillPowerEngine are recorded here. Backward-incompatible 
 ## [Unreleased]
 
 ### Added
+- Lens flare: the `lens_flare` post effect, the sun shining into the camera as 1990s racing games drew it: a
+  glow, a horizontal streak, a chain of tinted hexagon ghosts through the middle of the screen and a wash over
+  it all looking straight at the sun. It finds the scene's sun on screen by itself (`WPE_PostCamera.has_sun`,
+  `sun_x`, `sun_y`, filled by the engine) and hides behind anything in front of it (depth), flickering
+  through trees. C: `wpe_postfx_lens_flare`, and `wpe_scene_sun` for the sun the renderer lights with.
 - Reflections: a mesh's `reflection` (0..1; `wpe.set_reflection(entity, amount)` for a subtree) mirrors the
   environment, screen-blended over its lit color, so the sky's bright parts and the sun's glint slide over it
   as it turns: the shine of a PlayStation-era racing car's paint. It mirrors the sky (a panorama sky's image,

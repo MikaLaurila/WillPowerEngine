@@ -1519,6 +1519,193 @@ WPE_PostEffect wpe_postfx_sun_rays(const WPE_SunRaysParams* params) {
                             .enabled = true};
 }
 
+/* ---- Lens flare --------------------------------------------------------------------------------------- */
+
+static const WPE_LensFlareParams wpe__lens_flare_defaults = {.strength = 1.0f,
+                                                             .follow_sun = 1,
+                                                             .center_x = 0.5f,
+                                                             .center_y = 0.3f,
+                                                             .color_r = 1.0f,
+                                                             .color_g = 0.92f,
+                                                             .color_b = 0.78f,
+                                                             .glow = 0.8f,
+                                                             .glow_radius = 0.12f,
+                                                             .streak = 0.35f,
+                                                             .streak_length = 0.7f,
+                                                             .ghosts = 0.4f,
+                                                             .ghost_size = 1.0f,
+                                                             .sides = 6,
+                                                             .wash = 0.2f,
+                                                             .occlusion = 1.0f,
+                                                             .sun_radius = 0.02f};
+
+WPE_LensFlareParams wpe_lens_flare_default(void) {
+    return wpe__lens_flare_defaults;
+}
+
+/* The ghosts along the line from the sun (0) through the screen's middle (1) and beyond: where, how big (in
+ * screen heights), their tint and whether they are a ring (only an outline) rather than a filled polygon. */
+static const struct {
+    float t, size, r, g, b;
+    bool ring;
+} wpe__flare_ghosts[] = {
+    {0.32f, 0.030f, 1.00f, 0.62f, 0.30f, false}, {0.55f, 0.018f, 0.60f, 1.00f, 0.55f, false},
+    {0.82f, 0.060f, 0.40f, 0.62f, 1.00f, false}, {1.12f, 0.022f, 1.00f, 0.90f, 0.50f, false},
+    {1.32f, 0.095f, 0.55f, 0.80f, 1.00f, true},  {1.58f, 0.045f, 1.00f, 0.50f, 0.70f, false},
+    {1.90f, 0.140f, 0.55f, 0.70f, 1.00f, false},
+};
+
+#define WPE__FLARE_SAMPLES 32          /* Depth samples over the sun's disc. */
+#define WPE__FLARE_EDGE_FADE 0.15f     /* Screen heights off the screen over which the flare fades out. */
+#define WPE__FLARE_SKY_DEPTH 0.98f     /* Linear depth, as a share of the far plane, that counts as sky. */
+#define WPE__FLARE_STREAK_WIDTH 0.005f /* Screen heights (at least 1.5 pixels). */
+
+/* What the passes share: the sun in pixels, how visible the flare is (0..1) and the screen's wash. */
+typedef struct wpe__FlareState {
+    float x, y;
+    float visible;
+    float wash;
+} wpe__FlareState;
+
+static void wpe__lens_flare_prepare(const WPE_PostContext* c, const void* params_ptr, void* scratch) {
+    const WPE_LensFlareParams* p = params_ptr;
+    wpe__FlareState* state = scratch;
+    *state = (wpe__FlareState){0};
+    const float w = (float)c->width, h = (float)c->height;
+    float fx = p->center_x, fy = p->center_y;
+    if (p->follow_sun) {
+        if (!c->camera.has_sun) return;
+        fx = c->camera.sun_x;
+        fy = c->camera.sun_y;
+    }
+    if (!isfinite(fx) || !isfinite(fy) || !(p->strength > 0.0f)) return;
+    state->x = fx * w;
+    state->y = fy * h;
+    /* Off the screen it fades out... */
+    const float ox = fmaxf(fmaxf(-state->x, state->x - w), 0.0f),
+                oy = fmaxf(fmaxf(-state->y, state->y - h), 0.0f);
+    float visible = wpe__clamp01(1.0f - sqrtf(ox * ox + oy * oy) / h / WPE__FLARE_EDGE_FADE);
+    /* ...and things in front of it hide it: the share of its disc (on the screen) not showing sky. */
+    if (visible > 0.0f && c->depth && p->occlusion > 0.0f && !c->camera.orthographic) {
+        const float radius = fmaxf(p->sun_radius, 0.0f) * h;
+        uint32_t seen = 0, covered = 0;
+        for (int k = 0; k < WPE__FLARE_SAMPLES; ++k) {
+            /* A sunflower spiral: evenly over the disc. */
+            const float rr = radius * sqrtf(((float)k + 0.5f) / (float)WPE__FLARE_SAMPLES);
+            const float a = (float)k * 2.39996323f;
+            const float sx = state->x + rr * cosf(a), sy = state->y + rr * sinf(a);
+            if (sx < 0.0f || sy < 0.0f || sx >= w || sy >= h) continue;
+            ++seen;
+            const float z = wpe_postfx_linear_depth(&c->camera, c->depth[(size_t)sy * c->width + (size_t)sx]);
+            if (z < WPE__FLARE_SKY_DEPTH * c->camera.far_z) ++covered;
+        }
+        if (seen > 0) visible *= 1.0f - wpe__clamp01(p->occlusion) * (float)covered / (float)seen;
+    }
+    state->visible = visible;
+    /* The wash: strongest looking straight at the sun. */
+    const float dx = state->x - 0.5f * w, dy = state->y - 0.5f * h;
+    const float near = wpe__clamp01(1.0f - sqrtf(dx * dx + dy * dy) / h / 0.6f);
+    state->wash = wpe__clamp01(p->wash) * near * near * visible;
+}
+
+/* How much of a ghost of `radius` pixels covers a point `dx`, `dy` from its center: a soft-edged polygon of
+ * `sides` corners (round below 3), brighter toward its rim, or only the rim for a ring. */
+static float wpe__flare_ghost(float dx, float dy, float radius, uint32_t sides, bool ring) {
+    const float d = sqrtf(dx * dx + dy * dy);
+    if (!(radius > 0.0f) || d >= radius * 1.15f) return 0.0f;
+    float edge = radius;
+    if (sides >= 3) {
+        /* The polygon's edge in this direction: its inner radius over the cosine of the angle off the
+         * nearest edge's middle. */
+        const float sector = 6.2831853f / (float)sides;
+        float a = atan2f(dy, dx) + 1.5707963f; /* (a corner straight up) */
+        a -= sector * floorf(a / sector);
+        edge = radius * cosf(0.5f * sector) / cosf(a - 0.5f * sector);
+    }
+    const float n = d / edge;
+    if (ring) {
+        const float q = (n - 1.0f) / 0.07f;
+        return expf(-q * q);
+    }
+    if (n >= 1.0f) return 0.0f;
+    const float soft = wpe__clamp01((1.0f - n) / 0.12f);
+    return soft * (0.45f + 0.55f * n * n);
+}
+
+static void wpe__lens_flare_pass(const WPE_PostContext* c, const void* params_ptr, uint32_t pass,
+                                 uint32_t row_begin, uint32_t row_end) {
+    (void)pass;
+    const WPE_LensFlareParams* p = params_ptr;
+    const wpe__FlareState* s = c->scratch;
+    const size_t begin = (size_t)row_begin * c->width, end = (size_t)row_end * c->width;
+    if (!s || !(s->visible > 0.0f) || !(p->strength > 0.0f)) {
+        memcpy(c->dst + begin, c->src + begin, (end - begin) * sizeof *c->dst);
+        return;
+    }
+    const float h = (float)c->height;
+    const float color[3] = {p->color_r, p->color_g, p->color_b};
+    const float amount = p->strength * s->visible;
+    const float glow_radius = fmaxf(p->glow_radius, 1e-4f) * h;
+    const float streak_width = fmaxf(WPE__FLARE_STREAK_WIDTH * h, 1.5f), /* (at least a line) */
+        streak_length = fmaxf(p->streak_length, 1e-4f) * h;
+    /* From the sun toward (and past) the screen's middle. */
+    const float to_x = 0.5f * (float)c->width - s->x, to_y = 0.5f * h - s->y;
+    const uint32_t sides = p->sides > 12u ? 12u : p->sides;
+    enum { GHOSTS = sizeof wpe__flare_ghosts / sizeof wpe__flare_ghosts[0] };
+    float gx[GHOSTS], gy[GHOSTS], gr[GHOSTS];
+    for (uint32_t g = 0; g < GHOSTS; ++g) {
+        gx[g] = s->x + to_x * wpe__flare_ghosts[g].t;
+        gy[g] = s->y + to_y * wpe__flare_ghosts[g].t;
+        gr[g] = wpe__flare_ghosts[g].size * fmaxf(p->ghost_size, 0.0f) * h;
+    }
+    for (uint32_t y = row_begin; y < row_end; ++y) {
+        const float fy = (float)y + 0.5f;
+        for (uint32_t x = 0; x < c->width; ++x) {
+            const size_t i = (size_t)y * c->width + x;
+            const float fx = (float)x + 0.5f;
+            const float dx = fx - s->x, dy = fy - s->y;
+            /* The glow (a wide halo and a hot core) and the streak, in the light's color... */
+            const float q = sqrtf(dx * dx + dy * dy) / glow_radius;
+            float white = p->glow * (expf(-q * q) + 0.6f * expf(-16.0f * q * q));
+            const float across = dy / streak_width, along = wpe__clamp01(1.0f - fabsf(dx) / streak_length);
+            white += p->streak * expf(-across * across) * along * along;
+            white = white * amount + s->wash;
+            float light[3] = {white, white, white};
+            /* ...and the ghosts in their tints. */
+            if (p->ghosts > 0.0f) {
+                for (uint32_t g = 0; g < GHOSTS; ++g) {
+                    const float cover =
+                        wpe__flare_ghost(fx - gx[g], fy - gy[g], gr[g], sides, wpe__flare_ghosts[g].ring);
+                    if (!(cover > 0.0f)) continue;
+                    const float k = cover * p->ghosts * amount;
+                    light[0] += k * wpe__flare_ghosts[g].r;
+                    light[1] += k * wpe__flare_ghosts[g].g;
+                    light[2] += k * wpe__flare_ghosts[g].b;
+                }
+            }
+            const WPE_Color src = c->src[i];
+            uint32_t out = src & 0xFF000000u;
+            for (int k = 0; k < 3; ++k) {
+                const float base = (float)((src >> (16 - 8 * k)) & 0xFFu) / 255.0f;
+                const float add = wpe__clamp01(color[k] * light[k]);
+                out |= (uint32_t)lroundf(wpe__clamp01(1.0f - (1.0f - base) * (1.0f - add)) * 255.0f)
+                       << (16 - 8 * k);
+            }
+            c->dst[i] = out;
+        }
+    }
+}
+
+WPE_PostEffect wpe_postfx_lens_flare(const WPE_LensFlareParams* params) {
+    return (WPE_PostEffect){.name = "lens_flare",
+                            .pass = wpe__lens_flare_pass,
+                            .pass_count = 1,
+                            .prepare = wpe__lens_flare_prepare,
+                            .scratch_size = sizeof(wpe__FlareState),
+                            .params = params ? params : &wpe__lens_flare_defaults,
+                            .enabled = true};
+}
+
 void wpe_postfx_advance(WPE_PostFxConfig* configs, uint32_t count, float dt) {
     if (!configs || !(dt > 0.0f)) return;
     for (uint32_t i = 0; i < count; ++i) {
@@ -1536,7 +1723,7 @@ void wpe_postfx_advance(WPE_PostFxConfig* configs, uint32_t count, float dt) {
 static const char* const wpe__kind_names[] = {
     "ssao",      "chromatic_aberration", "ps1",       "vignette", "color_adjust", "depth_of_field",
     "shockwave", "radial_blur",          "grayscale", "cracks",   "shatter",      "black_hole",
-    "acrylic",   "underwater",           "heat_haze", "sun_rays"};
+    "acrylic",   "underwater",           "heat_haze", "sun_rays", "lens_flare"};
 static_assert(sizeof wpe__kind_names / sizeof wpe__kind_names[0] == WPE_POSTFX_KIND_COUNT,
               "a name for every effect kind");
 
@@ -1650,6 +1837,24 @@ static const WPE_PostFxParam wpe__sun_rays_params[] = {
     {"glow_radius", offsetof(WPE_PostFxConfig, sun_rays.glow_radius), 0.001, 8, false},
     {"occlusion", offsetof(WPE_PostFxConfig, sun_rays.occlusion), 0, 1, false},
     {"occlusion_distance", offsetof(WPE_PostFxConfig, sun_rays.occlusion_distance), 0, 1e6, false}};
+static const WPE_PostFxParam wpe__lens_flare_params[] = {
+    {"strength", offsetof(WPE_PostFxConfig, lens_flare.strength), 0, 4, false},
+    {"follow_sun", offsetof(WPE_PostFxConfig, lens_flare.follow_sun), 0, 1, true},
+    {"center_x", offsetof(WPE_PostFxConfig, lens_flare.center_x), -4, 5, false},
+    {"center_y", offsetof(WPE_PostFxConfig, lens_flare.center_y), -4, 5, false},
+    {"color_r", offsetof(WPE_PostFxConfig, lens_flare.color_r), 0, 4, false},
+    {"color_g", offsetof(WPE_PostFxConfig, lens_flare.color_g), 0, 4, false},
+    {"color_b", offsetof(WPE_PostFxConfig, lens_flare.color_b), 0, 4, false},
+    {"glow", offsetof(WPE_PostFxConfig, lens_flare.glow), 0, 4, false},
+    {"glow_radius", offsetof(WPE_PostFxConfig, lens_flare.glow_radius), 0.001, 8, false},
+    {"streak", offsetof(WPE_PostFxConfig, lens_flare.streak), 0, 4, false},
+    {"streak_length", offsetof(WPE_PostFxConfig, lens_flare.streak_length), 0.001, 8, false},
+    {"ghosts", offsetof(WPE_PostFxConfig, lens_flare.ghosts), 0, 4, false},
+    {"ghost_size", offsetof(WPE_PostFxConfig, lens_flare.ghost_size), 0, 8, false},
+    {"sides", offsetof(WPE_PostFxConfig, lens_flare.sides), 0, 12, true},
+    {"wash", offsetof(WPE_PostFxConfig, lens_flare.wash), 0, 1, false},
+    {"occlusion", offsetof(WPE_PostFxConfig, lens_flare.occlusion), 0, 1, false},
+    {"sun_radius", offsetof(WPE_PostFxConfig, lens_flare.sun_radius), 0, 1, false}};
 static const WPE_PostFxParam wpe__grayscale_params[] = {
     {"strength", offsetof(WPE_PostFxConfig, grayscale.strength), 0, 1, false},
     {"tint_r", offsetof(WPE_PostFxConfig, grayscale.tint_r), 0, 2, false},
@@ -1710,6 +1915,7 @@ static const struct {
     WPE__TABLE(wpe__shatter_params),      WPE__TABLE(wpe__black_hole_params),
     WPE__TABLE(wpe__acrylic_params),      WPE__TABLE(wpe__underwater_params),
     WPE__TABLE(wpe__heat_haze_params),    WPE__TABLE(wpe__sun_rays_params),
+    WPE__TABLE(wpe__lens_flare_params),
 #undef WPE__TABLE
 };
 
@@ -1775,7 +1981,8 @@ WPE_PostFxConfig wpe_postfx_config_default(WPE_PostFxKind kind) {
                               .acrylic = wpe__acrylic_defaults,
                               .underwater = wpe__underwater_defaults,
                               .heat_haze = wpe__heat_haze_defaults,
-                              .sun_rays = wpe__sun_rays_defaults};
+                              .sun_rays = wpe__sun_rays_defaults,
+                              .lens_flare = wpe__lens_flare_defaults};
 }
 
 WPE_PostEffect wpe_postfx_from_config(const WPE_PostFxConfig* c) {
@@ -1828,6 +2035,9 @@ WPE_PostEffect wpe_postfx_from_config(const WPE_PostFxConfig* c) {
         break;
     case WPE_POSTFX_SUN_RAYS:
         effect = wpe_postfx_sun_rays(&c->sun_rays);
+        break;
+    case WPE_POSTFX_LENS_FLARE:
+        effect = wpe_postfx_lens_flare(&c->lens_flare);
         break;
     }
     effect.enabled = c->enabled;

@@ -212,6 +212,17 @@ bool wpe_scene_camera_matrices(const WPE_Ecs* ecs, WPE_Entity camera, float aspe
                                WPE_Mat4* out_projection);
 
 /**
+ * The scene's sun as wpe_scene_render lights with it: the first directional light that casts shadows, else
+ * the first directional light, else (with no lights at all and `settings->default_sun`) the default sun.
+ * @param settings Optional (NULL = defaults).
+ * @param out_direction The way its light travels (unit). @param out_color Optional: its color x intensity.
+ * @return Whether there is one.
+ * @thread_safety Thread owning the world
+ */
+bool wpe_scene_sun(const WPE_Ecs* ecs, const WPE_SceneRenderSettings* settings, WPE_Vec3* out_direction,
+                   WPE_Vec3* out_color);
+
+/**
  * Submits all visible meshes as seen from `camera`. Requires world matrices to be current
  * (call wpe_scene_update_transforms() first) and a frame to be recording on `renderer`.
  *

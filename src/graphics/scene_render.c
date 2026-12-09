@@ -397,6 +397,43 @@ typedef struct wpe__Sun {
     WPE_Vec3 color;
 } wpe__Sun;
 
+/* The sun: a shadow-casting directional light, else the first one, else the default sun in a world without
+ * lights. */
+static wpe__Sun wpe__find_sun(const WPE_Ecs* ecs, const WPE_SceneRenderSettings* settings) {
+    wpe__Sun sun = {0};
+    WPE_EcsIter it = wpe_ecs_query((WPE_Ecs*)ecs, (WPE_EcsQuery){.all = WPE_ECS_MASK(WPE_COMP_LIGHT) |
+                                                                        WPE_ECS_MASK(WPE_COMP_TRANSFORM)});
+    while (wpe_ecs_iter_next(&it)) {
+        const WPE_Light* light = wpe_ecs_iter_get(&it, WPE_COMP_LIGHT);
+        if (light->type != WPE_LIGHT_DIRECTIONAL) continue;
+        /* Prefer a shadow-casting sun; otherwise keep the first directional light. */
+        if (!sun.present || (light->cast_shadows && !sun.cast_shadows)) {
+            const WPE_Transform* t = wpe_ecs_iter_get(&it, WPE_COMP_TRANSFORM);
+            sun = (wpe__Sun){.present = true,
+                             .cast_shadows = light->cast_shadows,
+                             .direction = wpe__forward(&t->world),
+                             .color = wpe_vec3_scale(light->color, light->intensity)};
+        }
+    }
+    if (wpe_ecs_component_count(ecs, WPE_COMP_LIGHT) == 0 && settings->default_sun) {
+        sun = (wpe__Sun){.present = true,
+                         .direction = wpe_vec3_normalize(settings->default_sun_direction),
+                         .color = settings->default_sun_color};
+    }
+    return sun;
+}
+
+bool wpe_scene_sun(const WPE_Ecs* ecs, const WPE_SceneRenderSettings* settings, WPE_Vec3* out_direction,
+                   WPE_Vec3* out_color) {
+    if (!ecs || !out_direction) return false;
+    const WPE_SceneRenderSettings defaults = wpe_scene_render_settings_default();
+    const wpe__Sun sun = wpe__find_sun(ecs, settings ? settings : &defaults);
+    if (!sun.present) return false;
+    *out_direction = wpe_vec3_normalize(sun.direction);
+    if (out_color) *out_color = sun.color;
+    return true;
+}
+
 static WPE_Result wpe__gather_lights(WPE_SceneRenderer* sr, const WPE_Ecs* ecs,
                                      const WPE_SceneRenderSettings* settings, wpe__Sun* out_sun,
                                      WPE_ShaderLight** out_lights, uint32_t* out_count) {
@@ -413,16 +450,7 @@ static WPE_Result wpe__gather_lights(WPE_SceneRenderer* sr, const WPE_Ecs* ecs,
         const WPE_Light* light = wpe_ecs_iter_get(&it, WPE_COMP_LIGHT);
         const WPE_Transform* t = wpe_ecs_iter_get(&it, WPE_COMP_TRANSFORM);
         const WPE_Vec3 color = wpe_vec3_scale(light->color, light->intensity);
-        if (light->type == WPE_LIGHT_DIRECTIONAL) {
-            /* Prefer a shadow-casting sun; otherwise keep the first directional light. */
-            if (!sun.present || (light->cast_shadows && !sun.cast_shadows)) {
-                sun = (wpe__Sun){.present = true,
-                                 .cast_shadows = light->cast_shadows,
-                                 .direction = wpe__forward(&t->world),
-                                 .color = color};
-            }
-            continue;
-        }
+        if (light->type == WPE_LIGHT_DIRECTIONAL) continue; /* (The sun: wpe__find_sun.) */
         if (!(light->range > 0.0f)) continue;
         const float outer = light->outer_cone > light->inner_cone ? light->outer_cone : light->inner_cone;
         lights[count++] = (WPE_ShaderLight){
@@ -435,11 +463,7 @@ static WPE_Result wpe__gather_lights(WPE_SceneRenderer* sr, const WPE_Ecs* ecs,
             .spot = light->type == WPE_LIGHT_SPOT,
         };
     }
-    if (capacity == 0 && settings->default_sun) {
-        sun = (wpe__Sun){.present = true,
-                         .direction = wpe_vec3_normalize(settings->default_sun_direction),
-                         .color = settings->default_sun_color};
-    }
+    sun = wpe__find_sun(ecs, settings);
     *out_sun = sun;
     *out_lights = lights;
     *out_count = count;

@@ -366,6 +366,92 @@ static void test_environment_sun_rays(void) {
     wpe_renderer_destroy(r);
 }
 
+static uint32_t wpe__flare_sum(const WPE_Color* c, int x, int y, int w) {
+    const WPE_Color v = c[y * w + x];
+    return ((v >> 16) & 0xFFu) + ((v >> 8) & 0xFFu) + (v & 0xFFu);
+}
+
+static void test_environment_lens_flare(void) {
+    /* The sun at (16, 24) of a black 64 x 64 frame showing sky (depth 1): a glow on it, a streak through it
+     * sideways, ghosts along the line through the middle; nothing without a sun, behind something or far off
+     * the screen. */
+    enum { W = 64, H = 64 };
+    WPE_Renderer* r = NULL;
+    WPE_TEST_ASSERT_OK(wpe_renderer_create(&(WPE_RendererDesc){.width = W, .height = H}, &r));
+    WPE_PostChain* chain = NULL;
+    WPE_TEST_ASSERT_OK(wpe_postfx_create(&chain));
+    WPE_PostCamera camera = {
+        .near_z = 0.1f, .far_z = 100.0f, .has_sun = true, .sun_x = 0.25f, .sun_y = 0.375f};
+    const WPE_ClearDesc black = {
+        .clear_color = true, .color = wpe_color_rgba8(0, 0, 0, 255), .clear_depth = true, .depth = 1};
+    WPE_LensFlareParams flare = wpe_lens_flare_default();
+    flare.color_r = flare.color_g = flare.color_b = 1.0f;
+    flare.wash = 0.0f;
+    const WPE_PostEffect effect = wpe_postfx_lens_flare(&flare);
+    WPE_TEST_ASSERT_OK(wpe_renderer_begin_frame(r, &black));
+    WPE_TEST_ASSERT_OK(wpe_renderer_end_frame(r));
+    WPE_TEST_ASSERT_OK(wpe_postfx_apply(chain, r, &effect, 1, &camera));
+    const WPE_Color* c = wpe_renderer_framebuffer(r)->color;
+    WPE_TEST_ASSERT(wpe__flare_sum(c, 16, 24, W) > 600);
+    /* The streak: 12 pixels to the side brighter than 12 above. */
+    WPE_TEST_ASSERT_MSG(wpe__flare_sum(c, 28, 24, W) > wpe__flare_sum(c, 16, 12, W) + 20, "side %u, above %u",
+                        wpe__flare_sum(c, 28, 24, W), wpe__flare_sum(c, 16, 12, W));
+    /* A ghost past the middle (t = 1.32 along sun -> middle: a ring of 6 pixels at (37.1, 34.6)), brighter on
+     * its rim than off the line. */
+    uint32_t rim = 0;
+    for (int k = 0; k < 6; ++k) {
+        const float a = 6.2831853f * (float)k / 6.0f + 0.5f;
+        rim = fmaxf(rim, wpe__flare_sum(c, (int)lroundf(37.1f + 5.5f * cosf(a)),
+                                        (int)lroundf(34.6f + 5.5f * sinf(a)), W));
+    }
+    WPE_TEST_ASSERT_MSG(rim > wpe__flare_sum(c, 37, 56, W) + 10, "rim %u", rim);
+    /* Far from it all, the corner stays black. */
+    WPE_TEST_ASSERT_EQ_UINT(0, wpe__flare_sum(c, W - 1, 0, W));
+
+    /* The wash lightens the whole screen when looking at the sun. */
+    flare.wash = 0.5f;
+    camera.sun_x = camera.sun_y = 0.5f;
+    WPE_TEST_ASSERT_OK(wpe_renderer_begin_frame(r, &black));
+    WPE_TEST_ASSERT_OK(wpe_renderer_end_frame(r));
+    WPE_TEST_ASSERT_OK(wpe_postfx_apply(chain, r, &effect, 1, &camera));
+    WPE_TEST_ASSERT(wpe__flare_sum(c, W - 1, 0, W) > 3 * 100);
+    flare.wash = 0.0f;
+
+    /* Hidden: everything near (depth 0.5), no sun, or far off the screen: untouched. */
+    const WPE_ClearDesc near = {
+        .clear_color = true, .color = wpe_color_rgba8(0, 0, 0, 255), .clear_depth = true, .depth = 0.5f};
+    WPE_TEST_ASSERT_OK(wpe_renderer_begin_frame(r, &near));
+    WPE_TEST_ASSERT_OK(wpe_renderer_end_frame(r));
+    WPE_TEST_ASSERT_OK(wpe_postfx_apply(chain, r, &effect, 1, &camera));
+    for (uint32_t i = 0; i < W * H; ++i)
+        WPE_TEST_ASSERT_EQ_UINT(wpe_color_rgba8(0, 0, 0, 255), c[i]);
+    camera.has_sun = false;
+    WPE_TEST_ASSERT_OK(wpe_renderer_begin_frame(r, &black));
+    WPE_TEST_ASSERT_OK(wpe_renderer_end_frame(r));
+    WPE_TEST_ASSERT_OK(wpe_postfx_apply(chain, r, &effect, 1, &camera));
+    for (uint32_t i = 0; i < W * H; ++i)
+        WPE_TEST_ASSERT_EQ_UINT(wpe_color_rgba8(0, 0, 0, 255), c[i]);
+    camera.has_sun = true;
+    camera.sun_x = -1.0f;
+    WPE_TEST_ASSERT_OK(wpe_postfx_apply(chain, r, &effect, 1, &camera));
+    for (uint32_t i = 0; i < W * H; ++i)
+        WPE_TEST_ASSERT_EQ_UINT(wpe_color_rgba8(0, 0, 0, 255), c[i]);
+    /* Not following the sun: at its own point. */
+    flare.follow_sun = 0;
+    flare.center_x = 0.75f;
+    flare.center_y = 0.5f;
+    WPE_TEST_ASSERT_OK(wpe_postfx_apply(chain, r, &effect, 1, &camera));
+    WPE_TEST_ASSERT(wpe__flare_sum(c, 48, 32, W) > 600);
+
+    WPE_PostFxConfig config = wpe_postfx_config_default(WPE_POSTFX_LENS_FLARE);
+    WPE_TEST_ASSERT_EQ_STR("lens_flare", wpe_postfx_kind_name(config.kind));
+    uint32_t count = 0;
+    WPE_TEST_ASSERT(wpe_postfx_params(WPE_POSTFX_LENS_FLARE, &count) != NULL && count == 17);
+    WPE_TEST_ASSERT(wpe_postfx_from_config(&config).prepare != NULL);
+    wpe_postfx_destroy(chain);
+    wpe_renderer_destroy(r);
+}
+
 /* ---- Zones -------------------------------------------------------------------------------------------- */
 
 static void test_environment_zone_weight(void) {
@@ -506,5 +592,5 @@ static void test_environment_zones_blend(void) {
 
 WPE_TEST_MAIN(WPE_TEST_CASE(test_environment_lut_reading), WPE_TEST_CASE(test_environment_grade_mix),
               WPE_TEST_CASE(test_environment_grader), WPE_TEST_CASE(test_environment_heat_haze),
-              WPE_TEST_CASE(test_environment_sun_rays), WPE_TEST_CASE(test_environment_zone_weight),
-              WPE_TEST_CASE(test_environment_zones_blend))
+              WPE_TEST_CASE(test_environment_sun_rays), WPE_TEST_CASE(test_environment_lens_flare),
+              WPE_TEST_CASE(test_environment_zone_weight), WPE_TEST_CASE(test_environment_zones_blend))
