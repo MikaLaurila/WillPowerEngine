@@ -220,6 +220,49 @@ static void test_physics_trigger_enter_and_exit(void) {
     destroy_world(&f);
 }
 
+/* Two spheres dropped one onto the other: on the same layer they stack; on a layer that ignores itself they
+ * pass through each other but both still land on the ground (layer 0), and a layer can be changed on a live
+ * body. */
+static void test_physics_collision_layers(void) {
+    Fixture f = make_world(GRAVITY);
+    spawn_ground(f.ecs);
+    WPE_Collider ball = wpe_collider_default(WPE_COLLIDER_SPHERE);
+    ball.size = wpe_vec3(0.5f, 0.5f, 0.5f);
+    const WPE_Entity low = spawn_dynamic(f.ecs, wpe_vec3(0.0f, 0.5f, 0.0f), ball);
+    const WPE_Entity high = spawn_dynamic(f.ecs, wpe_vec3(0.0f, 2.0f, 0.0f), ball);
+    run(&f, 2.0f);
+    WPE_TEST_ASSERT(transform_of(f.ecs, high)->position.y > 1.3f); /* Stacked. */
+
+    ball.layer = 1;
+    ball.ignore_layers = 1u << 1;
+    const WPE_Entity a = spawn_dynamic(f.ecs, wpe_vec3(5.0f, 0.5f, 0.0f), ball);
+    const WPE_Entity b = spawn_dynamic(f.ecs, wpe_vec3(5.0f, 2.0f, 0.0f), ball);
+    run(&f, 2.0f);
+    WPE_TEST_ASSERT_NEAR(0.5, transform_of(f.ecs, a)->position.y, 0.05);
+    WPE_TEST_ASSERT_NEAR(0.5, transform_of(f.ecs, b)->position.y, 0.05); /* Through it, onto the ground. */
+
+    /* Live: the high one of the stack moves to the ghost layer and drops through. */
+    WPE_TEST_ASSERT_OK(wpe_physics_set_collision_layer(f.physics, high, 1, 1u << 1));
+    WPE_TEST_ASSERT_OK(wpe_physics_set_collision_layer(f.physics, low, 1, 1u << 1));
+    run(&f, 2.0f);
+    WPE_TEST_ASSERT_NEAR(0.5, transform_of(f.ecs, high)->position.y, 0.05);
+    WPE_TEST_ASSERT_EQ_INT(WPE_RESULT_ERROR_INVALID_ARG,
+                           wpe_physics_set_collision_layer(f.physics, high, 32, 0));
+    /* Queries see every layer unless told to skip some. */
+    WPE_RaycastHit hit;
+    WPE_TEST_ASSERT(wpe_physics_raycast(f.physics, wpe_vec3(0.0f, 5.0f, 0.0f), wpe_vec3(0.0f, -1.0f, 0.0f),
+                                        10.0f, NULL, &hit));
+    WPE_TEST_ASSERT(hit.entity == low || hit.entity == high);
+    const WPE_QueryFilter skip = {.ignore = WPE_ENTITY_NULL, .ignore_layers = 1u << 1};
+    WPE_TEST_ASSERT(wpe_physics_raycast(f.physics, wpe_vec3(0.0f, 5.0f, 0.0f), wpe_vec3(0.0f, -1.0f, 0.0f),
+                                        10.0f, &skip, &hit));
+    WPE_TEST_ASSERT_NEAR(0.0, hit.point.y, 0.01); /* The ground under them. */
+    WPE_TEST_ASSERT_EQ_INT(
+        WPE_RESULT_ERROR_NOT_FOUND,
+        wpe_physics_set_collision_layer(f.physics, spawn_at(f.ecs, wpe_vec3(0, 0, 0)), 1, 0));
+    destroy_world(&f);
+}
+
 static void test_physics_raycast(void) {
     Fixture f = make_world(GRAVITY);
     const WPE_Entity ground = spawn_ground(f.ecs);
@@ -1204,7 +1247,8 @@ WPE_TEST_MAIN(WPE_TEST_CASE(test_physics_shape_casts_overlaps_and_filters),
               WPE_TEST_CASE(test_physics_create_bodies_and_initial_velocity),
               WPE_TEST_CASE(test_physics_box_falls_and_comes_to_rest),
               WPE_TEST_CASE(test_physics_restitution_bounces), WPE_TEST_CASE(test_physics_contact_events),
-              WPE_TEST_CASE(test_physics_trigger_enter_and_exit), WPE_TEST_CASE(test_physics_raycast),
+              WPE_TEST_CASE(test_physics_trigger_enter_and_exit),
+              WPE_TEST_CASE(test_physics_collision_layers), WPE_TEST_CASE(test_physics_raycast),
               WPE_TEST_CASE(test_physics_teleport_follows_game_code),
               WPE_TEST_CASE(test_physics_component_removal_releases_bodies),
               WPE_TEST_CASE(test_physics_destroy_with_live_components),

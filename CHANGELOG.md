@@ -5,6 +5,11 @@ All notable changes to WillPowerEngine are recorded here. Backward-incompatible 
 ## [Unreleased]
 
 ### Added
+- Collision layers: a collider's `layer` (0..31) and `ignore_layers` (scene keys, `wpe.add_collider` options,
+  `wpe.set_collision_layer` / `get_collision_layer`, C `wpe_physics_set_collision_layer`). Two colliders touch
+  unless either ignores the other's layer, so cars on one layer ignoring it pass through each other but not
+  through the walls: ghosts, qualifying laps. Queries can skip layers (`ignore_layers` in the raycast,
+  shape cast and overlap options; `WPE_QueryFilter.ignore_layers`).
 - Lens flare: the `lens_flare` post effect, the sun shining into the camera as 1990s racing games drew it: a
   glow, a horizontal streak, a chain of tinted hexagon ghosts through the middle of the screen and a wash over
   it all looking straight at the sun. It finds the scene's sun on screen by itself (`WPE_PostCamera.has_sun`,

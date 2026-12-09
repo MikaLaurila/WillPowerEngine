@@ -246,6 +246,10 @@ static WPE_Result wpe__validate_collider(const WPE_Collider* collider, const WPE
         wpe_log_error("collider has a non-finite or negative size, density, friction or restitution");
         return WPE_RESULT_ERROR_INVALID_ARG;
     }
+    if (collider->layer >= WPE_COLLISION_LAYERS) {
+        wpe_log_error("collider layer %u is out of range (0..%u)", collider->layer, WPE_COLLISION_LAYERS - 1);
+        return WPE_RESULT_ERROR_INVALID_ARG;
+    }
     switch (collider->shape) {
     case WPE_COLLIDER_BOX:
     case WPE_COLLIDER_SPHERE:
@@ -267,6 +271,15 @@ static WPE_Result wpe__validate_collider(const WPE_Collider* collider, const WPE
     return WPE_RESULT_ERROR_INVALID_ARG;
 }
 
+/* Box3D's filter for a collider on `layer` ignoring `ignore`: its category is the layer's bit, and it accepts
+ * every category but the ignored ones (Box3D lets two shapes touch only when each accepts the other's). */
+static b3Filter wpe__layer_filter(uint32_t layer, uint32_t ignore) {
+    b3Filter filter = b3DefaultShapeDef().filter;
+    filter.categoryBits = (uint64_t)1u << layer;
+    filter.maskBits = ~(uint64_t)ignore;
+    return filter;
+}
+
 /* Creates the collider's shape on `body`, using the entity's world scale. */
 static WPE_Result wpe__create_shape(WPE_Physics* physics, WPE_Entity entity, WPE_Collider* collider,
                                     b3BodyId body, WPE_Vec3 scale) {
@@ -280,6 +293,7 @@ static WPE_Result wpe__create_shape(WPE_Physics* physics, WPE_Entity entity, WPE
     def.baseMaterial.friction = collider->friction;
     def.baseMaterial.restitution = collider->restitution;
     def.isSensor = collider->is_trigger;
+    def.filter = wpe__layer_filter(collider->layer, collider->ignore_layers);
     def.enableSensorEvents = true; /* Triggers report, other shapes are reported. */
     def.enableContactEvents = !collider->is_trigger;
 
@@ -832,6 +846,24 @@ WPE_Result wpe_physics_create_bodies(WPE_Physics* physics) {
     return WPE_RESULT_OK;
 }
 
+WPE_Result wpe_physics_set_collision_layer(WPE_Physics* physics, WPE_Entity entity, uint32_t layer,
+                                           uint32_t ignore_layers) {
+    if (!physics) return WPE_RESULT_ERROR_NULL_ARG;
+    if (layer >= WPE_COLLISION_LAYERS) {
+        wpe_log_error("collision layer %u is out of range (0..%u)", layer, WPE_COLLISION_LAYERS - 1);
+        return WPE_RESULT_ERROR_INVALID_ARG;
+    }
+    WPE_Collider* collider = wpe_ecs_get_component(physics->ecs, entity, WPE_COMP_PHYSICS_COLLIDER);
+    if (!collider) return WPE_RESULT_ERROR_NOT_FOUND;
+    collider->layer = layer;
+    collider->ignore_layers = ignore_layers;
+    if (collider->wpe__shape) {
+        const b3ShapeId shape = b3LoadShapeId(collider->wpe__shape);
+        if (b3Shape_IsValid(shape)) b3Shape_SetFilter(shape, wpe__layer_filter(layer, ignore_layers), true);
+    }
+    return WPE_RESULT_OK;
+}
+
 WPE_Result wpe_physics_refresh(WPE_Physics* physics, WPE_Entity entity) {
     if (!physics) return WPE_RESULT_ERROR_NULL_ARG;
     if (!wpe_ecs_is_alive(physics->ecs, entity)) return WPE_RESULT_ERROR_NOT_FOUND;
@@ -941,6 +973,7 @@ WPE_Vec3 wpe_physics_gravity(const WPE_Physics* physics) {
  * too, so every query callback asks this. */
 static bool wpe__query_accepts(const WPE_Physics* physics, const WPE_QueryFilter* filter, b3ShapeId shape) {
     if (b3Shape_IsSensor(shape) && !(filter && filter->include_triggers)) return false;
+    if (filter && (b3Shape_GetFilter(shape).categoryBits & filter->ignore_layers)) return false;
     return !filter || filter->ignore == WPE_ENTITY_NULL ||
            wpe__shape_entity(physics, shape) != filter->ignore;
 }

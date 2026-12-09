@@ -76,6 +76,12 @@ typedef enum WPE_ColliderShape {
     WPE_COLLIDER_MESH,    /* triangles of the same mesh; static or kinematic bodies only */
 } WPE_ColliderShape;
 
+/* Collision layers: each collider is on one layer (0..WPE_COLLISION_LAYERS-1) and may ignore layers (a bit
+ * per layer). Two colliders touch unless either ignores the other's layer; zeroed (layer 0, ignoring
+ * nothing), every collider touches every other. Triggers follow the same rule. Queries see every layer
+ * unless their filter's ignore_layers says otherwise. */
+#define WPE_COLLISION_LAYERS 32u
+
 typedef struct WPE_Collider {
     WPE_ColliderShape shape;
     WPE_Vec3 size;
@@ -85,7 +91,9 @@ typedef struct WPE_Collider {
     float density;
     float friction;
     float restitution;
-    bool is_trigger; /* Reports overlaps (trigger events) instead of colliding. */
+    bool is_trigger;        /* Reports overlaps (trigger events) instead of colliding. */
+    uint32_t layer;         /* Its collision layer, 0..WPE_COLLISION_LAYERS-1 (0: the default). */
+    uint32_t ignore_layers; /* Layers it passes through, a bit per layer (0: none). */
 
     /* Private (managed by the physics world). */
     uint64_t wpe__shape;
@@ -118,8 +126,9 @@ typedef struct WPE_RaycastHit {
 
 /** Which colliders a query sees. A zero-initialized filter (or NULL) sees every solid collider. */
 typedef struct WPE_QueryFilter {
-    WPE_Entity ignore;     /* Its collider and character capsule are skipped (WPE_ENTITY_NULL: none). */
-    bool include_triggers; /* Trigger colliders count too. */
+    WPE_Entity ignore;      /* Its collider and character capsule are skipped (WPE_ENTITY_NULL: none). */
+    bool include_triggers;  /* Trigger colliders count too. */
+    uint32_t ignore_layers; /* Colliders on these collision layers (a bit per layer) are skipped (0: none). */
 } WPE_QueryFilter;
 
 /** A shape for shape casts and overlap tests. */
@@ -218,6 +227,17 @@ WPE_Result wpe_physics_step(WPE_Physics* physics, float dt);
  * @thread_safety Owning thread
  */
 WPE_Result wpe_physics_create_bodies(WPE_Physics* physics);
+
+/**
+ * Moves the entity's collider to collision layer `layer`, ignoring the layers in `ignore_layers` (a bit per
+ * layer), at once: the shape keeps its contacts' state but stops or starts touching others from the next
+ * step.
+ * @return WPE_RESULT_OK; WPE_RESULT_ERROR_NULL_ARG; WPE_RESULT_ERROR_NOT_FOUND (no collider);
+ *         WPE_RESULT_ERROR_INVALID_ARG (layer out of range).
+ * @thread_safety Owning thread
+ */
+WPE_Result wpe_physics_set_collision_layer(WPE_Physics* physics, WPE_Entity entity, uint32_t layer,
+                                           uint32_t ignore_layers);
 
 /**
  * Rebuilds the body and shape of an entity from its current components and transform (after

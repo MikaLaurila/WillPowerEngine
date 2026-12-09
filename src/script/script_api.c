@@ -926,6 +926,61 @@ static int wpe__api_get_rigidbody(lua_State* L) {
     return 1;
 }
 
+/* A collision layer number at `index` (0..WPE_COLLISION_LAYERS-1); raises otherwise. */
+static uint32_t wpe__check_layer(lua_State* L, int index) {
+    const double layer = luaL_checknumber(L, index);
+    if (!(layer >= 0.0 && layer < WPE_COLLISION_LAYERS && layer == floor(layer)))
+        luaL_errorL(L, "collision layers are whole numbers 0..%u", WPE_COLLISION_LAYERS - 1);
+    return (uint32_t)layer;
+}
+
+/* An array of layer numbers at `index` as a bit per layer (nil: none); raises on anything else. */
+static uint32_t wpe__check_layers(lua_State* L, int index) {
+    if (lua_isnoneornil(L, index)) return 0;
+    luaL_checktype(L, index, LUA_TTABLE);
+    uint32_t bits = 0;
+    const int count = lua_objlen(L, index);
+    for (int i = 1; i <= count; ++i) {
+        lua_rawgeti(L, index, i);
+        bits |= 1u << wpe__check_layer(L, lua_gettop(L));
+        lua_pop(L, 1);
+    }
+    return bits;
+}
+
+/* wpe.set_collision_layer(entity, layer, [ignore_layers]) */
+static int wpe__api_set_collision_layer(lua_State* L) {
+    WPE_Physics* physics = wpe__physics(L);
+    const WPE_Entity entity = wpe__check_entity(L, 1);
+    const uint32_t layer = wpe__check_layer(L, 2);
+    const uint32_t ignore = wpe__check_layers(L, 3);
+    if (!wpe_ecs_get_component(wpe__script_host_from(L)->ecs, entity, WPE_COMP_PHYSICS_COLLIDER))
+        luaL_errorL(L, "wpe.set_collision_layer: the entity has no collider");
+    wpe__raise_result(L, "set_collision_layer",
+                      wpe_physics_set_collision_layer(physics, entity, layer, ignore));
+    return 0;
+}
+
+/* wpe.get_collision_layer(entity) -> layer, {ignored layers} (nil without a collider) */
+static int wpe__api_get_collision_layer(lua_State* L) {
+    const WPE_Entity entity = wpe__check_entity(L, 1);
+    const WPE_Collider* collider =
+        wpe_ecs_get_component(wpe__script_host_from(L)->ecs, entity, WPE_COMP_PHYSICS_COLLIDER);
+    if (!collider) {
+        lua_pushnil(L);
+        return 1;
+    }
+    lua_pushinteger(L, (int)collider->layer);
+    lua_createtable(L, 0, 0);
+    int n = 0;
+    for (uint32_t layer = 0; layer < WPE_COLLISION_LAYERS; ++layer) {
+        if (!(collider->ignore_layers & (1u << layer))) continue;
+        lua_pushinteger(L, (int)layer);
+        lua_rawseti(L, -2, ++n);
+    }
+    return 2;
+}
+
 static int wpe__api_add_collider(lua_State* L) {
     WPE_ScriptHost* host = wpe__check_unrestricted(L, "add_collider");
     WPE_Physics* physics = wpe__physics(L);
@@ -952,6 +1007,12 @@ static int wpe__api_add_collider(lua_State* L) {
         collider.friction = wpe__field_number(L, 2, "friction", collider.friction);
         collider.restitution = wpe__field_number(L, 2, "restitution", collider.restitution);
         collider.is_trigger = wpe__field_bool(L, 2, "trigger", collider.is_trigger);
+        lua_getfield(L, 2, "layer");
+        if (!lua_isnil(L, -1)) collider.layer = wpe__check_layer(L, lua_gettop(L));
+        lua_pop(L, 1);
+        lua_getfield(L, 2, "ignore_layers");
+        if (!lua_isnil(L, -1)) collider.ignore_layers = wpe__check_layers(L, lua_gettop(L));
+        lua_pop(L, 1);
         const float mesh = wpe__field_number(L, 2, "mesh", (float)collider.mesh + 1.0f); /* 1-based */
         if (!(mesh >= 1.0f && mesh == floorf(mesh))) luaL_errorL(L, "collider mesh index must be >= 1");
         collider.mesh = (uint32_t)mesh - 1;
@@ -1036,7 +1097,7 @@ static int wpe__api_get_velocity(lua_State* L) {
     return 1;
 }
 
-/* Optional query options {ignore = entity, triggers = bool} at `index`. */
+/* Optional query options {ignore = entity, triggers = bool, ignore_layers = {layer...}} at `index`. */
 static WPE_QueryFilter wpe__check_query_filter(lua_State* L, int index) {
     WPE_QueryFilter filter = {.ignore = WPE_ENTITY_NULL};
     if (lua_isnoneornil(L, index)) return filter;
@@ -1045,6 +1106,9 @@ static WPE_QueryFilter wpe__check_query_filter(lua_State* L, int index) {
     if (!lua_isnil(L, -1)) filter.ignore = wpe__check_handle(L, -1);
     lua_pop(L, 1);
     filter.include_triggers = wpe__field_bool(L, index, "triggers", false);
+    lua_getfield(L, index, "ignore_layers");
+    if (!lua_isnil(L, -1)) filter.ignore_layers = wpe__check_layers(L, lua_gettop(L));
+    lua_pop(L, 1);
     return filter;
 }
 
@@ -5047,6 +5111,8 @@ static const luaL_Reg wpe__api[] = {
     {"get_layer", wpe__api_get_layer},
     {"add_rigidbody", wpe__api_add_rigidbody},
     {"add_collider", wpe__api_add_collider},
+    {"set_collision_layer", wpe__api_set_collision_layer},
+    {"get_collision_layer", wpe__api_get_collision_layer},
     {"remove_rigidbody", wpe__api_remove_rigidbody},
     {"remove_collider", wpe__api_remove_collider},
     {"apply_force", wpe__api_apply_force},

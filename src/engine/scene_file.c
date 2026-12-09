@@ -527,6 +527,13 @@ void wpe__save_entity(wpe__Saver* s, WPE_Entity e) {
         wpe__write_number(w, "friction", collider->friction);
         wpe__write_number(w, "restitution", collider->restitution);
         wpe__write_bool(w, "trigger", collider->is_trigger);
+        wpe__write_integer(w, "layer", collider->layer);
+        wpe_json_write_key(w, "ignore_layers");
+        wpe_json_write_array_begin(w, true);
+        for (uint32_t layer = 0; layer < WPE_COLLISION_LAYERS; ++layer) {
+            if (collider->ignore_layers & (1u << layer)) wpe_json_write_number(w, layer);
+        }
+        wpe_json_write_array_end(w);
         wpe_json_write_object_end(w);
     }
     const WPE_CharacterController* character = wpe_ecs_get_component(ecs, e, WPE_COMP_CHARACTER);
@@ -1723,7 +1730,7 @@ static bool wpe__load_rigidbody(wpe__Loader* l, WPE_Entity e, const WPE_JsonValu
 static bool wpe__load_collider(wpe__Loader* l, WPE_Entity e, const WPE_JsonValue* v) {
     uint32_t shape = WPE_COLLIDER_BOX;
     if (!WPE__JSON_CHECK_OBJECT(&l->r, v, "collider", "shape", "size", "offset", "model", "mesh", "density",
-                                "friction", "restitution", "trigger") ||
+                                "friction", "restitution", "trigger", "layer", "ignore_layers") ||
         !wpe__json_read_enum(&l->r, v, "shape", wpe__collider_shapes, WPE__COUNT(wpe__collider_shapes),
                              &shape))
         return false;
@@ -1733,8 +1740,23 @@ static bool wpe__load_collider(wpe__Loader* l, WPE_Entity e, const WPE_JsonValue
         !wpe__json_read_float(&l->r, v, "density", 0, 1e9, &collider.density) ||
         !wpe__json_read_float(&l->r, v, "friction", 0, 1e3, &collider.friction) ||
         !wpe__json_read_float(&l->r, v, "restitution", 0, 1e3, &collider.restitution) ||
-        !wpe__json_read_bool(&l->r, v, "trigger", &collider.is_trigger))
+        !wpe__json_read_bool(&l->r, v, "trigger", &collider.is_trigger) ||
+        !wpe__json_read_uint(&l->r, v, "layer", 0, WPE_COLLISION_LAYERS - 1, &collider.layer))
         return false;
+    const WPE_JsonValue* ignore = wpe_json_get(v, "ignore_layers");
+    if (ignore) {
+        if (wpe_json_type(ignore) != WPE_JSON_ARRAY)
+            return wpe__json_fail(&l->r, ignore, WPE_RESULT_ERROR_PARSE,
+                                  "\"ignore_layers\" must be an array of layer numbers");
+        for (uint32_t i = 0; i < wpe_json_count(ignore); ++i) {
+            const double layer = wpe_json_number(wpe_json_at(ignore, i), -1.0);
+            if (!(layer >= 0.0 && layer < WPE_COLLISION_LAYERS && layer == floor(layer)))
+                return wpe__json_fail(&l->r, ignore, WPE_RESULT_ERROR_PARSE,
+                                      "\"ignore_layers\" holds layer numbers 0..%u",
+                                      WPE_COLLISION_LAYERS - 1);
+            collider.ignore_layers |= 1u << (uint32_t)layer;
+        }
+    }
     const bool needs_model = shape == WPE_COLLIDER_CONVEX || shape == WPE_COLLIDER_MESH;
     if (!needs_model && (wpe_json_get(v, "model") || wpe_json_get(v, "mesh")))
         return wpe__json_fail(&l->r, v, WPE_RESULT_ERROR_PARSE,
