@@ -105,10 +105,12 @@ struct WPE_Engine {
     WPE_Texture* capture_textures[WPE__CAPTURE_SLOTS];
     uint32_t captures_pending; /* Slots to fill from this frame (bit per slot). */
     char capture_path[32];
-    char sky_image[WPE_VFS_PATH_MAX];   /* Its path. */
-    WPE_AssetHandle grade;              /* The environment's grade LUT (wpe__resolve_grade)... */
-    char grade_image[WPE_VFS_PATH_MAX]; /* ...and its path. */
-    WPE_ColorGrader* grader;            /* Mixes the grade with the zones' into one table each frame. */
+    char sky_image[WPE_VFS_PATH_MAX];        /* Its path. */
+    WPE_AssetHandle reflection;              /* The reflection image (wpe__resolve_reflection)... */
+    char reflection_image[WPE_VFS_PATH_MAX]; /* ...and its path. */
+    WPE_AssetHandle grade;                   /* The environment's grade LUT (wpe__resolve_grade)... */
+    char grade_image[WPE_VFS_PATH_MAX];      /* ...and its path. */
+    WPE_ColorGrader* grader;                 /* Mixes the grade with the zones' into one table each frame. */
     WPE_WindSettings look_wind; /* The wind as the last frame's zones blended it (particles drift in it)... */
     bool look_wind_valid;       /* ...once a frame has rendered since the scene loaded. */
     float look_cloud_speed;     /* The clouds' speed as the same zones blended it (valid with the wind). */
@@ -784,6 +786,7 @@ void wpe_engine_destroy(WPE_Engine* engine) {
     wpe_prefab_cache_destroy(engine->prefabs);
     wpe_asset_release(engine->assets, engine->font);
     wpe_asset_release(engine->assets, engine->sky);
+    wpe_asset_release(engine->assets, engine->reflection);
     wpe_asset_release(engine->assets, engine->grade);
     for (uint32_t i = 0; i < WPE__CAPTURE_SLOTS; ++i)
         wpe_asset_release(engine->assets, engine->captures[i]); /* The asset owns the texture. */
@@ -1632,6 +1635,24 @@ static void wpe__resolve_sky(WPE_Engine* engine) {
     env->render.sky.panorama = wpe_asset_image(engine->assets, engine->sky);
 }
 
+/* Points reflections at the environment's reflection image, loading it when it names a new one (a missing
+ * image is reported once and leaves the sky mirrored instead). */
+static void wpe__resolve_reflection(WPE_Engine* engine) {
+    WPE_SceneEnvironment* env = &engine->environment;
+    if (strcmp(env->reflection_image, engine->reflection_image) != 0) {
+        wpe_asset_release(engine->assets, engine->reflection);
+        engine->reflection = WPE_ASSET_NONE;
+        snprintf(engine->reflection_image, sizeof engine->reflection_image, "%s", env->reflection_image);
+        if (env->reflection_image[0] && wpe_asset_load(engine->assets, WPE_ASSET_IMAGE, env->reflection_image,
+                                                       &engine->reflection) != WPE_RESULT_OK) {
+            wpe_log_warn("the reflection image '%s' can't be loaded; reflections show the sky instead",
+                         env->reflection_image);
+            engine->reflection = WPE_ASSET_NONE;
+        }
+    }
+    env->render.reflection.image = wpe_asset_image(engine->assets, engine->reflection);
+}
+
 /* Loads the environment's grade LUT when it names a new one (a missing image is reported once and leaves the
  * picture ungraded). */
 static void wpe__resolve_grade(WPE_Engine* engine) {
@@ -1833,6 +1854,7 @@ static uint32_t wpe__live_views(const WPE_Engine* engine, WPE_Entity camera,
 
 static WPE_Result wpe__render(WPE_Engine* engine, WPE_Entity camera) {
     wpe__resolve_sky(engine);
+    wpe__resolve_reflection(engine);
     const WPE_SceneEnvironment* env = &engine->environment;
     WPE_ScreenView views[WPE_MAX_SCREEN_VIEWS];
     bool split;
@@ -2140,6 +2162,8 @@ uint32_t wpe_engine_reload_changed_assets(WPE_Engine* engine) {
     wpe_script_host_refresh_assets(engine->scripts);
     if (wpe_asset_is_outdated(engine->assets, engine->sky))
         engine->sky_image[0] = '\0'; /* wpe__resolve_sky loads it again. */
+    if (wpe_asset_is_outdated(engine->assets, engine->reflection))
+        engine->reflection_image[0] = '\0'; /* wpe__resolve_reflection likewise. */
     if (wpe_asset_is_outdated(engine->assets, engine->grade))
         engine->grade_image[0] = '\0'; /* wpe__resolve_grade likewise. */
     wpe_env_zones_refresh_assets(engine->ecs, engine->assets);

@@ -5,6 +5,12 @@ All notable changes to WillPowerEngine are recorded here. Backward-incompatible 
 ## [Unreleased]
 
 ### Added
+- Reflections: a mesh's `reflection` (0..1; `wpe.set_reflection(entity, amount)` for a subtree) mirrors the
+  environment, screen-blended over its lit color, so the sky's bright parts and the sun's glint slide over it
+  as it turns: the shine of a PlayStation-era racing car's paint. It mirrors the sky (a panorama sky's image,
+  else the sky's gradient colors) unless the environment's `reflection` names an `image` of its own (an
+  equirectangular panorama, with `rotation` and `glint`). Lit, not normal-mapped materials only. C:
+  `WPE_MeshRenderer.reflection`, `WPE_SceneRenderSettings.reflection`, `wpe_reflection_color`.
 - Editor: corner snap (T, the Corner gizmo mode). Drag a corner of the selection's box onto a corner of
   another entity's box and the entity moves so the two meet, as one undo step. Boxes turn and scale with
   their entities, so a flat tile lines up exactly with a sloped one. The `snap_corner` command does the same

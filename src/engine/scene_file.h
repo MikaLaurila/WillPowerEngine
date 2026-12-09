@@ -53,6 +53,9 @@ typedef struct WPE_SceneEnvironment {
     char sky_image[WPE_VFS_PATH_MAX]; /* The panorama sky's image ("" = none); render.sky.panorama is set from
                                          it by the engine. */
     float music_fade;                 /* Crossfade into the track, seconds. */
+    char reflection_image[WPE_VFS_PATH_MAX]; /* What reflective meshes mirror ("" = the sky's; graphics'
+                                                WPE_ReflectionSettings); render.reflection.image is set from
+                                                it by the engine. */
     char grade_lut[WPE_VFS_PATH_MAX]; /* The color grade's LUT image ("" = none; graphics/color_grade.h); the
                                          engine loads it. */
     float grade_strength;             /* 0..1. */

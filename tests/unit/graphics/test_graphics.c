@@ -1525,6 +1525,132 @@ static void test_graphics_sky_panorama(void) {
     wpe_test_assets_destroy(&t);
 }
 
+/* The environment reflections mirror: the gradient by height, the sun's glint toward the sun only, and an
+ * image mapped like a panorama sky (turned by its rotation). */
+static void test_graphics_reflection_color(void) {
+    WPE_ReflectionUniforms r = {.zenith = wpe_vec3(1, 0, 0),
+                                .horizon = wpe_vec3(0, 1, 0),
+                                .ground = wpe_vec3(0, 0, 1),
+                                .curve = 1.0f};
+    const WPE_Vec3 up = wpe_reflection_color(&r, wpe_vec3(0, 1, 0));
+    const WPE_Vec3 level = wpe_reflection_color(&r, wpe_vec3(1, 0, 0));
+    const WPE_Vec3 down = wpe_reflection_color(&r, wpe_vec3(0, -1, 0));
+    WPE_TEST_ASSERT(up.x == 1.0f && up.y == 0.0f && level.y == 1.0f && level.x == 0.0f && down.z == 1.0f);
+    const WPE_Vec3 halfway = wpe_reflection_color(&r, wpe_vec3_normalize(wpe_vec3(1, 1, 0)));
+    WPE_TEST_ASSERT(halfway.x > 0.6f && halfway.x < 0.8f && halfway.y > 0.2f && halfway.y < 0.4f);
+
+    /* The glint: bright looking at the sun, nothing a little way off it. */
+    r.sun = true;
+    r.to_sun = wpe_vec3(0, 0, 1);
+    r.sun_color = wpe_vec3(1, 1, 1);
+    const WPE_Vec3 at_sun = wpe_reflection_color(&r, wpe_vec3(0, 0, 1));
+    WPE_TEST_ASSERT(at_sun.x > 2.0f && at_sun.z > 2.0f);
+    const WPE_Vec3 off = wpe_vec3_normalize(wpe_vec3(0, 1, 0.2f));
+    const WPE_Vec3 off_sun = wpe_reflection_color(&r, off);
+    r.sun = false;
+    WPE_TEST_ASSERT(wpe_vec3_length(wpe_vec3_sub(off_sun, wpe_reflection_color(&r, off))) < 0.01f);
+
+    /* An image: its middle straight ahead along -Z, a third of a turn further with the rotation. */
+    const uint32_t texels[9] = {0xFF000010u, 0xFF000020u, 0xFF000030u, 0xFFFF0000u, 0xFF00FF00u,
+                                0xFF0000FFu, 0xFF100000u, 0xFF200000u, 0xFF300000u};
+    WPE_Texture* image = NULL;
+    WPE_TEST_ASSERT_OK(
+        wpe_texture_create(&(WPE_TextureDesc){.width = 3, .height = 3, .texels = texels}, &image));
+    r.image = image;
+    const WPE_Vec3 ahead = wpe_reflection_color(&r, wpe_vec3(0, 0, -1));
+    WPE_TEST_ASSERT(ahead.y > 0.99f && ahead.x < 0.01f && ahead.z < 0.01f);
+    r.rotation = 1.0f / 3.0f;
+    const WPE_Vec3 turned = wpe_reflection_color(&r, wpe_vec3(0, 0, -1));
+    WPE_TEST_ASSERT(turned.z > 0.99f && turned.x < 0.01f && turned.y < 0.01f);
+    wpe_texture_destroy(image);
+}
+
+/* Within 6 per channel: a flat mirror bounces each pixel's ray a little differently, so the center pixel's
+ * reflection is a few degrees off the face's normal. */
+static bool near_reflection(WPE_Color a, WPE_Vec3 expected) {
+    const WPE_Color b = wpe_color_from_vec4(wpe_vec4(expected.x, expected.y, expected.z, 1.0f));
+    for (int shift = 0; shift < 32; shift += 8) {
+        const int d = (int)((a >> shift) & 0xFFu) - (int)((b >> shift) & 0xFFu);
+        if (d < -6 || d > 6) return false;
+    }
+    return true;
+}
+
+/* A reflective box seen face on mirrors what is behind the camera, the sky level with it, screen-blended
+ * over its (black) paint by the mesh's amount; unlit meshes and an amount of 0 don't reflect. The scene's
+ * reflection image, else a panorama sky's, replaces the gradient. */
+static void test_graphics_mesh_reflection(void) {
+    WPE_TestAssets t = wpe_test_assets_create(NULL, 0);
+    WPE_Ecs* ecs = make_world(t.assets);
+    WPE_Renderer* renderer = NULL;
+    WPE_TEST_ASSERT_OK(wpe_renderer_create(&(WPE_RendererDesc){.width = 64, .height = 48}, &renderer));
+    WPE_SceneRenderer* sr = NULL;
+    WPE_TEST_ASSERT_OK(wpe_scene_renderer_create(&sr));
+    WPE_SceneRenderSettings settings = wpe_scene_render_settings_default();
+    settings.sky.mode = WPE_SKY_COLOR; /* (Its gradient colors still give the reflection.) */
+    settings.sky.zenith = wpe_vec3(1, 0, 0);
+    settings.sky.horizon = wpe_vec3(0, 0.8f, 0);
+    settings.sky.ground = wpe_vec3(0, 0, 1);
+    settings.sky.curve = 1.0f; /* Linear, so the center pixel's slightly tilted ray stays near the horizon. */
+    settings.ambient = wpe_vec3(0, 0, 0);
+    settings.default_sun = false; /* No light at all: the paint is black, and no glint. */
+    const WPE_Entity camera = spawn_camera(ecs, wpe_vec3(0, 0, 0), wpe_quat_identity());
+    const WPE_Material black = wpe_material_solid(wpe_vec4(0, 0, 0, 1), 0.0f, 1.0f);
+    WPE_Model* cube = NULL;
+    WPE_TEST_ASSERT_OK(wpe_model_create_box(wpe_vec3(1, 1, 1), &black, &cube));
+    const WPE_Entity box =
+        spawn_mesh(ecs, wpe_test_add_model(t.assets, "test/cube", cube), wpe_vec3(0, 0, -4));
+    WPE_TEST_ASSERT_EQ_UINT(0xFF000000u, center_pixel(render_sky(renderer, sr, ecs, camera, &settings)));
+
+    mesh_of(ecs, box)->reflection = 1.0f;
+    WPE_TEST_ASSERT(near_reflection(center_pixel(render_sky(renderer, sr, ecs, camera, &settings)),
+                                    wpe_vec3(0, 0.8f, 0)));
+    mesh_of(ecs, box)->reflection = 0.5f;
+    WPE_TEST_ASSERT(near_reflection(center_pixel(render_sky(renderer, sr, ecs, camera, &settings)),
+                                    wpe_vec3(0, 0.4f, 0)));
+    /* Screen blending: over a gray paint it only lightens, to 1 - (1 - 0.5)(1 - 0.4) = 0.7 in green. */
+    settings.ambient = wpe_vec3(1, 1, 1);
+    mesh_of(ecs, box)->unlit = true;
+    WPE_TEST_ASSERT_EQ_UINT(0xFF000000u, center_pixel(render_sky(renderer, sr, ecs, camera, &settings)));
+    mesh_of(ecs, box)->unlit = false;
+    settings.ambient = wpe_vec3(0, 0, 0);
+
+    /* Seen from above, the top face mirrors the zenith. */
+    WPE_Transform* view = wpe_ecs_get_component(ecs, camera, WPE_COMP_TRANSFORM);
+    view->position = wpe_vec3(0, 3, -4);
+    view->rotation = wpe_quat_from_axis_angle(wpe_vec3(1, 0, 0), -WPE_PI * 0.5f);
+    mesh_of(ecs, box)->reflection = 1.0f;
+    WPE_Color top = center_pixel(render_sky(renderer, sr, ecs, camera, &settings));
+    WPE_TEST_ASSERT(near_reflection(top, wpe_vec3(1, 0, 0)));
+    view = wpe_ecs_get_component(ecs, camera, WPE_COMP_TRANSFORM);
+    view->position = wpe_vec3(0, 0, 0);
+    view->rotation = wpe_quat_identity();
+
+    /* A panorama sky's image, then the scene's own reflection image turned a sixth of a turn: the box mirrors
+     * +Z, half a turn round from the image's middle. */
+    const uint32_t texels[9] = {0xFF000010u, 0xFF000020u, 0xFF000030u, 0xFFFF0000u, 0xFF00FF00u,
+                                0xFF0000FFu, 0xFF100000u, 0xFF200000u, 0xFF300000u};
+    WPE_Texture* image = NULL;
+    WPE_TEST_ASSERT_OK(
+        wpe_texture_create(&(WPE_TextureDesc){.width = 3, .height = 3, .texels = texels}, &image));
+    settings.sky.mode = WPE_SKY_PANORAMA;
+    settings.sky.panorama = image;
+    settings.sky.rotation = 180.0f;
+    WPE_TEST_ASSERT(
+        near_reflection(center_pixel(render_sky(renderer, sr, ecs, camera, &settings)), wpe_vec3(0, 1, 0)));
+    settings.sky.mode = WPE_SKY_COLOR;
+    settings.reflection.image = image;
+    settings.reflection.rotation = 60.0f;
+    WPE_TEST_ASSERT(
+        near_reflection(center_pixel(render_sky(renderer, sr, ecs, camera, &settings)), wpe_vec3(1, 0, 0)));
+
+    wpe_texture_destroy(image);
+    wpe_scene_renderer_destroy(sr);
+    wpe_renderer_destroy(renderer);
+    wpe_ecs_destroy(ecs);
+    wpe_test_assets_destroy(&t);
+}
+
 static void test_graphics_billboard_draws_frames_and_blends(void) {
     WPE_TestAssets t = wpe_test_assets_create(NULL, 0);
     /* Two frames side by side: opaque red, then fully transparent. */
@@ -3041,7 +3167,8 @@ WPE_TEST_MAIN(
     WPE_TEST_CASE(test_graphics_animation_crossfade_between_clips),
     WPE_TEST_CASE(test_graphics_animation_layer), WPE_TEST_CASE(test_graphics_animation_unkeyed_nodes_rest),
     WPE_TEST_CASE(test_graphics_sky_gradient_sun_and_occlusion), WPE_TEST_CASE(test_graphics_sky_clouds),
-    WPE_TEST_CASE(test_graphics_sky_panorama),
+    WPE_TEST_CASE(test_graphics_sky_panorama), WPE_TEST_CASE(test_graphics_reflection_color),
+    WPE_TEST_CASE(test_graphics_mesh_reflection),
     WPE_TEST_CASE(test_graphics_instantiate_validates_and_cleans_up),
     WPE_TEST_CASE(test_graphics_material_vertex_shader_skinning),
     WPE_TEST_CASE(test_graphics_material_projected_uvs), WPE_TEST_CASE(test_graphics_shininess_range),

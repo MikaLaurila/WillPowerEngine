@@ -326,6 +326,20 @@ static void wpe__save_environment(WPE_JsonWriter* w, const WPE_SceneEnvironment*
         wpe__write_number(w, "strength", env->grade_strength);
         wpe_json_write_object_end(w);
     }
+    const WPE_ReflectionSettings* reflection = &r->reflection;
+    if (all || env->reflection_image[0] || reflection->rotation != 0.0f || !reflection->glint) {
+        wpe_json_write_key(w, "reflection");
+        wpe_json_write_object_begin(w);
+        wpe_json_write_key(w, "image");
+        if (env->reflection_image[0]) {
+            wpe_json_write_string(w, env->reflection_image);
+        } else {
+            wpe_json_write_null(w);
+        }
+        wpe__write_number(w, "rotation", reflection->rotation);
+        wpe__write_bool(w, "glint", reflection->glint);
+        wpe_json_write_object_end(w);
+    }
     wpe__save_navigation(w, &env->navigation, all);
     if (env->music[0]) {
         wpe_json_write_key(w, "music");
@@ -434,6 +448,7 @@ void wpe__save_entity(wpe__Saver* s, WPE_Entity e) {
         wpe_json_write_number(w, mesh->texture_offset.y);
         wpe_json_write_array_end(w);
         wpe__write_number(w, "wind", mesh->wind);
+        wpe__write_number(w, "reflection", mesh->reflection);
         wpe_json_write_object_end(w);
     }
     const WPE_Camera* camera = wpe_ecs_get_component(ecs, e, WPE_COMP_CAMERA);
@@ -1374,8 +1389,26 @@ static bool wpe__load_environment(wpe__Loader* l, const WPE_JsonValue* v, WPE_Sc
     if (!WPE__JSON_CHECK_OBJECT(&l->r, v, "environment", "clear_color", "ambient", "fog", "sky", "shadows",
                                 "dither_transparency", "texture_filter", "frustum_culling", "subdivision",
                                 "vertex_snap", "affine_textures", "default_sun", "gravity", "wind",
-                                "height_fog", "grade", "navigation", "music", "postfx"))
+                                "height_fog", "grade", "navigation", "music", "postfx", "reflection"))
         return false;
+    const WPE_JsonValue* reflection = wpe_json_get(v, "reflection");
+    if (reflection) {
+        WPE_ReflectionSettings* rs = &env->render.reflection;
+        if (!WPE__JSON_CHECK_OBJECT(&l->r, reflection, "reflection", "image", "rotation", "glint") ||
+            !wpe__json_read_float(&l->r, reflection, "rotation", -360.0f, 360.0f, &rs->rotation) ||
+            !wpe__json_read_bool(&l->r, reflection, "glint", &rs->glint))
+            return false;
+        const WPE_JsonValue* image = wpe_json_get(reflection, "image");
+        if (image && wpe_json_type(image) != WPE_JSON_NULL) {
+            const char* path = wpe_json_string(image);
+            if (!path || !wpe_vfs_path_is_valid(path))
+                return wpe__json_fail(&l->r, image, WPE_RESULT_ERROR_PARSE,
+                                      "the reflection's \"image\" must be an asset path or null");
+            snprintf(env->reflection_image, sizeof env->reflection_image, "%s", path);
+        } else if (image) {
+            env->reflection_image[0] = '\0';
+        }
+    }
     const WPE_JsonValue* height_fog = wpe_json_get(v, "height_fog");
     if (height_fog &&
         (!WPE__JSON_CHECK_OBJECT(&l->r, height_fog, "height_fog", "density", "height", "falloff", "color") ||
@@ -1559,7 +1592,7 @@ static bool wpe__skin_covers_mesh(const WPE_Model* model, uint32_t mesh_index, u
 static bool wpe__load_mesh(wpe__Loader* l, WPE_Entity e, const WPE_JsonValue* v) {
     if (!WPE__JSON_CHECK_OBJECT(&l->r, v, "mesh", "model", "mesh", "skin", "joints", "visible", "unlit",
                                 "cast_shadows", "receive_shadows", "double_sided", "uv_scroll",
-                                "texture_offset", "wind"))
+                                "texture_offset", "wind", "reflection"))
         return false;
     WPE_MeshRenderer mesh = wpe_mesh_renderer_default(WPE_ASSET_NONE, 0);
     const WPE_JsonValue* uv_scroll = wpe_json_get(v, "uv_scroll");
@@ -1574,6 +1607,7 @@ static bool wpe__load_mesh(wpe__Loader* l, WPE_Entity e, const WPE_JsonValue* v)
         !wpe__json_read_bool(&l->r, v, "receive_shadows", &mesh.receive_shadows) ||
         !wpe__json_read_bool(&l->r, v, "double_sided", &mesh.double_sided) ||
         !wpe__json_read_float(&l->r, v, "wind", 0, 10, &mesh.wind) ||
+        !wpe__json_read_float(&l->r, v, "reflection", 0, 1, &mesh.reflection) ||
         !wpe__read_asset(l, v, "model", WPE_ASSET_MODEL, &mesh.model_asset))
         return false;
     const WPE_Model* model = wpe_asset_model(l->context->assets, mesh.model_asset);

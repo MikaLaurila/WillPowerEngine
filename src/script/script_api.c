@@ -632,6 +632,18 @@ static int wpe__api_set_transparency(lua_State* L) {
     return 0;
 }
 
+/* wpe.set_reflection(entity, amount): every mesh in the subtree mirrors the environment by `amount`. */
+static int wpe__api_set_reflection(lua_State* L) {
+    const WPE_Entity entity = wpe__check_entity(L, 1);
+    const double amount = luaL_checknumber(L, 2);
+    if (!(amount >= 0.0 && amount <= 1.0)) luaL_errorL(L, "wpe.set_reflection: the amount must be in 0..1");
+    WPE_MeshRenderer* meshes[WPE__TREE_MESHES];
+    const uint32_t count = wpe__tree_meshes(wpe__script_host_from(L)->ecs, entity, meshes);
+    for (uint32_t i = 0; i < count; ++i)
+        meshes[i]->reflection = (float)amount;
+    return 0;
+}
+
 /* wpe.set_uv_scroll / set_uv_offset: the entity's meshes and those below it; raises when there are none. */
 static int wpe__set_uv(lua_State* L, bool scroll) {
     const WPE_Entity entity = wpe__check_entity(L, 1);
@@ -4996,6 +5008,7 @@ static const luaL_Reg wpe__api[] = {
     {"remove_light", wpe__api_remove_light},
     {"set_visible", wpe__api_set_visible},
     {"set_unlit", wpe__api_set_unlit},
+    {"set_reflection", wpe__api_set_reflection},
     {"set_shadows", wpe__api_set_shadows},
     {"set_overlay", wpe__api_set_overlay},
     {"set_transparency", wpe__api_set_transparency},

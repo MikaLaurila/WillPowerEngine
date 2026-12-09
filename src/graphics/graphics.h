@@ -74,6 +74,11 @@ typedef struct WPE_MeshRenderer {
      * and the meshes of one model (a trunk and its leaves) sway together. Grass 1, leaves less. Skinned
      * meshes ignore it. */
     float wind;
+    /* How much it mirrors the environment (WPE_SceneRenderSettings.reflection): 0 none (default) .. 1 fully,
+     * screen-blended over the lit color, so bright parts of the environment shine on it and dark ones leave
+     * it be; the bright bands and the sun's glint slide over it as it turns. Car paint 0.4..0.7, chrome 1.
+     * Lit, not normal-mapped materials only. */
+    float reflection;
     /* Set by game code (scripts: wpe.set_overlay / set_transparency), not saved in scene files; zero is off.
      * overlay: a color (rgb, 0..1) laid over the shaded result by its `w` (0 none, 1 the color alone): hit
      * flashes, afterimages. transparency: 0 opaque .. 1 invisible; above 0 the mesh blends like a blended

@@ -123,6 +123,18 @@ void wpe_wind_advance(WPE_WindSettings* wind, float dt);
  * @thread_safety Not thread-safe on the same settings */
 void wpe_sky_clouds_advance(WPE_SkyClouds* clouds, const WPE_WindSettings* wind, float speed, float dt);
 
+/**
+ * What reflective meshes (WPE_MeshRenderer.reflection) mirror: `image`, an equirectangular panorama (center
+ * down -Z), or without one the sky's (a panorama sky's image, else its gradient colors, whatever the sky's
+ * mode), with a glint where the sun is.
+ */
+typedef struct WPE_ReflectionSettings {
+    const WPE_Texture*
+        image;      /* Borrowed until the frame ends (the engine resolves the scene's image path). */
+    float rotation; /* Degrees the image is turned about the vertical axis. */
+    bool glint;     /* The sun's glint (default true). */
+} WPE_ReflectionSettings;
+
 typedef struct WPE_SceneRenderSettings {
     WPE_Vec3 ambient;
     WPE_FogParams fog;
@@ -139,7 +151,8 @@ typedef struct WPE_SceneRenderSettings {
     bool default_sun;     /* Use default_sun_* when the world has no lights at all. */
     WPE_Vec3 default_sun_direction;
     WPE_Vec3 default_sun_color;
-    WPE_WindSettings wind; /* How meshes with a `wind` amount sway. */
+    WPE_WindSettings wind;             /* How meshes with a `wind` amount sway. */
+    WPE_ReflectionSettings reflection; /* What meshes with a `reflection` amount mirror. */
     /* The sun's color is multiplied by `sun_tint` when `sun_tinted` (environment zones set it; not saved). */
     bool sun_tinted;
     WPE_Vec3 sun_tint;

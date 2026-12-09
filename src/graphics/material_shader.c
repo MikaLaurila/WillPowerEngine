@@ -7,18 +7,19 @@
 
 /* Varying layout. */
 enum {
-    WPE__V_UV0 = 0,       /* 2 */
-    WPE__V_UV1 = 2,       /* 2 */
-    WPE__V_COLOR = 4,     /* 4: vertex color */
-    WPE__V_DIFFUSE = 8,   /* 3: ambient + point/spot diffuse light */
-    WPE__V_SPECULAR = 11, /* 3: point/spot specular light */
-    WPE__V_SUN_NDL = 14,  /* 1: per-vertex sun diffuse term (unshadowed) */
-    WPE__V_SUN_SPEC = 15, /* 1: per-vertex sun specular term (unshadowed) */
-    WPE__V_SHADOW = 16,   /* 3: shadow map (u, v, depth) */
-    WPE__V_DISTANCE = 19, /* 1: view distance (fog) */
-    WPE__V_SUN_TS = 20,   /* 3: sun direction in tangent space (normal-mapped only) */
-    WPE__V_HALF_TS = 23,  /* 3: sun half vector in tangent space (normal-mapped only) */
-    WPE__V_WORLD = 26,    /* 3: world position (x, z: blob shadows; y: those and height fog) */
+    WPE__V_UV0 = 0,                 /* 2 */
+    WPE__V_UV1 = 2,                 /* 2 */
+    WPE__V_COLOR = 4,               /* 4: vertex color */
+    WPE__V_DIFFUSE = 8,             /* 3: ambient + point/spot diffuse light */
+    WPE__V_SPECULAR = 11,           /* 3: point/spot specular light */
+    WPE__V_SUN_NDL = 14,            /* 1: per-vertex sun diffuse term (unshadowed) */
+    WPE__V_SUN_SPEC = 15,           /* 1: per-vertex sun specular term (unshadowed) */
+    WPE__V_SHADOW = 16,             /* 3: shadow map (u, v, depth) */
+    WPE__V_DISTANCE = 19,           /* 1: view distance (fog) */
+    WPE__V_SUN_TS = 20,             /* 3: sun direction in tangent space (normal-mapped only) */
+    WPE__V_HALF_TS = 23,            /* 3: sun half vector in tangent space (normal-mapped only) */
+    WPE__V_REFLECT = WPE__V_SUN_TS, /* 3: the bounced view ray, world space (reflective, not normal-mapped) */
+    WPE__V_WORLD = 26,              /* 3: world position (x, z: blob shadows; y: those and height fog) */
     WPE__V_WORLD_Y = WPE__V_WORLD + 1,
     WPE__V_CLIP = 29, /* 3: signed distances to the clip planes (scaled; only their signs matter) */
     WPE__V_COUNT = WPE__V_CLIP + WPE_MAX_CLIP_PLANES,
@@ -114,6 +115,36 @@ WPE_Vec3 wpe_wind_offset(const WPE_WindUniforms* wind, WPE_Vec3 world, WPE_Vec3 
     return wpe_vec3(wind->dir_x * sway, 0.0f, wind->dir_z * sway);
 }
 
+static const WPE_Sampler wpe__reflection_sampler = {.mag_filter = WPE_FILTER_BILINEAR,
+                                                    .min_filter = WPE_FILTER_BILINEAR,
+                                                    .wrap_u = WPE_WRAP_REPEAT,
+                                                    .wrap_v = WPE_WRAP_CLAMP};
+
+WPE_Vec3 wpe_reflection_color(const WPE_ReflectionUniforms* r, WPE_Vec3 d) {
+    WPE_Vec3 color;
+    const float up = d.y < -1.0f ? -1.0f : d.y > 1.0f ? 1.0f : d.y;
+    if (r->image) {
+        /* Equirectangular, as the panorama sky maps it: longitude across (the center looks down -Z), latitude
+         * down. */
+        const WPE_Vec2 uv = {.x = atan2f(d.x, -d.z) / (2.0f * WPE_PI) + 0.5f + r->rotation,
+                             .y = acosf(up) / WPE_PI};
+        const WPE_Vec4 t = wpe_texture_sample_lod(r->image, &wpe__reflection_sampler, uv, 0.0f);
+        color = wpe_vec3(t.x, t.y, t.z);
+    } else {
+        const float amount = powf(fabsf(up), r->curve > 0.0f ? r->curve : 1.0f);
+        color = wpe_vec3_lerp(r->horizon, up >= 0.0f ? r->zenith : r->ground, amount);
+    }
+    if (r->sun) {
+        /* A hot spot and a soft halo around it: the sun's glint sliding over the paint. */
+        const float facing = wpe_vec3_dot(d, r->to_sun);
+        if (facing > 0.0f) {
+            const float glint = 2.0f * powf(facing, 400.0f) + 0.25f * powf(facing, 24.0f);
+            color = wpe_vec3_add(color, wpe_vec3_scale(r->sun_color, glint));
+        }
+    }
+    return color;
+}
+
 float wpe_shadow_visibility(const WPE_ShadowSampler* shadow, float u, float v, float depth) {
     if (!shadow || !shadow->depth || shadow->size == 0) return 1.0f;
     if (!(u >= 0.0f && u <= 1.0f && v >= 0.0f && v <= 1.0f && depth <= 1.0f)) return 1.0f;
@@ -201,6 +232,13 @@ static bool wpe__normal_mapped(const WPE_MaterialUniforms* u) {
     return u->material->normal_texture.texture != WPE_MODEL_NONE && u->has_sun;
 }
 
+/* Whether the mesh shows the reflection: lit, not normal-mapped (its tangent-space terms use the varyings).
+ */
+static bool wpe__reflecting(const WPE_MaterialUniforms* u) {
+    return u->reflection > 0.0f && !u->unlit && u->material->workflow != WPE_MATERIAL_UNLIT &&
+           !wpe__normal_mapped(u);
+}
+
 static void wpe__material_vs(const void* uniforms, const void* vertex, WPE_Vec4* out_position, float* out) {
     const WPE_MaterialUniforms* u = uniforms;
     const WPE_MeshVertex* v = vertex;
@@ -258,6 +296,13 @@ static void wpe__material_vs(const void* uniforms, const void* vertex, WPE_Vec4*
     if (u->water) n = wpe_vec3_normalize(wpe_vec3(n.x - wave_slope_x, n.y, n.z - wave_slope_z));
     const WPE_Vec3 view = wpe_vec3_normalize(to_camera);
     WPE_Vec3 diffuse = u->ambient, specular = wpe_vec3(0, 0, 0);
+    if (wpe__reflecting(u)) {
+        /* The view ray bounced off the surface: r = d - 2 (d . n) n for d = -view. */
+        const WPE_Vec3 r = wpe_vec3_sub(wpe_vec3_scale(n, 2.0f * wpe_vec3_dot(view, n)), view);
+        out[WPE__V_REFLECT + 0] = r.x;
+        out[WPE__V_REFLECT + 1] = r.y;
+        out[WPE__V_REFLECT + 2] = r.z;
+    }
 
     for (uint32_t l = 0; l < u->light_count; ++l) {
         const WPE_ShaderLight* light = &u->lights[l];
@@ -597,6 +642,20 @@ static bool wpe__material_fs(const void* uniforms, const WPE_FragmentInput* in, 
     }
 
     if (u->blob_shadow_count > 0) color = wpe_vec3_scale(color, 1.0f - wpe__blob_shade(u, v));
+    if (wpe__reflecting(u)) {
+        const WPE_Vec3 r = wpe_vec3(v[WPE__V_REFLECT], v[WPE__V_REFLECT + 1], v[WPE__V_REFLECT + 2]);
+        if (wpe_vec3_length_sq(r) > 1e-12f) {
+            /* Screen: 1 - (1 - color)(1 - mirrored), so dark parts of the environment leave the paint alone.
+             */
+            const WPE_Vec3 mirrored = wpe_reflection_color(&u->environment, wpe_vec3_normalize(r));
+            const float strength = fminf(u->reflection, 1.0f);
+            for (int i = 0; i < 3; ++i) {
+                const float c = fminf(fmaxf(color.v[i], 0.0f), 1.0f);
+                const float e = fminf(fmaxf(mirrored.v[i] * strength, 0.0f), 1.0f);
+                color.v[i] = 1.0f - (1.0f - c) * (1.0f - e);
+            }
+        }
+    }
     const WPE_Vec4 emissive_tex = wpe__sample_ref(u, &m->emissive_texture, in, one);
     for (int i = 0; i < 3; ++i)
         color.v[i] += m->emissive_factor.v[i] * emissive_tex.v[i];

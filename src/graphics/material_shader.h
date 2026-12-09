@@ -11,7 +11,8 @@
  * Material inputs are sampled per pixel; metallic-roughness materials are converted per pixel
  * (diffuse = base * (1 - metallic), specular = mix(0.04, base, metallic), gloss = 1 - roughness).
  * Ambient light also reflects specularly (uniform environment). Blob shadows darken the lit color per pixel
- * (not emission); fog is applied last.
+ * (not emission). Reflective meshes (`reflection`) then take a mirrored environment (WPE_ReflectionUniforms)
+ * screen-blended over them, the retro chrome of a car's paint; fog is applied last.
  * Skinning (up to 4 weighted joints per vertex) runs in the vertex shader when a palette is given.
  *
  * - Dependencies: renderer, assets
@@ -92,6 +93,26 @@ typedef struct WPE_WindUniforms {
     WPE_Vec3 height;
     float height_base;
 } WPE_WindUniforms;
+
+/**
+ * What reflective meshes mirror (WPE_MaterialUniforms.reflection): a panorama image, or a sky gradient, with
+ * a glint where the sun is. Looked up per pixel by the direction a view ray bounces off the surface (from the
+ * vertices' normals), so the reflections slide over a body as it turns: a PlayStation-era racing car's shine.
+ */
+typedef struct WPE_ReflectionUniforms {
+    /* An equirectangular panorama (its center looks down -Z, like a panorama sky), or NULL: the gradient. */
+    const WPE_Texture* image;
+    float rotation;                   /* Fraction of a turn the image is turned about the vertical axis. */
+    WPE_Vec3 zenith, horizon, ground; /* The gradient: straight up, level, straight down. */
+    float curve;                      /* > 0: how fast zenith/ground take over from the horizon (1 linear). */
+    bool sun;                         /* A glint toward `to_sun`. */
+    WPE_Vec3 to_sun;                  /* Unit direction toward the sun. */
+    WPE_Vec3 sun_color;
+} WPE_ReflectionUniforms;
+
+/** @return The color the environment `r` shows in the unit direction `direction` (sRGB, may exceed 1 in the
+ * glint). @thread_safety Any thread */
+WPE_Vec3 wpe_reflection_color(const WPE_ReflectionUniforms* r, WPE_Vec3 direction);
 
 /** A blob shadow (WPE_BlobShadow) as the shader applies it: a disc below `position` darkening what is under
  * it, shrinking by `shrink` of its radius and fading out over `reach` meters down. */
@@ -180,6 +201,11 @@ typedef struct WPE_MaterialUniforms {
      * color (before fog) by 1 - its amount. */
     WPE_BlobShadowUniforms blob_shadows[WPE_MAX_DRAW_BLOB_SHADOWS];
     uint32_t blob_shadow_count;
+    /* Reflection (WPE_MeshRenderer.reflection): 0 none .. 1 the environment `environment` screen-blended over
+     * the lit color at full strength (dark parts of it change nothing, bright ones lighten). Lit materials
+     * only: unlit ones and normal-mapped ones (whose tangent-space terms use the same varyings) ignore it. */
+    float reflection;
+    WPE_ReflectionUniforms environment;
 } WPE_MaterialUniforms;
 
 /** @return The material program (static storage); supports subdivision. @thread_safety Any thread */

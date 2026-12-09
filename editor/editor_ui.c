@@ -437,12 +437,13 @@ static wpe__AssetKind wpe__field_asset_kind(const char* component, const char* k
         const char* key;
         wpe__AssetKind kind;
     } table[] = {
-        {"mesh", "model", WPE__ASSET_MODEL},      {"animator", "model", WPE__ASSET_MODEL},
-        {"collider", "model", WPE__ASSET_MODEL},  {"audio_source", "sound", WPE__ASSET_SOUND},
-        {"sprite", "image", WPE__ASSET_IMAGE},    {"billboard", "image", WPE__ASSET_IMAGE},
-        {"particles", "image", WPE__ASSET_IMAGE}, {"sky", "image", WPE__ASSET_IMAGE},
-        {"text", "font", WPE__ASSET_IMAGE},       {"script", "path", WPE__ASSET_SCRIPT},
-        {"grade", "lut", WPE__ASSET_IMAGE},       {"env_zone", "lut", WPE__ASSET_IMAGE},
+        {"mesh", "model", WPE__ASSET_MODEL},       {"animator", "model", WPE__ASSET_MODEL},
+        {"collider", "model", WPE__ASSET_MODEL},   {"audio_source", "sound", WPE__ASSET_SOUND},
+        {"sprite", "image", WPE__ASSET_IMAGE},     {"billboard", "image", WPE__ASSET_IMAGE},
+        {"particles", "image", WPE__ASSET_IMAGE},  {"sky", "image", WPE__ASSET_IMAGE},
+        {"text", "font", WPE__ASSET_IMAGE},        {"script", "path", WPE__ASSET_SCRIPT},
+        {"grade", "lut", WPE__ASSET_IMAGE},        {"env_zone", "lut", WPE__ASSET_IMAGE},
+        {"reflection", "image", WPE__ASSET_IMAGE},
     };
     for (size_t i = 0; i < sizeof table / sizeof table[0]; ++i) {
         if (strcmp(table[i].component, component) == 0 && strcmp(table[i].key, key) == 0)
@@ -603,7 +604,7 @@ static bool wpe__is_asset_key(const char* component, const char* key) {
     static const char* const table[][2] = {
         {"mesh", "model"},   {"animator", "model"}, {"collider", "model"},  {"audio_source", "sound"},
         {"sprite", "image"}, {"text", "font"},      {"billboard", "image"}, {"particles", "image"},
-        {"sky", "image"},    {"grade", "lut"},      {"env_zone", "lut"}};
+        {"sky", "image"},    {"grade", "lut"},      {"env_zone", "lut"},    {"reflection", "image"}};
     for (size_t i = 0; i < sizeof table / sizeof table[0]; ++i) {
         if (strcmp(table[i][0], component) == 0 && strcmp(table[i][1], key) == 0) return true;
     }

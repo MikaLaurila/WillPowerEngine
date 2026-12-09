@@ -81,6 +81,7 @@ WPE_SceneRenderSettings wpe_scene_render_settings_default(void) {
         .default_sun_direction = wpe_vec3_normalize(wpe_vec3(-0.4f, -1.0f, -0.6f)),
         .default_sun_color = wpe_vec3(0.85f, 0.85f, 0.80f),
         .wind = wpe_wind_default(),
+        .reflection = {.glint = true},
     };
 }
 
@@ -1135,6 +1136,30 @@ static float wpe__sky_distance(const WPE_Ecs* ecs, WPE_Entity camera) {
     return c && c->far_z > 0.0f ? c->far_z : 1000.0f;
 }
 
+/* What reflective meshes mirror this frame: the reflection image, or the sky's panorama or gradient, and the
+ * sun's glint in the sky's sun color. */
+static WPE_ReflectionUniforms wpe__reflection_environment(const WPE_SceneRenderSettings* settings,
+                                                          const wpe__Sun* sun) {
+    const WPE_SkySettings* sky = &settings->sky;
+    WPE_ReflectionUniforms r = {
+        .zenith = sky->zenith,
+        .horizon = sky->horizon,
+        .ground = sky->ground,
+        .curve = sky->curve > 0.0f ? sky->curve : 1.0f,
+        .sun = sun->present && settings->reflection.glint,
+        .to_sun = wpe_vec3_scale(wpe_vec3_normalize(sun->direction), -1.0f),
+        .sun_color = sky->sun_color,
+    };
+    if (settings->reflection.image) {
+        r.image = settings->reflection.image;
+        r.rotation = settings->reflection.rotation / 360.0f;
+    } else if (sky->mode == WPE_SKY_PANORAMA && sky->panorama) {
+        r.image = sky->panorama;
+        r.rotation = sky->rotation / 360.0f;
+    }
+    return r;
+}
+
 WPE_Result wpe_scene_render(WPE_SceneRenderer* sr, WPE_Renderer* renderer, const WPE_Ecs* ecs,
                             WPE_Entity camera, const WPE_SceneRenderSettings* settings,
                             WPE_SceneRenderStats* out_stats) {
@@ -1174,6 +1199,7 @@ WPE_Result wpe_scene_render(WPE_SceneRenderer* sr, WPE_Renderer* renderer, const
                              sun.color.z * settings->sun_tint.z);
     WPE_FogParams fog = settings->fog;
     wpe_fog_set_camera(&fog, camera_position.y);
+    const WPE_ReflectionUniforms environment = wpe__reflection_environment(settings, &sun);
 
     /* Sun shadow map. */
     WPE_Mat4 shadow_matrix = wpe_mat4_identity();
@@ -1230,6 +1256,8 @@ WPE_Result wpe_scene_render(WPE_SceneRenderer* sr, WPE_Renderer* renderer, const
             .texture_filtering = settings->texture_filtering,
             .joint_palette = inst->palette,
             .joint_count = inst->palette ? inst->mesh->joint_count : 0,
+            .reflection = inst->mesh->reflection,
+            .environment = environment,
         };
         memcpy(uniforms.clip_planes, inst->clip_planes, sizeof uniforms.clip_planes);
         wpe__surface_uniforms(inst, &view_projection, &uniforms);
