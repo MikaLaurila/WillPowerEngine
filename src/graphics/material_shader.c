@@ -75,6 +75,13 @@ float wpe_material_shininess(float glossiness) {
     return exp2f(1.0f + 10.0f * g);
 }
 
+float wpe_snow_cover(float snow, float normal_y) {
+    if (!(snow > 0.0f)) return 0.0f;
+    float t = (normal_y - 0.45f) / (0.8f - 0.45f);
+    t = t < 0.0f ? 0.0f : (t > 1.0f ? 1.0f : t);
+    return fminf(snow, 1.0f) * t * t * (3.0f - 2.0f * t);
+}
+
 float wpe_light_attenuation(float distance, float range) {
     if (!(range > 0.0f) || !(distance < range)) return 0.0f;
     const float ratio = distance / range;
@@ -267,6 +274,15 @@ static void wpe__material_vs(const void* uniforms, const void* vertex, WPE_Vec4*
     }
     for (int i = 0; i < 4; ++i)
         out[WPE__V_COLOR + i] = v->color[i] * (i < 3 ? brightness : 1.0f);
+    if (u->snow > 0.0f) {
+        /* (Snow takes the vertex color's place: the texture, the material and the light still apply.) */
+        const WPE_Vec3 up = wpe_vec3_normalize(wpe_mat4_transform_dir(&u->normal_matrix, normal));
+        const float cover = wpe_snow_cover(u->snow, up.y);
+        const WPE_Vec3 snow = WPE_SNOW_COLOR;
+        out[WPE__V_COLOR + 0] += (snow.x - out[WPE__V_COLOR + 0]) * cover;
+        out[WPE__V_COLOR + 1] += (snow.y - out[WPE__V_COLOR + 1]) * cover;
+        out[WPE__V_COLOR + 2] += (snow.z - out[WPE__V_COLOR + 2]) * cover;
+    }
     for (int i = WPE__V_DIFFUSE; i < WPE__V_COUNT; ++i)
         out[i] = 0.0f;
     wpe__clip_distances(u, world_position, &out[WPE__V_CLIP]);

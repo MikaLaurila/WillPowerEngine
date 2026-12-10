@@ -79,6 +79,10 @@ typedef struct WPE_MeshRenderer {
      * it be; the bright bands and the sun's glint slide over it as it turns. Car paint 0.4..0.7, chrome 1.
      * Lit, not normal-mapped materials only. */
     float reflection;
+    /* How much snow settles on it: 0 none (default) .. 1 its faces turned up (the world normal's y from 0.45
+     * up to 0.8) take WPE_SNOW_COLOR in place of their color, before lighting, so a snowy ground keeps its
+     * shading, shadows and fog and steep rock stays bare. Per vertex (by each vertex's normal). */
+    float snow;
     /* Set by game code (scripts: wpe.set_overlay / set_transparency), not saved in scene files; zero is off.
      * overlay: a color (rgb, 0..1) laid over the shaded result by its `w` (0 none, 1 the color alone): hit
      * flashes, afterimages. transparency: 0 opaque .. 1 invisible; above 0 the mesh blends like a blended

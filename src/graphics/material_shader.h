@@ -206,7 +206,20 @@ typedef struct WPE_MaterialUniforms {
      * only: unlit ones and normal-mapped ones (whose tangent-space terms use the same varyings) ignore it. */
     float reflection;
     WPE_ReflectionUniforms environment;
+    /* Snow cover (WPE_MeshRenderer.snow): 0 none .. 1 the faces turned up colored WPE_SNOW_COLOR. */
+    float snow;
 } WPE_MaterialUniforms;
+
+/* The color snow gives the faces it covers (WPE_MeshRenderer.snow): a slightly blue white. */
+#define WPE_SNOW_COLOR wpe_vec3(0.9f, 0.93f, 0.97f)
+
+/**
+ * How much snow covers a face whose world normal points `normal_y` up (1 flat, 0 a wall), for a mesh's
+ * `snow` amount: 0 below 0.45, the amount from 0.8, smoothly between.
+ *
+ * @thread_safety Any thread
+ */
+float wpe_snow_cover(float snow, float normal_y);
 
 /** @return The material program (static storage); supports subdivision. @thread_safety Any thread */
 const WPE_ShaderProgram* wpe_shader_material(void);

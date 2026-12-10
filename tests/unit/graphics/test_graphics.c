@@ -1651,6 +1651,60 @@ static void test_graphics_mesh_reflection(void) {
     wpe_test_assets_destroy(&t);
 }
 
+/* Snow cover: faces turned up take the snow's color in place of their vertex color, by the mesh's amount;
+ * walls keep theirs. The light still applies (a white box under a white ambient, no sun). */
+static void test_graphics_snow_cover(void) {
+    WPE_TEST_ASSERT(wpe_snow_cover(1.0f, 1.0f) == 1.0f);
+    WPE_TEST_ASSERT(wpe_snow_cover(0.5f, 0.9f) == 0.5f);
+    WPE_TEST_ASSERT(wpe_snow_cover(1.0f, 0.3f) == 0.0f);
+    WPE_TEST_ASSERT(wpe_snow_cover(0.0f, 1.0f) == 0.0f);
+    const float mid = wpe_snow_cover(1.0f, 0.625f);
+    WPE_TEST_ASSERT(mid > 0.45f && mid < 0.55f);
+
+    WPE_TestAssets t = wpe_test_assets_create(NULL, 0);
+    WPE_Ecs* ecs = make_world(t.assets);
+    WPE_Renderer* renderer = NULL;
+    WPE_TEST_ASSERT_OK(wpe_renderer_create(&(WPE_RendererDesc){.width = 64, .height = 48}, &renderer));
+    WPE_SceneRenderer* sr = NULL;
+    WPE_TEST_ASSERT_OK(wpe_scene_renderer_create(&sr));
+    WPE_SceneRenderSettings settings = wpe_scene_render_settings_default();
+    settings.ambient = wpe_vec3(1, 1, 1);
+    settings.default_sun = false;
+    const WPE_Entity camera = spawn_camera(ecs, wpe_vec3(0, 0, 0), wpe_quat_identity());
+    const WPE_Material white = wpe_material_solid(wpe_vec4(1, 1, 1, 1), 0.0f, 1.0f);
+    WPE_Model* cube = NULL;
+    WPE_TEST_ASSERT_OK(wpe_model_create_box(wpe_vec3(1, 1, 1), &white, &cube));
+    const WPE_Entity box =
+        spawn_mesh(ecs, wpe_test_add_model(t.assets, "test/snow_cube", cube), wpe_vec3(0, 0, -4));
+    const WPE_Vec3 snow = WPE_SNOW_COLOR;
+
+    /* Its front face (a wall) stays white under any amount. */
+    mesh_of(ecs, box)->snow = 1.0f;
+    WPE_TEST_ASSERT(
+        near_color(center_pixel(render_sky(renderer, sr, ecs, camera, &settings)), wpe_vec3(1, 1, 1)));
+    /* Seen from above, the top face (lit a little brighter than the wall: kept under white by a gray ambient)
+     * takes the snow's color times its light, then halfway there at half the amount. */
+    settings.ambient = wpe_vec3(0.6f, 0.6f, 0.6f);
+    WPE_Transform* view = wpe_ecs_get_component(ecs, camera, WPE_COMP_TRANSFORM);
+    view->position = wpe_vec3(0, 3, -4);
+    view->rotation = wpe_quat_from_axis_angle(wpe_vec3(1, 0, 0), -WPE_PI * 0.5f);
+    mesh_of(ecs, box)->snow = 0.0f;
+    const WPE_Color bare = center_pixel(render_sky(renderer, sr, ecs, camera, &settings));
+    const float light = (float)((bare >> 8) & 0xFFu) / 255.0f;
+    WPE_TEST_ASSERT(light > 0.5f && light < 0.95f);
+    mesh_of(ecs, box)->snow = 1.0f;
+    WPE_TEST_ASSERT(near_color(center_pixel(render_sky(renderer, sr, ecs, camera, &settings)),
+                               wpe_vec3_scale(snow, light)));
+    mesh_of(ecs, box)->snow = 0.5f;
+    WPE_TEST_ASSERT(near_color(center_pixel(render_sky(renderer, sr, ecs, camera, &settings)),
+                               wpe_vec3_scale(wpe_vec3_lerp(wpe_vec3(1, 1, 1), snow, 0.5f), light)));
+
+    wpe_scene_renderer_destroy(sr);
+    wpe_renderer_destroy(renderer);
+    wpe_ecs_destroy(ecs);
+    wpe_test_assets_destroy(&t);
+}
+
 static void test_graphics_billboard_draws_frames_and_blends(void) {
     WPE_TestAssets t = wpe_test_assets_create(NULL, 0);
     /* Two frames side by side: opaque red, then fully transparent. */
@@ -3168,7 +3222,7 @@ WPE_TEST_MAIN(
     WPE_TEST_CASE(test_graphics_animation_layer), WPE_TEST_CASE(test_graphics_animation_unkeyed_nodes_rest),
     WPE_TEST_CASE(test_graphics_sky_gradient_sun_and_occlusion), WPE_TEST_CASE(test_graphics_sky_clouds),
     WPE_TEST_CASE(test_graphics_sky_panorama), WPE_TEST_CASE(test_graphics_reflection_color),
-    WPE_TEST_CASE(test_graphics_mesh_reflection),
+    WPE_TEST_CASE(test_graphics_mesh_reflection), WPE_TEST_CASE(test_graphics_snow_cover),
     WPE_TEST_CASE(test_graphics_instantiate_validates_and_cleans_up),
     WPE_TEST_CASE(test_graphics_material_vertex_shader_skinning),
     WPE_TEST_CASE(test_graphics_material_projected_uvs), WPE_TEST_CASE(test_graphics_shininess_range),

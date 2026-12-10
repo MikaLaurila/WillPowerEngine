@@ -1282,6 +1282,7 @@ WPE_Result wpe_scene_render(WPE_SceneRenderer* sr, WPE_Renderer* renderer, const
             .joint_count = inst->palette ? inst->mesh->joint_count : 0,
             .reflection = inst->mesh->reflection,
             .environment = environment,
+            .snow = inst->mesh->snow,
         };
         memcpy(uniforms.clip_planes, inst->clip_planes, sizeof uniforms.clip_planes);
         wpe__surface_uniforms(inst, &view_projection, &uniforms);

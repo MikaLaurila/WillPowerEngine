@@ -6,6 +6,9 @@ All notable changes to WillPowerEngine are recorded here. Backward-incompatible 
 
 ### Added
 - `wpe.find_all(name)`: every entity with a name, not only the first (the lamps along a tunnel).
+- Snow cover: a mesh's `snow` (0..1, scene key, `wpe.set_snow` for a subtree) turns its faces that look up
+  a slightly blue white in place of their vertex colors, fully on flat ground and not at all on walls, before
+  the lighting, so snowy ground keeps its shading, shadows and fog. C: `wpe_snow_cover`, `WPE_SNOW_COLOR`.
 - Collision layers: a collider's `layer` (0..31) and `ignore_layers` (scene keys, `wpe.add_collider` options,
   `wpe.set_collision_layer` / `get_collision_layer`, C `wpe_physics_set_collision_layer`). Two colliders touch
   unless either ignores the other's layer, so cars on one layer ignoring it pass through each other but not
