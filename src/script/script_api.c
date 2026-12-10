@@ -162,6 +162,23 @@ static int wpe__api_find(lua_State* L) {
     return 1;
 }
 
+static int wpe__api_find_all(lua_State* L) {
+    const char* name = luaL_checkstring(L, 1);
+    lua_newtable(L);
+    WPE_EcsPoolView view;
+    if (wpe_ecs_pool_view(wpe__script_host_from(L)->ecs, WPE_COMP_NAME, &view) == WPE_RESULT_OK) {
+        int count = 0;
+        for (uint32_t i = 0; i < view.count; ++i) {
+            const WPE_Name* n = (const WPE_Name*)((const unsigned char*)view.data + (size_t)i * view.stride);
+            if (strcmp(n->value, name) == 0) {
+                lua_pushnumber(L, (double)view.entities[i]);
+                lua_rawseti(L, -2, ++count);
+            }
+        }
+    }
+    return 1;
+}
+
 static int wpe__api_get_parent(lua_State* L) {
     const WPE_Entity entity = wpe__check_entity(L, 1);
     const WPE_Entity parent = wpe_scene_get_parent(wpe__script_host_from(L)->ecs, entity);
@@ -5050,6 +5067,7 @@ static const luaL_Reg wpe__api[] = {
     {"get_name", wpe__api_get_name},
     {"set_name", wpe__api_set_name},
     {"find", wpe__api_find},
+    {"find_all", wpe__api_find_all},
     {"get_parent", wpe__api_get_parent},
     {"set_parent", wpe__api_set_parent},
     {"get_sibling_index", wpe__api_get_sibling_index},

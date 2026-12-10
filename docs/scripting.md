@@ -120,6 +120,7 @@ Entity handles are numbers. Passing a handle that isn't alive raises an error. V
 | `wpe.is_alive(entity) -> bool` | Whether the handle refers to a live entity. |
 | `wpe.get_name(entity) -> string?` / `wpe.set_name(entity, name)` | Display name. |
 | `wpe.find(name) -> entity?` | An entity with this name, or nil. It scans every name, so look entities up once (in `on_start`) and keep the handle. |
+| `wpe.find_all(name) -> {entity}` | Every entity with this name, in no particular order (an empty list for none): the lamps along a tunnel, all the coins in a level. It scans every name, like `find`. |
 | `wpe.get_parent(entity) -> entity?` | Parent, or nil. |
 | `wpe.set_parent(entity, parent?, keep_world = true)` | Reparent (nil detaches). With `keep_world`, the world placement is preserved. |
 | `wpe.get_sibling_index(entity) -> number` / `wpe.set_sibling_index(entity, index)` | A child's place among its parent's children (1 = first; past the end = last). Child order is the UI's draw order, later children on top, so moving a popup last brings it to the front. Roots raise: they keep creation order (put them under a common parent to order them). |

@@ -23,6 +23,9 @@ function Tour:on_start()
 	assert(wpe.is_alive(e))
 	assert(wpe.find("tour") == e) -- look entities up by name once, then keep the handle
 	assert(wpe.find("no such entity") == nil)
+	local named = wpe.find_all("tour")
+	assert(#named == 1 and named[1] == e)
+	assert(#wpe.find_all("no such entity") == 0)
 
 	-- Transforms.
 	wpe.set_position(e, vector.create(1, 2, 3))
