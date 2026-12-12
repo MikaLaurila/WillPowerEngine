@@ -5,6 +5,10 @@ All notable changes to WillPowerEngine are recorded here. Backward-incompatible 
 ## [Unreleased]
 
 ### Added
+- Depth bias (polygon offset): `WPE_RenderState.depth_bias` pulls each pixel's depth toward the viewer by that
+  many pixels of the triangle's own depth slope (plus a tiny constant), and meshes have it as `depth_bias`
+  (scene key, `wpe.set_depth_bias` for a subtree), so a thin layer lying on a surface (snow or puddles on a
+  road) stops flickering through it, even with vertex snapping.
 - Marks on the ground (`WPE_Marks`, `WPE_COMP_MARKS` 33, scene key `marks`, `wpe.set/get/clear/remove_marks`):
   an entity leaves a flat strip where it goes while `emitting` (skid marks, tracks in snow), a sample every
   `spacing` meters, `strength` per sample; marks last `lifetime` seconds, then fade over `fade`, in a ring of

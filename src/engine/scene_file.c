@@ -452,6 +452,7 @@ void wpe__save_entity(wpe__Saver* s, WPE_Entity e) {
         wpe__write_number(w, "wind", mesh->wind);
         wpe__write_number(w, "reflection", mesh->reflection);
         wpe__write_number(w, "snow", mesh->snow);
+        wpe__write_number(w, "depth_bias", mesh->depth_bias);
         wpe_json_write_object_end(w);
     }
     const WPE_Camera* camera = wpe_ecs_get_component(ecs, e, WPE_COMP_CAMERA);
@@ -1648,7 +1649,7 @@ static bool wpe__skin_covers_mesh(const WPE_Model* model, uint32_t mesh_index, u
 static bool wpe__load_mesh(wpe__Loader* l, WPE_Entity e, const WPE_JsonValue* v) {
     if (!WPE__JSON_CHECK_OBJECT(&l->r, v, "mesh", "model", "mesh", "skin", "joints", "visible", "unlit",
                                 "cast_shadows", "receive_shadows", "double_sided", "uv_scroll",
-                                "texture_offset", "wind", "reflection", "snow"))
+                                "texture_offset", "wind", "reflection", "snow", "depth_bias"))
         return false;
     WPE_MeshRenderer mesh = wpe_mesh_renderer_default(WPE_ASSET_NONE, 0);
     const WPE_JsonValue* uv_scroll = wpe_json_get(v, "uv_scroll");
@@ -1665,6 +1666,7 @@ static bool wpe__load_mesh(wpe__Loader* l, WPE_Entity e, const WPE_JsonValue* v)
         !wpe__json_read_float(&l->r, v, "wind", 0, 10, &mesh.wind) ||
         !wpe__json_read_float(&l->r, v, "reflection", 0, 1, &mesh.reflection) ||
         !wpe__json_read_float(&l->r, v, "snow", 0, 1, &mesh.snow) ||
+        !wpe__json_read_float(&l->r, v, "depth_bias", 0, 16, &mesh.depth_bias) ||
         !wpe__read_asset(l, v, "model", WPE_ASSET_MODEL, &mesh.model_asset))
         return false;
     const WPE_Model* model = wpe_asset_model(l->context->assets, mesh.model_asset);

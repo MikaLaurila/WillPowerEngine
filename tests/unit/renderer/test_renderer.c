@@ -786,6 +786,43 @@ static void test_renderer_depth_test_orders_by_depth(void) {
     wpe_renderer_destroy(renderer);
 }
 
+/* A slope-scaled depth bias lets a layer lying a little behind a sloped surface (half a pixel's worth of
+ * its depth slope, as vertex snapping might put it) win everywhere with a bias of a pixel, while a quarter
+ * pixel is not enough; on a flat surface its constant part wins exact ties against LESS. */
+static void test_renderer_depth_bias_scales_with_slope(void) {
+    WPE_Renderer* renderer = make_renderer(W, H, NULL);
+    const TestUniforms below_u = {.color = wpe_vec4(1, 0, 0, 1)};
+    const TestUniforms layer_u = {.color = wpe_vec4(0, 1, 0, 1)};
+    /* z = 0.5 x: the depth ((z + 1) / 2) climbs 0.5 / W a pixel across. The layer is 0.25 / W behind. */
+    const float d = 0.5f / (float)W;
+    const ClipVertex below[6] = {cv(-1, -1, -0.5f, 1), cv(1, -1, 0.5f, 1), cv(1, 1, 0.5f, 1),
+                                 cv(-1, -1, -0.5f, 1), cv(1, 1, 0.5f, 1),  cv(-1, 1, -0.5f, 1)};
+    const ClipVertex layer[6] = {cv(-1, -1, -0.5f + d, 1), cv(1, -1, 0.5f + d, 1), cv(1, 1, 0.5f + d, 1),
+                                 cv(-1, -1, -0.5f + d, 1), cv(1, 1, 0.5f + d, 1),  cv(-1, 1, -0.5f + d, 1)};
+    const float biases[3] = {0.0f, 0.25f, 1.0f};
+    const uint32_t expected_green[3] = {0, 0, W * H};
+    for (int k = 0; k < 3; ++k) {
+        WPE_DrawDesc draws[2] = {draw_of(below, 6, &below_u, wpe_render_state_default()),
+                                 draw_of(layer, 6, &layer_u, wpe_render_state_default())};
+        draws[1].state.depth_bias = biases[k];
+        const WPE_Framebuffer* fb = render(renderer, draws, 2);
+        uint32_t green = 0;
+        for (uint32_t i = 0; i < W * H; ++i)
+            green += fb->color[i] == 0xFF00FF00u ? 1u : 0u;
+        WPE_TEST_ASSERT_MSG(green == expected_green[k], "bias %g: %u green pixels", (double)biases[k], green);
+    }
+    /* Flat and exactly on it: LESS refuses the tie, a bias takes it. */
+    const ClipVertex flat[6] = {cv(-1, -1, 0, 1), cv(1, -1, 0, 1), cv(1, 1, 0, 1),
+                                cv(-1, -1, 0, 1), cv(1, 1, 0, 1),  cv(-1, 1, 0, 1)};
+    WPE_DrawDesc ties[2] = {draw_of(flat, 6, &below_u, wpe_render_state_default()),
+                            draw_of(flat, 6, &layer_u, wpe_render_state_default())};
+    const size_t center = (size_t)(H / 2) * W + W / 2;
+    WPE_TEST_ASSERT_EQ_UINT(0xFFFF0000u, render(renderer, ties, 2)->color[center]);
+    ties[1].state.depth_bias = 1.0f;
+    WPE_TEST_ASSERT_EQ_UINT(0xFF00FF00u, render(renderer, ties, 2)->color[center]);
+    wpe_renderer_destroy(renderer);
+}
+
 /* ---- Clipping and interpolation --------------------------------------------------------------------- */
 
 static void test_renderer_near_plane_clipping(void) {
@@ -1088,7 +1125,9 @@ WPE_TEST_MAIN(
     WPE_TEST_CASE(test_renderer_guard_band_triangle_fills_screen),
     WPE_TEST_CASE(test_renderer_backface_culling),
     WPE_TEST_CASE(test_renderer_degenerate_and_nonfinite_triangles_are_dropped),
-    WPE_TEST_CASE(test_renderer_depth_test_orders_by_depth), WPE_TEST_CASE(test_renderer_near_plane_clipping),
+    WPE_TEST_CASE(test_renderer_depth_test_orders_by_depth),
+    WPE_TEST_CASE(test_renderer_depth_bias_scales_with_slope),
+    WPE_TEST_CASE(test_renderer_near_plane_clipping),
     WPE_TEST_CASE(test_renderer_perspective_correct_varyings), WPE_TEST_CASE(test_renderer_blend_modes),
     WPE_TEST_CASE(test_renderer_dithered_alpha), WPE_TEST_CASE(test_renderer_sort_key_orders_draws),
     WPE_TEST_CASE(test_renderer_fragment_discard),

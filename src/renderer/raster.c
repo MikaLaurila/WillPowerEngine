@@ -2,6 +2,10 @@
 
 #include "renderer/renderer_internal.h"
 
+/* The constant part of a depth bias, per unit (depths are 0..1 floats: a few steps of their precision far
+ * out). */
+#define WPE__DEPTH_BIAS_UNIT (1.0f / 1048576.0f)
+
 /* ---- Color conversion ----------------------------------------------------------------------------- */
 
 static uint32_t wpe__unorm8(float v) {
@@ -123,6 +127,16 @@ static uint64_t wpe__raster_triangle(WPE_Renderer* renderer, const wpe__SetupTri
         wpe__edge_setup(tri->x[0], tri->y[0], tri->x[1], tri->y[1], px, py),
     };
     const float inv_area = 1.0f / (float)tri->area;
+    /* Polygon offset: the bias times the steeper of the depth's slopes along x and y (per pixel). */
+    float depth_offset = 0.0f;
+    if (state.depth_bias != 0.0f) {
+        float dz_dx = 0.0f, dz_dy = 0.0f;
+        for (int i = 0; i < 3; ++i) {
+            dz_dx += (float)row_edges[i].step_x * inv_area * tri->z[i];
+            dz_dy += (float)row_edges[i].step_y * inv_area * tri->z[i];
+        }
+        depth_offset = state.depth_bias * (fmaxf(fabsf(dz_dx), fabsf(dz_dy)) + WPE__DEPTH_BIAS_UNIT);
+    }
 
     float varyings[WPE_MAX_VARYINGS];
     WPE_FragmentInput input = {.front_facing = tri->front_facing, .varyings = varyings};
@@ -167,7 +181,7 @@ static uint64_t wpe__raster_triangle(WPE_Renderer* renderer, const wpe__SetupTri
             const float l0 = (float)e0 * inv_area;
             const float l1 = (float)e1 * inv_area;
             const float l2 = (float)e2 * inv_area;
-            const float depth = l0 * tri->z[0] + l1 * tri->z[1] + l2 * tri->z[2];
+            const float depth = l0 * tri->z[0] + l1 * tri->z[1] + l2 * tri->z[2] - depth_offset;
             const size_t index = row + (size_t)x;
             if (!wpe__depth_passes(state.depth_func, depth, fb->depth[index])) continue;
 

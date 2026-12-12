@@ -1395,6 +1395,7 @@ WPE_Result wpe_scene_render(WPE_SceneRenderer* sr, WPE_Renderer* renderer, const
             state.cull = material->double_sided || inst->mesh->double_sided || inst->capped ? WPE_CULL_NONE
                          : mirrored                                                         ? WPE_CULL_FRONT
                                                                                             : WPE_CULL_BACK;
+            state.depth_bias = inst->mesh->depth_bias;
             bool transparent = false;
             const bool faded = inst->mesh->transparency > 0.0f; /* Made see-through by game code. */
             if (material->alpha_mode == WPE_ALPHA_BLEND || faded) {

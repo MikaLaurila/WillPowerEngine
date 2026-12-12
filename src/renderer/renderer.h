@@ -103,6 +103,14 @@ typedef struct WPE_RenderState {
      * fragment shader still runs so it can discard (alpha-tested casters).
      */
     bool depth_only;
+    /*
+     * Slope-scaled depth bias (polygon offset), in pixels: each pixel's depth is pulled toward the viewer by
+     * this many pixels' worth of the triangle's own steepest screen-space depth slope, plus a tiny constant
+     * per unit. A decal or a thin layer lying on a surface (snow on a road, marks) wins against it even where
+     * vertex snapping or rounding moves the two apart by a pixel. 0 (the default): none. The biased depth is
+     * what gets written.
+     */
+    float depth_bias;
 } WPE_RenderState;
 
 /** @return Back-face culling, LESS depth test with writes, opaque blending. */

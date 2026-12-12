@@ -86,6 +86,10 @@ typedef struct WPE_MeshRenderer {
      * up to 0.8) take WPE_SNOW_COLOR in place of their color, before lighting, so a snowy ground keeps its
      * shading, shadows and fog and steep rock stays bare. Per vertex (by each vertex's normal). */
     float snow;
+    /* Slope-scaled depth bias in pixels (WPE_RenderState.depth_bias), 0 (default) .. 16: a thin layer lying
+     * on another surface (snow or puddles on a road, a decal) wins against it instead of flickering, even
+     * with vertex snapping. 1..2 is usually enough. */
+    float depth_bias;
     /* Set by game code (scripts: wpe.set_overlay / set_transparency), not saved in scene files; zero is off.
      * overlay: a color (rgb, 0..1) laid over the shaded result by its `w` (0 none, 1 the color alone): hit
      * flashes, afterimages. transparency: 0 opaque .. 1 invisible; above 0 the mesh blends like a blended

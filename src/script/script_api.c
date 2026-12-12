@@ -649,7 +649,7 @@ static int wpe__api_set_transparency(lua_State* L) {
     return 0;
 }
 
-/* wpe.set_reflection(entity, amount): every mesh in the subtree mirrors the environment by `amount`. */
+/* wpe.set_snow(entity, amount): snow settles on every mesh in the subtree by `amount`. */
 static int wpe__api_set_snow(lua_State* L) {
     const WPE_Entity entity = wpe__check_entity(L, 1);
     const double amount = luaL_checknumber(L, 2);
@@ -658,6 +658,18 @@ static int wpe__api_set_snow(lua_State* L) {
     const uint32_t count = wpe__tree_meshes(wpe__script_host_from(L)->ecs, entity, meshes);
     for (uint32_t i = 0; i < count; ++i)
         meshes[i]->snow = (float)amount;
+    return 0;
+}
+
+/* wpe.set_depth_bias(entity, pixels): every mesh in the subtree wins depth ties by `pixels` of its slope. */
+static int wpe__api_set_depth_bias(lua_State* L) {
+    const WPE_Entity entity = wpe__check_entity(L, 1);
+    const double pixels = luaL_checknumber(L, 2);
+    if (!(pixels >= 0.0 && pixels <= 16.0)) luaL_errorL(L, "wpe.set_depth_bias: the pixels must be in 0..16");
+    WPE_MeshRenderer* meshes[WPE__TREE_MESHES];
+    const uint32_t count = wpe__tree_meshes(wpe__script_host_from(L)->ecs, entity, meshes);
+    for (uint32_t i = 0; i < count; ++i)
+        meshes[i]->depth_bias = (float)pixels;
     return 0;
 }
 
@@ -5210,6 +5222,7 @@ static const luaL_Reg wpe__api[] = {
     {"set_unlit", wpe__api_set_unlit},
     {"set_reflection", wpe__api_set_reflection},
     {"set_snow", wpe__api_set_snow},
+    {"set_depth_bias", wpe__api_set_depth_bias},
     {"set_shadows", wpe__api_set_shadows},
     {"set_overlay", wpe__api_set_overlay},
     {"set_transparency", wpe__api_set_transparency},
