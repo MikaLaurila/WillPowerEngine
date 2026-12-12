@@ -189,6 +189,32 @@ static void test_assets_font_loads_sample_sheet(void) {
     wpe_font_destroy(font);
 }
 
+/* A sheet whose separators are near-magenta (#FF00DA, as a paint program's palette gave one) loads:
+ * 95 one-texel glyphs between separator columns, framed by separator rows. Pure pink ink stays ink. */
+static void test_assets_font_accepts_near_magenta_separators(void) {
+    enum { WIDTH = 95 * 2 + 1, HEIGHT = 3 };
+    static uint32_t sheet[WIDTH * HEIGHT];
+    const uint32_t separator = 0xFFFF00DAu, ink = 0xFFF59120u, pink = 0xFFFF40C0u;
+    for (uint32_t i = 0; i < WIDTH * HEIGHT; ++i)
+        sheet[i] = separator;
+    for (uint32_t g = 0; g < 95; ++g)
+        sheet[WIDTH + 1 + g * 2] = g == 33 ? pink : ink; /* (33: 'A') */
+    WPE_BitmapFont* font = NULL;
+    WPE_TEST_ASSERT_OK(wpe_font_create(WIDTH, HEIGHT, sheet, &font));
+    WPE_TEST_ASSERT_EQ_UINT(1, wpe_font_glyph(font, 'A')->width);
+    WPE_TEST_ASSERT_EQ_UINT(1, wpe_font_glyph(font, '~')->width);
+    uint32_t w = 0, h = 0;
+    wpe_font_measure(font, "AAA", &w, &h);
+    WPE_TEST_ASSERT(w >= 3 && h >= 1);
+    wpe_font_destroy(font);
+    /* (Green past 0x20 is no separator: the sheet becomes one cell, the wrong glyph count.) */
+    for (uint32_t i = 0; i < WIDTH * HEIGHT; ++i)
+        if (sheet[i] == separator) sheet[i] = 0xFFFF30DAu;
+    wpe_log_set_stderr_enabled(false);
+    WPE_TEST_ASSERT_EQ_INT(WPE_RESULT_ERROR_PARSE, wpe_font_create(WIDTH, HEIGHT, sheet, &font));
+    wpe_log_set_stderr_enabled(true);
+}
+
 static void test_assets_font_rejects_wrong_glyph_count(void) {
     /* 5x3 sheet with two cells: M . M . M framed by magenta rows. */
     const uint32_t M = 0xFFFF00FFu, W = 0xFFFFFFFFu;
@@ -438,6 +464,7 @@ WPE_TEST_MAIN(WPE_TEST_CASE(test_assets_image_decode_png_roundtrip),
               WPE_TEST_CASE(test_assets_font_loads_sample_sheet),
               WPE_TEST_CASE(test_assets_font_builtin_matches_small_png),
               WPE_TEST_CASE(test_assets_font_rejects_wrong_glyph_count),
+              WPE_TEST_CASE(test_assets_font_accepts_near_magenta_separators),
               WPE_TEST_CASE(test_assets_model_damaged_helmet), WPE_TEST_CASE(test_assets_model_car_concept),
               WPE_TEST_CASE(test_assets_model_fridge_with_required_transmission),
               WPE_TEST_CASE(test_assets_model_rigged_figure),

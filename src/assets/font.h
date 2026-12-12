@@ -3,7 +3,8 @@
  * @brief Bitmap fonts loaded from a glyph sheet image.
  *
  * Sheet format: glyphs for characters 32..126 in ASCII order, laid out left to right and top to
- * bottom in cells separated by opaque magenta (#FF00FF) rows and columns. Each cell's size is the
+ * bottom in cells separated by opaque magenta (#FF00FF, or near it: red and blue at least E0 and C0,
+ * green at most 20) rows and columns. Each cell's size is the
  * glyph's size (variable width). Non-magenta pixels are kept as-is (ink is normally white so text
  * can be tinted); magenta separators become fully transparent in the atlas.
  *

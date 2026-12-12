@@ -9,10 +9,10 @@
 #include "core/log.h"
 #include "platform/platform.h"
 
-#define WPE__FONT_SEPARATOR 0xFFFF00FFu /* Opaque magenta. */
-
+/* Opaque magenta, or near it (paint programs' palettes drift: #FF00DA is a separator too). */
 static bool wpe__is_separator(uint32_t texel) {
-    return texel == WPE__FONT_SEPARATOR;
+    const uint32_t a = texel >> 24, r = (texel >> 16) & 0xFFu, g = (texel >> 8) & 0xFFu, b = texel & 0xFFu;
+    return a == 0xFFu && r >= 0xE0u && g <= 0x20u && b >= 0xC0u;
 }
 
 static bool wpe__row_is_separator(const uint32_t* texels, uint32_t width, uint32_t y) {
