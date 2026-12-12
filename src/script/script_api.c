@@ -1875,7 +1875,7 @@ static WPE_AudioBus wpe__check_bus(lua_State* L, float value) {
 
 /* Loads a sound by path (cached by the host); raises if it cannot be loaded. */
 static WPE_AssetHandle wpe__check_sound(lua_State* L, const char* function, const char* path) {
-    const WPE_AssetHandle sound = wpe__script_find_sound(wpe__script_host_from(L), path);
+    const WPE_AssetHandle sound = wpe__script_find_asset(wpe__script_host_from(L), WPE_ASSET_SOUND, path);
     if (sound == WPE_ASSET_NONE) luaL_errorL(L, "wpe.%s: cannot load sound '%s'", function, path);
     return sound;
 }
@@ -3315,8 +3315,16 @@ static WPE_Draw2D* wpe__draw2d(lua_State* L) {
     return draw2d;
 }
 
-static const WPE_BitmapFont* wpe__font(lua_State* L) {
+/* The font at argument `index` (an asset path; nil: the game's own font). */
+static const WPE_BitmapFont* wpe__font(lua_State* L, int index) {
     WPE_ScriptHost* host = wpe__script_host_from(L);
+    if (!lua_isnoneornil(L, index)) {
+        const char* path = luaL_checkstring(L, index);
+        const WPE_BitmapFont* font =
+            wpe_asset_font(host->assets, wpe__script_find_asset(host, WPE_ASSET_FONT, path));
+        if (!font) luaL_errorL(L, "argument #%d: '%s' is not a font (see the log)", index, path);
+        return font;
+    }
     const WPE_BitmapFont* font = wpe_asset_font(host->assets, host->font);
     if (!font) luaL_errorL(L, "text drawing needs a font (none configured for this game)");
     return font;
@@ -3356,7 +3364,7 @@ static int wpe__api_draw_text(lua_State* L) {
     const char* text = luaL_checkstring(L, 3);
     const WPE_Color color = wpe__opt_color(L, 4);
     const float scale = wpe__opt_scale(L, 5);
-    wpe_draw2d_text(draw2d, wpe__font(L), x, y, text, color, scale);
+    wpe_draw2d_text(draw2d, wpe__font(L, 6), x, y, text, color, scale);
     return 0;
 }
 
@@ -3372,7 +3380,7 @@ static int wpe__api_text_size(lua_State* L) {
     const char* text = luaL_checkstring(L, 1);
     const float scale = wpe__opt_scale(L, 2);
     uint32_t width = 0, height = 0;
-    wpe_font_measure(wpe__font(L), text, &width, &height);
+    wpe_font_measure(wpe__font(L, 3), text, &width, &height);
     lua_pushnumber(L, (double)width * scale);
     lua_pushnumber(L, (double)height * scale);
     return 2;

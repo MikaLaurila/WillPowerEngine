@@ -113,11 +113,12 @@ typedef struct wpe__Tween {
     int done_ref;  /* Called once it finishes (not when cancelled). LUA_NOREF for none. */
 } wpe__Tween;
 
-/* Sounds used by scripts stay loaded (one reference each) until the host is destroyed. */
-typedef struct wpe__CachedSound {
+/* Sounds and fonts used by scripts stay loaded (one reference each) until the host is destroyed. */
+typedef struct wpe__CachedAsset {
     char path[WPE__SCRIPT_PATH_MAX];
-    WPE_AssetHandle sound;
-} wpe__CachedSound;
+    WPE_AssetType type;
+    WPE_AssetHandle handle;
+} wpe__CachedAsset;
 
 struct WPE_ScriptHost {
     WPE_Ecs* ecs;
@@ -147,9 +148,9 @@ struct WPE_ScriptHost {
     uint32_t prefab_count;
     uint32_t prefab_capacity;
 
-    wpe__CachedSound* sounds;
-    uint32_t sound_count;
-    uint32_t sound_capacity;
+    wpe__CachedAsset* cached; /* (sounds and fonts) */
+    uint32_t cached_count;
+    uint32_t cached_capacity;
 
     WPE_Entity* pending_destroy; /* Deferred wpe.destroy() targets. */
     uint32_t pending_count;
@@ -211,7 +212,7 @@ WPE_Result wpe__script_queue_destroy(WPE_ScriptHost* host, WPE_Entity entity);
  * The prefab table keeps the returned model loaded. */
 WPE_AssetHandle wpe__script_find_prefab(WPE_ScriptHost* host, const char* name_or_path);
 /* Finds or loads a sound by asset path (kept loaded by the host); WPE_ASSET_NONE on failure (logged). */
-WPE_AssetHandle wpe__script_find_sound(WPE_ScriptHost* host, const char* path);
+WPE_AssetHandle wpe__script_find_asset(WPE_ScriptHost* host, WPE_AssetType type, const char* path);
 
 /* Adds a timer owned by the running script (if any); returns its id (0 when out of memory). */
 uint32_t wpe__script_add_timer(WPE_ScriptHost* host, double delay, double interval, int fn_ref);

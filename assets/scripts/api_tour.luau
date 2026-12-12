@@ -724,6 +724,8 @@ function Tour:on_start()
 	-- 2D drawing (also every frame in on_update).
 	local tw, th = wpe.text_size("tour", 2)
 	assert(tw > 0 and th > 0)
+	local fw, fh = wpe.text_size("tour", 1, "fonts/large.png") -- (another font, by its path)
+	assert(fw > tw / 2 and fh > th / 2)
 	assert(wpe.color(1, 0, 0) == 0xFFFF0000)
 
 	-- Billboards (3D sprites): read, change, add, swap the image, remove.
@@ -984,6 +986,7 @@ function Tour:on_update(dt)
 	assert(wpe.time() >= 0 and wpe.frame() >= 0)
 	wpe.draw_rect(256, 0, 64, 10, wpe.color(0.1, 0.2, 0.4, 0.7))
 	wpe.draw_text(258, 2, "tour " .. self.updates, wpe.color(1, 1, 1), 1)
+	wpe.draw_text(258, 12, "big", wpe.color(1, 1, 1), 1, "fonts/large.png")
 end
 
 -- Called by wpe.send and wpe.broadcast in on_start.

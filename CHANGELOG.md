@@ -5,6 +5,8 @@ All notable changes to WillPowerEngine are recorded here. Backward-incompatible 
 ## [Unreleased]
 
 ### Added
+- `wpe.draw_text` and `wpe.text_size` take an optional font (an asset path), so a HUD can mix fonts; the
+  script host loads each once and keeps it, like sounds.
 - `smooth_materials` (environment key, `WPE_SceneRenderSettings.smooth_materials`): with
   `dither_transparency` on, alpha-blended materials such as a car's windscreen still blend smoothly, while
   see-through meshes (ghosts), billboards and particles keep the PlayStation dither.

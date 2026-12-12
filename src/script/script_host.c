@@ -1268,9 +1268,9 @@ void wpe_script_host_destroy(WPE_ScriptHost* host) {
     for (uint32_t i = 0; i < host->prefab_count; ++i)
         wpe_asset_release(host->assets, host->prefabs[i].model);
     wpe_free(host->prefabs);
-    for (uint32_t i = 0; i < host->sound_count; ++i)
-        wpe_asset_release(host->assets, host->sounds[i].sound);
-    wpe_free(host->sounds);
+    for (uint32_t i = 0; i < host->cached_count; ++i)
+        wpe_asset_release(host->assets, host->cached[i].handle);
+    wpe_free(host->cached);
     wpe_asset_release(host->assets, host->font);
     wpe_free(host->files);
     wpe_free(host->modules); /* Their references went with the VM. */
@@ -1576,29 +1576,30 @@ WPE_AssetHandle wpe__script_find_prefab(WPE_ScriptHost* host, const char* name_o
     return result == WPE_RESULT_OK ? model : WPE_ASSET_NONE;
 }
 
-WPE_AssetHandle wpe__script_find_sound(WPE_ScriptHost* host, const char* path) {
+WPE_AssetHandle wpe__script_find_asset(WPE_ScriptHost* host, WPE_AssetType type, const char* path) {
     char normalized[WPE_VFS_PATH_MAX];
     if (!wpe_vfs_path_normalize(path, normalized, sizeof normalized)) {
         wpe_log_error("'%s' is not a valid asset path", path);
         return WPE_ASSET_NONE;
     }
-    for (uint32_t i = 0; i < host->sound_count; ++i) {
-        if (strcmp(host->sounds[i].path, normalized) == 0) return host->sounds[i].sound;
+    for (uint32_t i = 0; i < host->cached_count; ++i) {
+        const wpe__CachedAsset* entry = &host->cached[i];
+        if (entry->type == type && strcmp(entry->path, normalized) == 0) return entry->handle;
     }
-    if (host->sound_count == host->sound_capacity) {
-        const uint32_t capacity = host->sound_capacity ? host->sound_capacity * 2 : 16;
-        wpe__CachedSound* sounds = wpe_realloc(host->sounds, (size_t)capacity * sizeof *sounds);
-        if (!sounds) return WPE_ASSET_NONE;
-        host->sounds = sounds;
-        host->sound_capacity = capacity;
+    if (host->cached_count == host->cached_capacity) {
+        const uint32_t capacity = host->cached_capacity ? host->cached_capacity * 2 : 16;
+        wpe__CachedAsset* cached = wpe_realloc(host->cached, (size_t)capacity * sizeof *cached);
+        if (!cached) return WPE_ASSET_NONE;
+        host->cached = cached;
+        host->cached_capacity = capacity;
     }
-    WPE_AssetHandle sound = WPE_ASSET_NONE;
-    if (wpe_asset_load(host->assets, WPE_ASSET_SOUND, normalized, &sound) != WPE_RESULT_OK)
-        return WPE_ASSET_NONE;
-    wpe__CachedSound* entry = &host->sounds[host->sound_count++];
+    WPE_AssetHandle handle = WPE_ASSET_NONE;
+    if (wpe_asset_load(host->assets, type, normalized, &handle) != WPE_RESULT_OK) return WPE_ASSET_NONE;
+    wpe__CachedAsset* entry = &host->cached[host->cached_count++];
     snprintf(entry->path, sizeof entry->path, "%s", normalized);
-    entry->sound = sound;
-    return sound;
+    entry->type = type;
+    entry->handle = handle;
+    return handle;
 }
 
 /* A fresh copy of `*handle` when the asset manager has one (its file changed), swapping this cache's
@@ -1616,8 +1617,8 @@ void wpe_script_host_refresh_assets(WPE_ScriptHost* host) {
     if (!host) return;
     for (uint32_t i = 0; i < host->prefab_count; ++i)
         wpe__refresh_cached(host, WPE_ASSET_MODEL, &host->prefabs[i].model);
-    for (uint32_t i = 0; i < host->sound_count; ++i)
-        wpe__refresh_cached(host, WPE_ASSET_SOUND, &host->sounds[i].sound);
+    for (uint32_t i = 0; i < host->cached_count; ++i)
+        wpe__refresh_cached(host, host->cached[i].type, &host->cached[i].handle);
 }
 
 WPE_ScriptStats wpe_script_host_stats(const WPE_ScriptHost* host) {

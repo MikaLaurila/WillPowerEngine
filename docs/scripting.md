@@ -660,8 +660,8 @@ Drawn on top of the 3D scene after post-processing (HUDs, menus), in call order,
 |---|---|
 | `wpe.color(r, g, b, [a = 1]) -> color` | Pack components in 0..1. |
 | `wpe.draw_rect(x, y, width, height, [color = white])` | A filled rectangle (alpha-blended). |
-| `wpe.draw_text(x, y, text, [color = white], [scale = 1])` | Bitmap text in the project's font (`"\n"` starts a line). |
-| `wpe.text_size(text, [scale = 1]) -> width, height` | The size `draw_text` would cover. |
+| `wpe.draw_text(x, y, text, [color = white], [scale = 1], [font])` | Bitmap text in the project's font, or in `font`, the asset path of another font's glyph sheet (`"fonts/big.png"`: loaded once, kept while the game runs) (`"\n"` starts a line). A colored font keeps its colors under the default white. |
+| `wpe.text_size(text, [scale = 1], [font]) -> width, height` | The size `draw_text` would cover (in `font`, as there). |
 
 ### Billboards
 
