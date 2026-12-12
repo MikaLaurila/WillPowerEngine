@@ -5,6 +5,9 @@ All notable changes to WillPowerEngine are recorded here. Backward-incompatible 
 ## [Unreleased]
 
 ### Added
+- `smooth_materials` (environment key, `WPE_SceneRenderSettings.smooth_materials`): with
+  `dither_transparency` on, alpha-blended materials such as a car's windscreen still blend smoothly, while
+  see-through meshes (ghosts), billboards and particles keep the PlayStation dither.
 - `wpe.find_all(name)`: every entity with a name, not only the first (the lamps along a tunnel).
 - Snow cover: a mesh's `snow` (0..1, scene key, `wpe.set_snow` for a subtree) turns its faces that look up
   a slightly blue white in place of their vertex colors, fully on flat ground and not at all on walls, before

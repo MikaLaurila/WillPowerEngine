@@ -14,6 +14,7 @@
     "subdivision": {"levels": 3, "edge_pixels": 24},
     "vertex_snap": 0.5,
     "affine_textures": true,
+    "smooth_materials": true,
     "default_sun": {"enabled": true, "direction": [-0.4, -1, -0.3], "color": [1, 1, 1]},
     "gravity": [0, -9.81, 0],
     "wind": {"direction": [1, 0.5], "strength": 0.4, "gust_speed": 3, "gust_size": 8, "flutter": 0.5},

@@ -141,6 +141,9 @@ typedef struct WPE_SceneRenderSettings {
     WPE_SkySettings sky;
     WPE_ShadowSettings shadows;
     bool dither_transparency; /* Render alpha-blended materials with WPE_BLEND_ALPHA_DITHER. */
+    /* With dither_transparency: alpha-blended *materials* (glass) still blend smoothly, sorted back to front,
+     * while faded meshes (WPE_MeshRenderer.transparency), billboards and particles keep the dither. */
+    bool smooth_materials;
     WPE_TextureFiltering
         texture_filtering; /* Material textures: their own samplers, or one filter for all. */
     bool frustum_culling;

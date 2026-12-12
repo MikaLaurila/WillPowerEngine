@@ -660,7 +660,9 @@ static WPE_Result wpe__render_shadow_map(WPE_SceneRenderer* sr, WPE_JobSystem* j
             const WPE_MeshPrimitive* prim = &model->primitives[mesh->first_primitive + p];
             const WPE_Material* material = wpe__primitive_material(model, prim);
             /* Smoothly blended surfaces do not cast; dithered ones behave like cut-outs and do. */
-            if (material->alpha_mode == WPE_ALPHA_BLEND && !settings->dither_transparency) continue;
+            if (material->alpha_mode == WPE_ALPHA_BLEND &&
+                (!settings->dither_transparency || settings->smooth_materials))
+                continue;
             const WPE_Aabb bounds = wpe__padded(&prim->bounds, inst->cull_margin);
             if (!inst->palette && !wpe__aabb_visible(&frustum, &bounds)) continue;
 
@@ -1306,7 +1308,8 @@ WPE_Result wpe_scene_render(WPE_SceneRenderer* sr, WPE_Renderer* renderer, const
             bool transparent = false;
             const bool faded = inst->mesh->transparency > 0.0f; /* Made see-through by game code. */
             if (material->alpha_mode == WPE_ALPHA_BLEND || faded) {
-                if (settings->dither_transparency) {
+                /* (Faded meshes follow the scene's dither; blended materials may opt out: smooth glass.) */
+                if (settings->dither_transparency && (faded || !settings->smooth_materials)) {
                     state.blend = WPE_BLEND_ALPHA_DITHER;
                 } else {
                     state.blend = WPE_BLEND_ALPHA;

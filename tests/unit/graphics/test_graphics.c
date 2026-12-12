@@ -1417,6 +1417,60 @@ static void test_graphics_mesh_overlay_and_transparency(void) {
     WPE_TEST_ASSERT_EQ_UINT(64, solid + empty);
     WPE_TEST_ASSERT(solid >= 24 && solid <= 40);
 
+    /* smooth_materials leaves faded meshes dithered: a pixel is still the box or the background. */
+    settings.smooth_materials = true;
+    fb = render_sky(renderer, sr, ecs, camera, &settings);
+    const WPE_Color faded = fb->color[(fb->height / 2) * fb->width + fb->width / 2];
+    WPE_TEST_ASSERT(faded == 0xFFFFFFFFu || faded == 0xFF000000u);
+    settings.smooth_materials = false;
+
+    wpe_scene_renderer_destroy(sr);
+    wpe_renderer_destroy(renderer);
+    wpe_ecs_destroy(ecs);
+    wpe_test_assets_destroy(&t);
+}
+
+/* A glass material (alpha-blended, alpha 0.5) in a dithered scene: dithered by default (each pixel the box or
+ * the background), but blended smoothly (half gray everywhere) with smooth_materials. */
+static void test_graphics_smooth_materials_blend_glass_in_dithered_scenes(void) {
+    WPE_TestAssets t = wpe_test_assets_create(NULL, 0);
+    WPE_Ecs* ecs = make_world(t.assets);
+    WPE_Renderer* renderer = NULL;
+    WPE_TEST_ASSERT_OK(wpe_renderer_create(&(WPE_RendererDesc){.width = 64, .height = 48}, &renderer));
+    WPE_SceneRenderer* sr = NULL;
+    WPE_TEST_ASSERT_OK(wpe_scene_renderer_create(&sr));
+    WPE_SceneRenderSettings settings = wpe_scene_render_settings_default();
+    settings.sky.mode = WPE_SKY_COLOR; /* Black behind (the clear color). */
+    settings.dither_transparency = true;
+    const WPE_Entity camera = spawn_camera(ecs, wpe_vec3(0, 0, 0), wpe_quat_identity());
+    WPE_Material glass = wpe_material_solid(wpe_vec4(1, 1, 1, 0.5f), 0.0f, 1.0f);
+    glass.alpha_mode = WPE_ALPHA_BLEND;
+    WPE_Model* cube = NULL;
+    WPE_TEST_ASSERT_OK(wpe_model_create_box(wpe_vec3(1, 1, 1), &glass, &cube));
+    const WPE_Entity box =
+        spawn_mesh(ecs, wpe_test_add_model(t.assets, "test/glass", cube), wpe_vec3(0, 0, -4));
+    mesh_of(ecs, box)->unlit = true;
+
+    for (int smooth = 0; smooth <= 1; ++smooth) {
+        settings.smooth_materials = smooth;
+        const WPE_Framebuffer* fb = render_sky(renderer, sr, ecs, camera, &settings);
+        uint32_t solid = 0, empty = 0, blended = 0;
+        for (uint32_t y = fb->height / 2 - 4; y < fb->height / 2 + 4; ++y) {
+            for (uint32_t x = fb->width / 2 - 4; x < fb->width / 2 + 4; ++x) {
+                const WPE_Color c = fb->color[y * fb->width + x];
+                solid += c == 0xFFFFFFFFu;
+                empty += c == 0xFF000000u;
+                blended += near_color(c, wpe_vec3(0.5f, 0.5f, 0.5f));
+            }
+        }
+        if (smooth) {
+            WPE_TEST_ASSERT_EQ_UINT(64, blended);
+        } else {
+            WPE_TEST_ASSERT_EQ_UINT(64, solid + empty);
+            WPE_TEST_ASSERT(solid >= 24 && solid <= 40);
+        }
+    }
+
     wpe_scene_renderer_destroy(sr);
     wpe_renderer_destroy(renderer);
     wpe_ecs_destroy(ecs);
@@ -3230,8 +3284,9 @@ WPE_TEST_MAIN(
     WPE_TEST_CASE(test_graphics_billboard_animation),
     WPE_TEST_CASE(test_graphics_billboard_draws_frames_and_blends),
     WPE_TEST_CASE(test_graphics_mesh_shadow_unlit_and_sides),
-    WPE_TEST_CASE(test_graphics_mesh_overlay_and_transparency), WPE_TEST_CASE(test_graphics_mesh_clip_plane),
-    WPE_TEST_CASE(test_graphics_skinned_mesh_mirrored),
+    WPE_TEST_CASE(test_graphics_mesh_overlay_and_transparency),
+    WPE_TEST_CASE(test_graphics_smooth_materials_blend_glass_in_dithered_scenes),
+    WPE_TEST_CASE(test_graphics_mesh_clip_plane), WPE_TEST_CASE(test_graphics_skinned_mesh_mirrored),
     WPE_TEST_CASE(test_graphics_particles_emit_and_expire), WPE_TEST_CASE(test_graphics_particles_move),
     WPE_TEST_CASE(test_graphics_particles_are_deterministic), WPE_TEST_CASE(test_graphics_particles_draw),
     WPE_TEST_CASE(test_graphics_particles_stretch_into_streaks),
