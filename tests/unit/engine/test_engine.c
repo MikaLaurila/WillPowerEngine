@@ -277,6 +277,7 @@ static void test_engine_scene_round_trip(void) {
                                      WPE_COMP_TOGGLE,
                                      WPE_COMP_SLIDER,
                                      WPE_COMP_TRAIL,
+                                     WPE_COMP_MARKS,
                                      WPE_COMP_SLASH,
                                      WPE_COMP_WATER,
                                      WPE_COMP_BLOB_SHADOW,

@@ -1522,6 +1522,7 @@ static WPE_Result wpe__simulate(WPE_Engine* engine, double real_dt) {
         result = wpe_particles_update_in_wind(engine->ecs, engine->jobs, (float)dt, &wind);
     }
     if (result == WPE_RESULT_OK) wpe_trail_update(engine->ecs, (float)dt);
+    if (result == WPE_RESULT_OK) result = wpe_marks_update(engine->ecs, (float)dt);
     wpe__profiler_lap(profiler, WPE__STAGE_EFFECTS);
     /* This side's entities as they are after the frame's simulation. */
     if (result == WPE_RESULT_OK) wpe_replication_send(engine->replication, engine->session);

@@ -306,7 +306,22 @@ function Tour:on_start()
 	wpe.remove_trail(trail_base)
 	assert(wpe.get_trail(trail_base) == nil and not pcall(wpe.clear_trail, trail_base))
 	wpe.destroy(trail_base)
-	wpe.destroy(trail_tip)	-- Slashes: a ribbon sweeping along a Bezier curve when played; its head entity follows the head.
+	wpe.destroy(trail_tip)
+	-- Marks: what an entity leaves on the ground where it goes (skid marks, tracks), lasting, then fading.
+	local wheel = wpe.spawn("tour wheel")
+	assert(wpe.get_marks(wheel) == nil)
+	wpe.set_marks(wheel, { width = 0.2, color = wpe.color(0.1, 0.1, 0.1, 0.8), lifetime = 5, fade = 2, spacing = 0.3 })
+	local marks = wpe.get_marks(wheel)
+	assert(marks.emitting and near(marks.width, 0.2) and near(marks.fade, 2) and marks.capacity == 512 and marks.blend == "alpha")
+	wpe.set_marks(wheel, { strength = 0.5, emitting = false })
+	assert(near(wpe.get_marks(wheel).strength, 0.5) and not wpe.get_marks(wheel).emitting and near(wpe.get_marks(wheel).spacing, 0.3))
+	assert(not pcall(wpe.set_marks, wheel, { strength = 2 }) and not pcall(wpe.set_marks, wheel, { capacity = 0 }))
+	assert(not pcall(wpe.set_marks, wheel, { blend = "glow" }))
+	wpe.clear_marks(wheel)
+	assert(wpe.get_marks(wheel).samples == 0)
+	wpe.remove_marks(wheel)
+	assert(wpe.get_marks(wheel) == nil and not pcall(wpe.clear_marks, wheel))
+	wpe.destroy(wheel)	-- Slashes: a ribbon sweeping along a Bezier curve when played; its head entity follows the head.
 	local slash, slash_head = wpe.spawn("tour slash"), wpe.spawn("tour slash head")
 	wpe.set_parent(slash_head, slash, false)
 	wpe.set_slash(slash, { points = { vector.create(0, 0, 0), vector.create(1, 1, 0), vector.create(2, 1, 0), vector.create(3, 0, 0) },

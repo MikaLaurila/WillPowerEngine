@@ -700,6 +700,17 @@ Weapon trails ([scenes.md](scenes.md): `trail`): a ribbon between two entities, 
 
 `scripts/sword_trail.luau` in `scenes/sword.scene` adds the two points to Beowulf's katana and records each slash.
 
+### Marks
+
+Marks on the ground ([scenes.md](scenes.md): `marks`): skid marks, tracks in snow or mud, a trail of footprints' worth of path. While `emitting`, the entity lays a sample every `spacing` meters it moves, and a flat strip `width` wide runs through them, across the way it went and facing the entity's up (+Y). A mark stays `lifetime` seconds, then fades out over `fade`; past `capacity` samples the oldest go first. Put the entity where the mark should lie, such as a child of a car's body at each rear tire's contact patch (not the wheel itself, which spins), and drive `emitting` and `strength` from the game: on while the tire slides, stronger the harder it slides. Pausing `emitting`, or a jump of over 10 m (a respawn), starts a new stroke.
+
+| Function | Description |
+|---|---|
+| `wpe.set_marks(entity, table)` | Changes the fields given, adding marks (with the defaults) if the entity has none: `emitting`, `visible`, `strength` (0..1, for marks laid from now on), `width`, `color` (`wpe.color`, its alpha the marks' darkest), `lifetime`, `fade` (seconds), `spacing`, `lift` (meters), `capacity` (samples, 1..16384; changing it drops the laid marks), `blend` (`"alpha"`, `"additive"`, `"cutout"`). Laid marks stay. |
+| `wpe.get_marks(entity) -> table?` | The settings above plus `samples` (laid now), or nil. |
+| `wpe.clear_marks(entity)` | Removes every mark the entity laid. |
+| `wpe.remove_marks(entity)` | Removes the marks component (and its marks). |
+
 ### Slashes
 
 A slash ([scenes.md](scenes.md): `slash`) is a cubic Bezier curve along which a glowing ribbon sweeps when played: thin at both ends, full in the middle, facing the camera. Use it for sword waves, magic cuts and claw marks; move its entity while it plays to make it fly. A `head` entity (a child of the slash's entity) is moved to the sweep's head, so a particle emitter there leaves sparks along the curve. Its `distortion` warps the screen around the visible piece (a heat-haze wake with a color fringe); whole-screen effects come from post effects (`radial_blur`, `shockwave`, `grayscale` with a tint) driven alongside.

@@ -147,6 +147,7 @@ static void wpe__write_ref(wpe__Saver* s, const char* key, WPE_Entity entity) {
 }
 
 static void wpe__save_trail(wpe__Saver* s, WPE_Entity e);       /* With the trail's loader, below. */
+static void wpe__save_marks(wpe__Saver* s, WPE_Entity e);       /* Likewise. */
 static void wpe__save_slash(wpe__Saver* s, WPE_Entity e);       /* Likewise. */
 static void wpe__save_water(wpe__Saver* s, WPE_Entity e);       /* Likewise. */
 static void wpe__save_blob_shadow(wpe__Saver* s, WPE_Entity e); /* Likewise. */
@@ -480,6 +481,7 @@ void wpe__save_entity(wpe__Saver* s, WPE_Entity e) {
     wpe__save_billboard(s, e);
     wpe__save_particles(s, e);
     wpe__save_trail(s, e);
+    wpe__save_marks(s, e);
     wpe__save_slash(s, e);
     wpe__save_water(s, e);
     wpe__save_blob_shadow(s, e);
@@ -1008,6 +1010,49 @@ static bool wpe__load_trail(wpe__Loader* l, WPE_Entity e, const WPE_JsonValue* v
         return false;
     trail.blend = (WPE_BillboardBlend)blend;
     return wpe__add(l, v, e, WPE_COMP_TRAIL, &trail, "trail");
+}
+
+/* ---- Marks ---------------------------------------------------------------------------------------- */
+
+static void wpe__save_marks(wpe__Saver* s, WPE_Entity e) {
+    const WPE_Marks* marks = wpe_ecs_get_component(s->context->ecs, e, WPE_COMP_MARKS);
+    if (!marks) return;
+    WPE_JsonWriter* w = s->w;
+    wpe_json_write_key(w, "marks");
+    wpe_json_write_object_begin(w);
+    wpe__write_bool(w, "emitting", marks->emitting);
+    wpe__write_number(w, "strength", marks->strength);
+    wpe__write_number(w, "width", marks->width);
+    wpe__write_color(w, "color", marks->color);
+    wpe__write_number(w, "lifetime", marks->lifetime);
+    wpe__write_number(w, "fade", marks->fade);
+    wpe__write_number(w, "spacing", marks->spacing);
+    wpe__write_number(w, "lift", marks->lift);
+    wpe__write_integer(w, "capacity", marks->capacity);
+    wpe__write_string(w, "blend", wpe__trail_blends[marks->blend]);
+    wpe__write_bool(w, "visible", marks->visible);
+    wpe_json_write_object_end(w);
+}
+
+static bool wpe__load_marks(wpe__Loader* l, WPE_Entity e, const WPE_JsonValue* v) {
+    WPE_Marks marks = wpe_marks_default();
+    uint32_t blend = marks.blend;
+    if (!WPE__JSON_CHECK_OBJECT(&l->r, v, "marks", "emitting", "strength", "width", "color", "lifetime",
+                                "fade", "spacing", "lift", "capacity", "blend", "visible") ||
+        !wpe__json_read_bool(&l->r, v, "emitting", &marks.emitting) ||
+        !wpe__json_read_float(&l->r, v, "strength", 0.0, 1.0, &marks.strength) ||
+        !wpe__json_read_float(&l->r, v, "width", 0.001, 100.0, &marks.width) ||
+        !wpe__read_color(l, v, "color", &marks.color) ||
+        !wpe__json_read_float(&l->r, v, "lifetime", 0.0, 3600.0, &marks.lifetime) ||
+        !wpe__json_read_float(&l->r, v, "fade", 0.0, 3600.0, &marks.fade) ||
+        !wpe__json_read_float(&l->r, v, "spacing", 0.01, 100.0, &marks.spacing) ||
+        !wpe__json_read_float(&l->r, v, "lift", -10.0, 10.0, &marks.lift) ||
+        !wpe__json_read_uint(&l->r, v, "capacity", 1, WPE_MARKS_MAX_CAPACITY, &marks.capacity) ||
+        !wpe__json_read_enum(&l->r, v, "blend", wpe__trail_blends, WPE__COUNT(wpe__trail_blends), &blend) ||
+        !wpe__json_read_bool(&l->r, v, "visible", &marks.visible))
+        return false;
+    marks.blend = (WPE_BillboardBlend)blend;
+    return wpe__add(l, v, e, WPE_COMP_MARKS, &marks, "marks");
 }
 static void wpe__save_slash(wpe__Saver* s, WPE_Entity e) {
     const WPE_Slash* slash = wpe_ecs_get_component(s->context->ecs, e, WPE_COMP_SLASH);
@@ -2112,11 +2157,11 @@ bool wpe__load_entities(wpe__Loader* l, const WPE_JsonValue* entities, WPE_Entit
     for (uint32_t i = 0; i < count; ++i) {
         const WPE_JsonValue* v = wpe_json_at(entities, i);
         if (!WPE__JSON_CHECK_OBJECT(&l->r, v, "entity", "id", "name", "parent", "transform", "instance",
-                                    "mesh", "camera", "light", "billboard", "particles", "trail", "slash",
-                                    "water", "blob_shadow", "env_zone", "net", "animator", "rigidbody",
-                                    "collider", "character", "nav_agent", "nav_obstacle", "audio_source",
-                                    "ui", "sprite", "text", "button", "toggle", "slider", "text_input",
-                                    "script", "components", "prefab"))
+                                    "mesh", "camera", "light", "billboard", "particles", "trail", "marks",
+                                    "slash", "water", "blob_shadow", "env_zone", "net", "animator",
+                                    "rigidbody", "collider", "character", "nav_agent", "nav_obstacle",
+                                    "audio_source", "ui", "sprite", "text", "button", "toggle", "slider",
+                                    "text_input", "script", "components", "prefab"))
             return false;
         uint32_t id = 0;
         if (!wpe__read_file_id(l, wpe_json_get(v, "id"), v, &id))
@@ -2181,6 +2226,7 @@ bool wpe__load_entities(wpe__Loader* l, const WPE_JsonValue* entities, WPE_Entit
         {"billboard", wpe__load_billboard},
         {"particles", wpe__load_particles},
         {"trail", wpe__load_trail},
+        {"marks", wpe__load_marks},
         {"slash", wpe__load_slash},
         {"water", wpe__load_water},
         {"blob_shadow", wpe__load_blob_shadow},
@@ -2346,6 +2392,7 @@ static const struct {
     {"billboard", WPE_COMP_BILLBOARD, wpe__load_billboard},
     {"particles", WPE_COMP_PARTICLES, wpe__load_particles},
     {"trail", WPE_COMP_TRAIL, wpe__load_trail},
+    {"marks", WPE_COMP_MARKS, wpe__load_marks},
     {"slash", WPE_COMP_SLASH, wpe__load_slash},
     {"water", WPE_COMP_WATER, wpe__load_water},
     {"blob_shadow", WPE_COMP_BLOB_SHADOW, wpe__load_blob_shadow},
@@ -2475,8 +2522,8 @@ WPE_Result wpe_scene_create_entity(const WPE_SceneContext* context, const WPE_Js
     wpe__Loader l = wpe__edit_loader(context, "create_entity");
     /* "id" is accepted and ignored, so a saved entity (wpe_scene_save_entity) can be fed back as a copy. */
     if (!WPE__JSON_CHECK_OBJECT(&l.r, description, "entity", "id", "name", "parent", "transform", "instance",
-                                "mesh", "camera", "light", "billboard", "particles", "trail", "slash",
-                                "water", "blob_shadow", "env_zone", "net", "animator", "rigidbody",
+                                "mesh", "camera", "light", "billboard", "particles", "trail", "marks",
+                                "slash", "water", "blob_shadow", "env_zone", "net", "animator", "rigidbody",
                                 "collider", "character", "nav_agent", "nav_obstacle", "audio_source", "ui",
                                 "sprite", "text", "button", "toggle", "slider", "text_input", "script",
                                 "components", "prefab"))
@@ -2493,11 +2540,11 @@ WPE_Result wpe_scene_create_entity(const WPE_SceneContext* context, const WPE_Js
     }
     /* The scene-file order: identity first, then components, scripts last. */
     static const char* const order[] = {
-        "name",        "transform", "parent",       "instance",     "mesh",      "camera",
-        "light",       "billboard", "particles",    "trail",        "slash",     "water",
-        "blob_shadow", "env_zone",  "net",          "animator",     "rigidbody", "collider",
-        "character",   "nav_agent", "nav_obstacle", "audio_source", "ui",        "sprite",
-        "text",        "button",    "toggle",       "slider",       "text_input"};
+        "name",     "transform",   "parent",    "instance",     "mesh",         "camera",
+        "light",    "billboard",   "particles", "trail",        "marks",        "slash",
+        "water",    "blob_shadow", "env_zone",  "net",          "animator",     "rigidbody",
+        "collider", "character",   "nav_agent", "nav_obstacle", "audio_source", "ui",
+        "sprite",   "text",        "button",    "toggle",       "slider",       "text_input"};
     bool ok = true;
     for (size_t i = 0; ok && i < sizeof order / sizeof order[0]; ++i) {
         const WPE_JsonValue* value = wpe_json_get(description, order[i]);

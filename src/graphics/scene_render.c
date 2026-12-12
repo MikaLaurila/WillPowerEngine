@@ -1,6 +1,7 @@
 #define WPE_LOG_MODULE "graphics"
 #include "graphics/scene_render.h"
 
+#include <float.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -752,11 +753,13 @@ static void wpe__grow_box(WPE_Aabb* box, WPE_Vec3 p) {
 
 /* Submits quads (4 vertices and 6 indices each, living in the frame arena) through the billboard shader:
  * cut-outs with the opaque geometry, blended ones back to front with the other transparent geometry. */
-static WPE_Result wpe__submit_quads(WPE_SceneRenderer* sr, WPE_Renderer* renderer,
-                                    const wpe__BillboardPass* pass, const WPE_Texture* texture,
-                                    WPE_BillboardBlend blend, bool lit, WPE_Aabb box,
-                                    const wpe__BillboardVertex* vertices, const uint32_t* indices,
-                                    uint32_t quads) {
+/* `farthest`: sorted as if behind everything (marks on the ground, drawn before what is seen through above
+ * them), not by the box's center. */
+static WPE_Result wpe__submit_quads_sorted(WPE_SceneRenderer* sr, WPE_Renderer* renderer,
+                                           const wpe__BillboardPass* pass, const WPE_Texture* texture,
+                                           WPE_BillboardBlend blend, bool lit, WPE_Aabb box,
+                                           const wpe__BillboardVertex* vertices, const uint32_t* indices,
+                                           uint32_t quads, bool farthest) {
     const WPE_Vec3 center = wpe_vec3_scale(wpe_vec3_add(box.min, box.max), 0.5f);
     wpe__BillboardUniforms uniforms = {
         .view_projection = *pass->view_projection,
@@ -794,7 +797,8 @@ static WPE_Result wpe__submit_quads(WPE_SceneRenderer* sr, WPE_Renderer* rendere
             transparent = true;
         }
     }
-    const uint32_t depth_key = wpe__depth_key(-wpe_mat4_transform_point(pass->view, center).z);
+    const uint32_t depth_key =
+        wpe__depth_key(farthest ? FLT_MAX : -wpe_mat4_transform_point(pass->view, center).z);
     const uint64_t sort_key = transparent ? (UINT64_C(1) << 63) | ((uint64_t)(UINT32_MAX - depth_key) << 30)
                                           : (uint64_t)depth_key << 30;
     return wpe_renderer_submit(renderer, &(WPE_DrawDesc){.program = wpe__shader_billboard(),
@@ -808,6 +812,15 @@ static WPE_Result wpe__submit_quads(WPE_SceneRenderer* sr, WPE_Renderer* rendere
                                                          .state = state,
                                                          .sort_key = sort_key,
                                                          .vertex_snap = pass->settings->vertex_snap});
+}
+
+static WPE_Result wpe__submit_quads(WPE_SceneRenderer* sr, WPE_Renderer* renderer,
+                                    const wpe__BillboardPass* pass, const WPE_Texture* texture,
+                                    WPE_BillboardBlend blend, bool lit, WPE_Aabb box,
+                                    const wpe__BillboardVertex* vertices, const uint32_t* indices,
+                                    uint32_t quads) {
+    return wpe__submit_quads_sorted(sr, renderer, pass, texture, blend, lit, box, vertices, indices, quads,
+                                    false);
 }
 
 static WPE_Result wpe__render_billboards(WPE_SceneRenderer* sr, WPE_Renderer* renderer, const WPE_Ecs* ecs,
@@ -1078,6 +1091,83 @@ static WPE_Result wpe__render_trails(WPE_SceneRenderer* sr, WPE_Renderer* render
         }
         result =
             wpe__submit_quads(sr, renderer, pass, NULL, trail->blend, false, box, vertices, indices, quads);
+    }
+    return result;
+}
+
+/* ---- Marks ---------------------------------------------------------------------------------------- */
+
+/* A mark sample's alpha share: its strength, whole for `lifetime`, then fading out over `fade`. */
+static float wpe__mark_alpha(const WPE_Marks* marks, const WPE_MarkSample* s) {
+    float keep = 1.0f;
+    if (s->age > marks->lifetime)
+        keep = marks->fade > 0.0f ? fmaxf(0.0f, 1.0f - (s->age - marks->lifetime) / marks->fade) : 0.0f;
+    return s->strength * keep;
+}
+
+/* One draw per marks component: a flat quad for every joined pair of samples, each sample's edge across the
+ * way the stroke runs there (from the sample before to the one after) and its own up. */
+static WPE_Result wpe__render_marks(WPE_SceneRenderer* sr, WPE_Renderer* renderer, const WPE_Ecs* ecs,
+                                    const wpe__BillboardPass* pass) {
+    const wpe__Frustum frustum = wpe__frustum_from_matrix(pass->view_projection);
+    WPE_Result result = WPE_RESULT_OK;
+    WPE_EcsIter it = wpe_ecs_query((WPE_Ecs*)ecs, (WPE_EcsQuery){.all = WPE_ECS_MASK(WPE_COMP_MARKS)});
+    while (wpe_ecs_iter_next(&it) && result == WPE_RESULT_OK) {
+        const WPE_Marks* marks = wpe_ecs_iter_get(&it, WPE_COMP_MARKS);
+        const uint32_t n = marks->count;
+        if (!marks->visible || n < 2 || !marks->samples) continue;
+        const WPE_MarkSample* ring = marks->samples;
+#define WPE__MARK(k) (&ring[(marks->first + (k)) % marks->allocated])
+        uint32_t quads = 0;
+        for (uint32_t k = 1; k < n; ++k)
+            quads += WPE__MARK(k)->joined ? 1u : 0u;
+        if (quads == 0) continue;
+        /* Each sample's half-width across the stroke. */
+        WPE_Vec3* across = wpe_arena_alloc(&sr->frame, (size_t)n * sizeof *across, 0);
+        if (!across) return WPE_RESULT_ERROR_OUT_OF_MEMORY;
+        const float half = 0.5f * marks->width;
+        WPE_Aabb box = {.min = WPE__MARK(0)->point, .max = WPE__MARK(0)->point};
+        for (uint32_t k = 0; k < n; ++k) {
+            const WPE_MarkSample* s = WPE__MARK(k);
+            const WPE_Vec3 from = s->joined ? WPE__MARK(k - 1)->point : s->point;
+            const WPE_Vec3 to = k + 1 < n && WPE__MARK(k + 1)->joined ? WPE__MARK(k + 1)->point : s->point;
+            const WPE_Vec3 side = wpe_vec3_cross(wpe_vec3_sub(to, from), s->up);
+            const float length = wpe_vec3_length(side);
+            across[k] = length > 1e-6f ? wpe_vec3_scale(side, half / length) : wpe_vec3(0, 0, 0);
+            wpe__grow_box(&box, wpe_vec3_add(s->point, wpe_vec3(half, half, half)));
+            wpe__grow_box(&box, wpe_vec3_sub(s->point, wpe_vec3(half, half, half)));
+        }
+        if (pass->settings->frustum_culling && !wpe__aabb_visible(&frustum, &box)) continue;
+        wpe__BillboardVertex* vertices = wpe_arena_alloc(&sr->frame, (size_t)quads * 4 * sizeof *vertices, 0);
+        uint32_t* indices = wpe_arena_alloc(&sr->frame, (size_t)quads * 6 * sizeof *indices, 0);
+        if (!vertices || !indices) return WPE_RESULT_ERROR_OUT_OF_MEMORY;
+        uint32_t q = 0;
+        for (uint32_t k = 1; k < n; ++k) {
+            const WPE_MarkSample* b = WPE__MARK(k);
+            if (!b->joined) continue;
+            const WPE_MarkSample* a = WPE__MARK(k - 1);
+            const WPE_Vec3 corners[4] = {
+                wpe_vec3_sub(a->point, across[k - 1]), wpe_vec3_add(a->point, across[k - 1]),
+                wpe_vec3_add(b->point, across[k]), wpe_vec3_sub(b->point, across[k])};
+            const WPE_MarkSample* owner[4] = {a, a, b, b};
+            for (int v = 0; v < 4; ++v) {
+                wpe__BillboardVertex* out = &vertices[(size_t)q * 4 + (size_t)v];
+                *out = (wpe__BillboardVertex){.position = corners[v],
+                                              .normal = owner[v]->up,
+                                              .u = (v == 1 || v == 2) ? 1.0f : 0.0f,
+                                              .v = v >= 2 ? 1.0f : 0.0f};
+                for (int c = 0; c < 3; ++c)
+                    out->color[c] = marks->color.v[c];
+                out->color[3] = marks->color.v[3] * wpe__mark_alpha(marks, owner[v]);
+            }
+            const uint32_t first = q * 4;
+            const uint32_t quad_indices[6] = {first, first + 1, first + 2, first, first + 2, first + 3};
+            memcpy(&indices[(size_t)q * 6], quad_indices, sizeof quad_indices);
+            ++q;
+        }
+#undef WPE__MARK
+        result = wpe__submit_quads_sorted(sr, renderer, pass, NULL, marks->blend, false, box, vertices,
+                                          indices, quads, true);
     }
     return result;
 }
@@ -1353,6 +1443,7 @@ WPE_Result wpe_scene_render(WPE_SceneRenderer* sr, WPE_Renderer* renderer, const
     if (result == WPE_RESULT_OK && (wpe_ecs_component_count(ecs, WPE_COMP_BILLBOARD) > 0 ||
                                     wpe_ecs_component_count(ecs, WPE_COMP_PARTICLES) > 0 ||
                                     wpe_ecs_component_count(ecs, WPE_COMP_TRAIL) > 0 ||
+                                    wpe_ecs_component_count(ecs, WPE_COMP_MARKS) > 0 ||
                                     wpe_ecs_component_count(ecs, WPE_COMP_SLASH) > 0)) {
         wpe__BillboardPass pass = {.view = &view,
                                    .view_projection = &view_projection,
@@ -1364,7 +1455,8 @@ WPE_Result wpe_scene_render(WPE_SceneRenderer* sr, WPE_Renderer* renderer, const
                                    .light_count = light_count,
                                    .shadow_matrix = &shadow_matrix};
         if (wpe__camera_rigid_world(camera_transform, &pass.camera_world)) {
-            result = wpe__render_billboards(sr, renderer, ecs, &pass, &stats);
+            result = wpe__render_marks(sr, renderer, ecs, &pass);
+            if (result == WPE_RESULT_OK) result = wpe__render_billboards(sr, renderer, ecs, &pass, &stats);
             if (result == WPE_RESULT_OK) result = wpe__render_particles(sr, renderer, ecs, &pass, &stats);
             if (result == WPE_RESULT_OK) result = wpe__render_trails(sr, renderer, ecs, &pass, &stats);
             if (result == WPE_RESULT_OK) result = wpe__render_slashes(sr, renderer, ecs, &pass);

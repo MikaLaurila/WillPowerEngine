@@ -3937,6 +3937,105 @@ static int wpe__api_remove_trail(lua_State* L) {
     return 0;
 }
 
+/* ---- Marks ----------------------------------------------------------------------------------------- */
+
+/* The fields of a marks table over `base` (missing ones keep their values); raises on bad values. */
+static WPE_Marks wpe__check_marks(lua_State* L, int table, WPE_Marks base) {
+    luaL_checktype(L, table, LUA_TTABLE);
+    base.emitting = wpe__field_bool(L, table, "emitting", base.emitting);
+    base.visible = wpe__field_bool(L, table, "visible", base.visible);
+    const struct {
+        const char* key;
+        float* value;
+        float min, max;
+    } numbers[] = {{"strength", &base.strength, 0.0f, 1.0f},    {"width", &base.width, 0.001f, 100.0f},
+                   {"lifetime", &base.lifetime, 0.0f, 3600.0f}, {"fade", &base.fade, 0.0f, 3600.0f},
+                   {"spacing", &base.spacing, 0.01f, 100.0f},   {"lift", &base.lift, -10.0f, 10.0f}};
+    for (size_t i = 0; i < sizeof numbers / sizeof numbers[0]; ++i) {
+        *numbers[i].value = wpe__field_number(L, table, numbers[i].key, *numbers[i].value);
+        if (!(*numbers[i].value >= numbers[i].min && *numbers[i].value <= numbers[i].max))
+            luaL_errorL(L, "%s must be %g..%g", numbers[i].key, (double)numbers[i].min,
+                        (double)numbers[i].max);
+    }
+    base.capacity = wpe__field_count(L, table, "capacity", 1, WPE_MARKS_MAX_CAPACITY, base.capacity);
+    lua_getfield(L, table, "color");
+    if (!lua_isnil(L, -1)) base.color = wpe_color_to_vec4(wpe__opt_color(L, -1));
+    lua_pop(L, 1);
+    lua_getfield(L, table, "blend");
+    if (!lua_isnil(L, -1)) {
+        const char* blend = luaL_checkstring(L, -1);
+        uint32_t found = UINT32_MAX;
+        for (uint32_t i = 0; i < 3; ++i) {
+            if (strcmp(blend, wpe__trail_blends[i]) == 0) found = i;
+        }
+        if (found == UINT32_MAX) luaL_errorL(L, "blend must be \"additive\", \"alpha\" or \"cutout\"");
+        base.blend = (WPE_BillboardBlend)found;
+    }
+    lua_pop(L, 1);
+    return base;
+}
+
+/* Changes (or adds) an entity's marks; those laid stay (unless the capacity changes). */
+static int wpe__api_set_marks(lua_State* L) {
+    const WPE_Entity entity = wpe__check_entity(L, 1);
+    WPE_ScriptHost* host = wpe__script_host_from(L);
+    const WPE_Marks* existing = wpe_ecs_get_component(host->ecs, entity, WPE_COMP_MARKS);
+    const WPE_Marks settings = wpe__check_marks(L, 2, existing ? *existing : wpe_marks_default());
+    WPE_Marks* live = wpe_ecs_get_component(host->ecs, entity, WPE_COMP_MARKS); /* Re-fetch. */
+    if (live) {
+        *live = settings; /* Its samples were copied from `live` itself. */
+        return 0;
+    }
+    wpe__check_unrestricted(L, "set_marks");
+    wpe__raise_result(L, "set_marks",
+                      wpe_ecs_add_component(host->ecs, entity, WPE_COMP_MARKS, &settings, NULL));
+    return 0;
+}
+
+static int wpe__api_get_marks(lua_State* L) {
+    const WPE_Entity entity = wpe__check_entity(L, 1);
+    const WPE_Marks* found = wpe_ecs_get_component(wpe__script_host_from(L)->ecs, entity, WPE_COMP_MARKS);
+    if (!found) {
+        lua_pushnil(L);
+        return 1;
+    }
+    const WPE_Marks m = *found; /* Copy before pushing. */
+    lua_createtable(L, 0, 13);
+    lua_pushboolean(L, m.emitting);
+    lua_setfield(L, -2, "emitting");
+    lua_pushboolean(L, m.visible);
+    lua_setfield(L, -2, "visible");
+    const struct {
+        const char* key;
+        double value;
+    } numbers[] = {{"strength", m.strength}, {"width", m.width},     {"lifetime", m.lifetime},
+                   {"fade", m.fade},         {"spacing", m.spacing}, {"lift", m.lift},
+                   {"capacity", m.capacity}, {"samples", m.count},   {"color", wpe_color_from_vec4(m.color)}};
+    for (size_t i = 0; i < sizeof numbers / sizeof numbers[0]; ++i) {
+        lua_pushnumber(L, numbers[i].value);
+        lua_setfield(L, -2, numbers[i].key);
+    }
+    lua_pushstring(L, wpe__trail_blends[m.blend]);
+    lua_setfield(L, -2, "blend");
+    return 1;
+}
+
+static int wpe__api_clear_marks(lua_State* L) {
+    const WPE_Entity entity = wpe__check_entity(L, 1);
+    if (!wpe_ecs_has_component(wpe__script_host_from(L)->ecs, entity, WPE_COMP_MARKS))
+        luaL_errorL(L, "entity 0x%08x has no marks", entity);
+    wpe_marks_clear(wpe__script_host_from(L)->ecs, entity);
+    return 0;
+}
+
+static int wpe__api_remove_marks(lua_State* L) {
+    WPE_ScriptHost* host = wpe__check_unrestricted(L, "remove_marks");
+    const WPE_Entity entity = wpe__check_entity(L, 1);
+    if (wpe_ecs_has_component(host->ecs, entity, WPE_COMP_MARKS))
+        wpe__raise_result(L, "remove_marks", wpe_ecs_remove_component(host->ecs, entity, WPE_COMP_MARKS));
+    return 0;
+}
+
 /* ---- Slashes --------------------------------------------------------------------------------------- */
 
 static WPE_Slash wpe__check_slash(lua_State* L, int table, WPE_Slash base) {
@@ -5300,6 +5399,10 @@ static const luaL_Reg wpe__api[] = {
     {"get_trail", wpe__api_get_trail},
     {"clear_trail", wpe__api_clear_trail},
     {"remove_trail", wpe__api_remove_trail},
+    {"set_marks", wpe__api_set_marks},
+    {"get_marks", wpe__api_get_marks},
+    {"clear_marks", wpe__api_clear_marks},
+    {"remove_marks", wpe__api_remove_marks},
     {"set_slash", wpe__api_set_slash},
     {"get_slash", wpe__api_get_slash},
     {"play_slash", wpe__api_play_slash},

@@ -99,6 +99,7 @@ enum WPE_BuiltinComponent {
     WPE_COMP_TEXT_INPUT = 30,  /* UI text fields (ui/ui.h). */
     WPE_COMP_ENV_ZONE = 31,    /* Environment zones (graphics/env_zone.h). */
     WPE_COMP_BLOB_SHADOW = 32, /* Round shadows dropped under things (graphics/graphics.h). */
+    WPE_COMP_MARKS = 33,       /* Marks left on the ground: skid marks, tracks (graphics/graphics.h). */
     /* Was 32 until blob shadows; raised to leave room for more built-ins. */
     WPE_COMP_USER_FIRST = 48,
 };

@@ -134,6 +134,14 @@
     },
     {"id": 47, "name": "trail tip", "parent": 12, "transform": {"position": [2, 0, 0]}},
     {
+      "id": 56,
+      "name": "wheel marks",
+      "parent": 12,
+      "transform": {"position": [1.6, -0.45, 0]},
+      "marks": {"width": 0.15, "color": [0.1, 0.08, 0.06, 0.7], "lifetime": 4, "fade": 2, "spacing": 0.2, "lift": 0.02,
+                "capacity": 128}
+    },
+    {
       "id": 48,
       "name": "slash",
       "transform": {"position": [3, 1, -2]},

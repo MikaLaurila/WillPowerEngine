@@ -20,6 +20,9 @@
  *   emitter. Its particle array is owned by the component (freed by its remove hook).
  * - WPE_COMP_TRAIL (WPE_Trail): a ribbon between two moving entities (a blade's base and tip) through where
  *   they were lately (wpe_trail_update()), drawn by wpe_scene_render() through the billboard shader.
+ * - WPE_COMP_MARKS (WPE_Marks): marks the entity leaves on the ground where it goes (skid marks, tracks in
+ *   snow), lasting and then fading (wpe_marks_update()); drawn by wpe_scene_render() through the billboard
+ *   shader, one draw per component. Its samples are owned by the component (freed by its remove hook).
  * - WPE_COMP_SLASH (WPE_Slash): a slash sweeping along a Bezier curve (wpe_slash_update()), drawn by
  *   wpe_scene_render() as a camera-facing ribbon, thin at both ends.
  * - WPE_COMP_BLOB_SHADOW (WPE_BlobShadow): a round shadow on whatever is below the entity.
@@ -414,6 +417,65 @@ void wpe_trail_update(WPE_Ecs* ecs, float dt);
 /** Forgets every recorded place (a teleport, a new swing that shouldn't join the last). @thread_safety Thread
  * owning the world */
 void wpe_trail_clear(WPE_Ecs* ecs, WPE_Entity entity);
+
+/** The most samples a marks component keeps (its `capacity`). */
+#define WPE_MARKS_MAX_CAPACITY 16384u
+
+/** A place a mark passed: the point (lifted over the ground), the entity's up there, its age and strength. */
+typedef struct WPE_MarkSample {
+    WPE_Vec3 point;
+    WPE_Vec3 up;
+    float age;      /* Seconds since it was laid. */
+    float strength; /* 0..1: the share of the color's alpha it was laid with. */
+    bool joined;    /* The mark runs on from the sample before (false: a stroke starts here). */
+} WPE_MarkSample;
+
+/**
+ * Marks on the ground (skid marks, tracks in snow): while `emitting`, every `spacing` meters the entity moves
+ * it records where it is, and draws a flat strip `width` wide through those places, across the way it went
+ * and facing the entity's up (+Y). A pause in emitting, or a jump of over WPE_MARKS_JUMP meters (a teleport),
+ * starts a new stroke. A mark stays `lifetime` seconds, then fades out over `fade`; past `capacity` samples
+ * the oldest go first. Put the entity where the mark should lie: a tire's contact patch.
+ */
+typedef struct WPE_Marks {
+    bool emitting;     /* Laying marks; off, the stroke ends. */
+    float strength;    /* 0..1: the alpha share of marks laid from now on (a light skid, a hard one); 0 lays
+                          none. */
+    float width;       /* Meters across. */
+    WPE_Vec4 color;    /* RGBA (alpha times strength, then the fade). */
+    float lifetime;    /* Seconds a mark stays whole. */
+    float fade;        /* Seconds it then takes to fade away. */
+    float spacing;     /* Meters between samples. */
+    float lift;        /* Meters above the entity, along its up (over the ground, against z-fighting). */
+    uint32_t capacity; /* Samples kept at most (1..WPE_MARKS_MAX_CAPACITY). */
+    WPE_BillboardBlend blend;
+    bool visible;
+    /* Runtime state (read-only; reset by the add hook, freed by the remove hook): a ring, oldest first. */
+    WPE_MarkSample* samples;
+    uint32_t first, count, allocated;
+    bool laying; /* Emitting at the last update: the next sample joins the stroke. */
+} WPE_Marks;
+
+/** Over this many meters between two samples a stroke breaks (the entity was moved, not driven). */
+#define WPE_MARKS_JUMP 10.0f
+
+/** @return Emitting, dark alpha marks 0.25 m wide (alpha 0.6), lasting 20 s and fading over 10 s, a sample
+ * every 0.5 m, 0.03 m up, at most 512 samples. @thread_safety Any thread */
+WPE_Marks wpe_marks_default(void);
+
+/**
+ * Advances every marks component: ages its samples and drops those past `lifetime + fade`, then, while
+ * emitting with a strength above 0, records where its entity is (its world transform, so call it after
+ * wpe_scene_update_transforms()). Allocates a component's samples on first use and when its capacity changes
+ * (dropping its marks).
+ *
+ * @return WPE_RESULT_OK, or WPE_RESULT_ERROR_OUT_OF_MEMORY (that component lays nothing this time).
+ * @thread_safety Thread owning the world
+ */
+WPE_Result wpe_marks_update(WPE_Ecs* ecs, float dt);
+
+/** Removes every mark the entity's component has laid. @thread_safety Thread owning the world */
+void wpe_marks_clear(WPE_Ecs* ecs, WPE_Entity entity);
 /**
  * A slash: a cubic Bezier curve (four control points in the entity's space) along which a glowing ribbon
  * sweeps when played. The visible piece is `length` of the curve long: its head runs from the start to the
@@ -534,7 +596,7 @@ WPE_Light wpe_light_default(WPE_LightType type);
 
 /**
  * Registers WPE_COMP_MESH, WPE_COMP_CAMERA, WPE_COMP_LIGHT, WPE_COMP_ANIMATOR, WPE_COMP_BILLBOARD and
- * WPE_COMP_PARTICLES, WPE_COMP_TRAIL, WPE_COMP_SLASH, WPE_COMP_WATER, WPE_COMP_BLOB_SHADOW,
+ * WPE_COMP_PARTICLES, WPE_COMP_TRAIL, WPE_COMP_MARKS, WPE_COMP_SLASH, WPE_COMP_WATER, WPE_COMP_BLOB_SHADOW,
  * WPE_COMP_ANIM_STATES and WPE_COMP_ENV_ZONE (graphics/env_zone.h). Scene components must be registered too
  * (wpe_scene_register_components()).
  *

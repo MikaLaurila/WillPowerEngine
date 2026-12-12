@@ -2509,6 +2509,120 @@ static void test_graphics_trail_records_and_draws(void) {
     wpe_test_assets_destroy(&t);
 }
 
+/* ---- Marks ---------------------------------------------------------------------------------------- */
+
+static const WPE_MarkSample* mark_at(const WPE_Marks* marks, uint32_t k) {
+    return &marks->samples[(marks->first + k) % marks->allocated];
+}
+
+static void move_and_mark(WPE_Ecs* ecs, WPE_Entity e, float x, float dt) {
+    ((WPE_Transform*)wpe_ecs_get_component(ecs, e, WPE_COMP_TRANSFORM))->position.x = x;
+    WPE_TEST_ASSERT_OK(wpe_scene_update_transforms(ecs));
+    WPE_TEST_ASSERT_OK(wpe_marks_update(ecs, dt));
+}
+
+/* Marks: a sample every `spacing` meters while emitting, lifted along the entity's up; a pause, a jump or
+ * no strength breaks the stroke; drawn flat across the way they went; they last, fade and go; a full ring
+ * drops the oldest; a copy starts empty. */
+static void test_graphics_marks_lay_and_draw(void) {
+    WPE_TestAssets t = wpe_test_assets_create(NULL, 0);
+    WPE_Ecs* ecs = make_world(t.assets);
+    const WPE_Entity camera = spawn_camera(ecs, wpe_vec3(0, 0, 5), wpe_quat_identity());
+    /* Its up turned to face the camera (+Z), so the strip it lays along X is seen face on. */
+    const WPE_Entity wheel = spawn_point(ecs, wpe_vec3(-1.5f, 0, 0));
+    ((WPE_Transform*)wpe_ecs_get_component(ecs, wheel, WPE_COMP_TRANSFORM))->rotation =
+        wpe_quat_from_euler_xyz(wpe_vec3(WPE_PI / 2.0f, 0, 0));
+    WPE_Marks settings = wpe_marks_default();
+    settings.width = 0.5f;
+    settings.spacing = 0.25f;
+    settings.lift = 0.1f;
+    settings.lifetime = 1.0f;
+    settings.fade = 1.0f;
+    settings.color = wpe_vec4(0, 1, 0, 1);
+    settings.blend = WPE_BILLBOARD_CUTOUT;
+    WPE_TEST_ASSERT_OK(wpe_ecs_add_component(ecs, wheel, WPE_COMP_MARKS, &settings, NULL));
+    const WPE_Marks* marks = wpe_ecs_get_component(ecs, wheel, WPE_COMP_MARKS);
+
+    /* Eleven steps of 0.3 m, and one of 0.1 m (under the spacing: no sample). */
+    for (int i = 0; i <= 10; ++i)
+        move_and_mark(ecs, wheel, -1.5f + 0.3f * (float)i, 0.01f);
+    move_and_mark(ecs, wheel, 1.6f, 0.01f);
+    WPE_TEST_ASSERT_EQ_UINT(11, marks->count);
+    WPE_TEST_ASSERT(!mark_at(marks, 0)->joined);
+    for (uint32_t k = 1; k < 11; ++k)
+        WPE_TEST_ASSERT(mark_at(marks, k)->joined);
+    WPE_TEST_ASSERT_NEAR(-1.5, mark_at(marks, 0)->point.x, 1e-4);
+    WPE_TEST_ASSERT_NEAR(1.5, mark_at(marks, 10)->point.x, 1e-4);
+    WPE_TEST_ASSERT_NEAR(0.1, mark_at(marks, 10)->point.z, 1e-4); /* Lifted along its up. */
+    WPE_TEST_ASSERT_NEAR(1.0, mark_at(marks, 10)->up.z, 1e-4);
+
+    /* Drawn: one draw, a green band across the middle of the view. */
+    WPE_Renderer* renderer = NULL;
+    WPE_TEST_ASSERT_OK(wpe_renderer_create(&(WPE_RendererDesc){.width = 64, .height = 48}, &renderer));
+    WPE_SceneRenderer* sr = NULL;
+    WPE_TEST_ASSERT_OK(wpe_scene_renderer_create(&sr));
+    WPE_SceneRenderStats stats;
+    const WPE_Framebuffer* fb = render_scene(renderer, sr, ecs, camera, &stats);
+    WPE_TEST_ASSERT_EQ_UINT(1, wpe_renderer_stats(renderer).draws);
+    const uint32_t band = count_color(fb, 0xFF00FF00u);
+    WPE_TEST_ASSERT(band > 100);
+
+    /* A pause starts a new stroke; so does a jump; no strength lays nothing. */
+    WPE_Marks* live = wpe_ecs_get_component(ecs, wheel, WPE_COMP_MARKS);
+    live->emitting = false;
+    move_and_mark(ecs, wheel, 2.0f, 0.01f);
+    WPE_TEST_ASSERT_EQ_UINT(11, live->count);
+    live->emitting = true;
+    move_and_mark(ecs, wheel, 2.2f, 0.01f);
+    WPE_TEST_ASSERT_EQ_UINT(12, live->count);
+    WPE_TEST_ASSERT(!mark_at(live, 11)->joined);
+    move_and_mark(ecs, wheel, 2.2f + WPE_MARKS_JUMP + 1.0f, 0.01f);
+    WPE_TEST_ASSERT_EQ_UINT(13, live->count);
+    WPE_TEST_ASSERT(!mark_at(live, 12)->joined);
+    live->strength = 0.0f;
+    move_and_mark(ecs, wheel, 0.0f, 0.01f);
+    WPE_TEST_ASSERT_EQ_UINT(13, live->count);
+
+    /* Whole for `lifetime`, fading over `fade` (still there), then gone, the oldest first. */
+    live->emitting = false;
+    WPE_TEST_ASSERT_OK(wpe_marks_update(ecs, 1.5f));
+    WPE_TEST_ASSERT_EQ_UINT(13, live->count);
+    WPE_TEST_ASSERT_OK(
+        wpe_marks_update(ecs, 0.465f)); /* The first eleven 2.015..2.115 s old, the rest under 2. */
+    WPE_TEST_ASSERT_EQ_UINT(2, live->count);
+    WPE_TEST_ASSERT_OK(wpe_marks_update(ecs, 0.1f));
+    WPE_TEST_ASSERT_EQ_UINT(0, live->count);
+    fb = render_scene(renderer, sr, ecs, camera, &stats);
+    WPE_TEST_ASSERT_EQ_UINT(0, count_color(fb, 0xFF00FF00u));
+
+    /* A full ring drops its oldest, and what follows it starts the stroke; a new capacity starts over. */
+    live->emitting = true;
+    live->strength = 1.0f;
+    live->capacity = 4;
+    for (int i = 0; i < 6; ++i)
+        move_and_mark(ecs, wheel, 0.3f * (float)i, 0.01f);
+    WPE_TEST_ASSERT_EQ_UINT(4, live->count);
+    WPE_TEST_ASSERT_EQ_UINT(4, live->allocated);
+    WPE_TEST_ASSERT(!mark_at(live, 0)->joined && mark_at(live, 1)->joined);
+    WPE_TEST_ASSERT_NEAR(1.5, mark_at(live, 3)->point.x, 1e-4);
+    live->capacity = 8;
+    move_and_mark(ecs, wheel, 1.8f, 0.01f);
+    WPE_TEST_ASSERT_EQ_UINT(1, live->count);
+
+    /* A copy (a duplicate entity) starts empty; clear forgets. */
+    const WPE_Entity copy = spawn_point(ecs, wpe_vec3(0, 0, 0));
+    WPE_TEST_ASSERT_OK(wpe_ecs_add_component(ecs, copy, WPE_COMP_MARKS, live, NULL));
+    const WPE_Marks* copied = wpe_ecs_get_component(ecs, copy, WPE_COMP_MARKS);
+    WPE_TEST_ASSERT(copied->samples == NULL && copied->count == 0);
+    wpe_marks_clear(ecs, wheel);
+    WPE_TEST_ASSERT_EQ_UINT(0, ((WPE_Marks*)wpe_ecs_get_component(ecs, wheel, WPE_COMP_MARKS))->count);
+
+    wpe_scene_renderer_destroy(sr);
+    wpe_renderer_destroy(renderer);
+    wpe_ecs_destroy(ecs);
+    wpe_test_assets_destroy(&t);
+}
+
 /* A slash sweeps along its curve when played: drawn while playing (a ribbon, thin at both ends), its head
  * entity following the head, and gone at the end. */
 static void test_graphics_slash_sweeps(void) {
@@ -3293,8 +3407,8 @@ WPE_TEST_MAIN(
     WPE_TEST_CASE(test_graphics_particles_spawn_shapes), WPE_TEST_CASE(test_graphics_particles_burst_outward),
     WPE_TEST_CASE(test_graphics_particles_flutter), WPE_TEST_CASE(test_graphics_particles_leaves),
     WPE_TEST_CASE(test_graphics_particles_attractor), WPE_TEST_CASE(test_graphics_trail_records_and_draws),
-    WPE_TEST_CASE(test_graphics_slash_sweeps), WPE_TEST_CASE(test_graphics_anim_states),
-    WPE_TEST_CASE(test_graphics_surface_update_wraps),
+    WPE_TEST_CASE(test_graphics_marks_lay_and_draw), WPE_TEST_CASE(test_graphics_slash_sweeps),
+    WPE_TEST_CASE(test_graphics_anim_states), WPE_TEST_CASE(test_graphics_surface_update_wraps),
     WPE_TEST_CASE(test_graphics_water_wave_is_periodic_with_matching_slopes),
     WPE_TEST_CASE(test_graphics_wind_offset_bends_by_height), WPE_TEST_CASE(test_graphics_wind_sways_meshes),
     WPE_TEST_CASE(test_graphics_uv_offset_and_water_render), WPE_TEST_CASE(test_graphics_blob_shadow_amount),

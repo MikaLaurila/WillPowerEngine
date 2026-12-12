@@ -5,6 +5,11 @@ All notable changes to WillPowerEngine are recorded here. Backward-incompatible 
 ## [Unreleased]
 
 ### Added
+- Marks on the ground (`WPE_Marks`, `WPE_COMP_MARKS` 33, scene key `marks`, `wpe.set/get/clear/remove_marks`):
+  an entity leaves a flat strip where it goes while `emitting` (skid marks, tracks in snow), a sample every
+  `spacing` meters, `strength` per sample; marks last `lifetime` seconds, then fade over `fade`, in a ring of
+  `capacity` samples. Drawn in one batch per component through the billboard shader, before anything else
+  see-through. C: `wpe_marks_update` (the engine runs it after trails), `wpe_marks_clear`.
 - `wpe.draw_text` and `wpe.text_size` take an optional font (an asset path), so a HUD can mix fonts; the
   script host loads each once and keeps it, like sounds.
 - `smooth_materials` (environment key, `WPE_SceneRenderSettings.smooth_materials`): with

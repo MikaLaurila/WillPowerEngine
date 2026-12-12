@@ -47,4 +47,8 @@ void wpe__particles_on_remove(WPE_Ecs* ecs, WPE_Entity entity, void* component, 
 /* The trail's add hook (trail.c): a copy starts without recorded places. */
 void wpe__trail_on_add(WPE_Ecs* ecs, WPE_Entity entity, void* component, void* user_data);
 
+/* Marks hooks (marks.c): a copy starts without marks; the remove hook frees the samples. */
+void wpe__marks_on_add(WPE_Ecs* ecs, WPE_Entity entity, void* component, void* user_data);
+void wpe__marks_on_remove(WPE_Ecs* ecs, WPE_Entity entity, void* component, void* user_data);
+
 #endif /* WPE_GRAPHICS_BILLBOARD_INTERNAL_H */

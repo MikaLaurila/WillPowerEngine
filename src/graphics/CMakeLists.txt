@@ -14,6 +14,7 @@ add_library(wpe_graphics STATIC
     slash.c
     anim_states.c
     trail.c
+    marks.c
     transition.c
     water.c)
 add_library(wpe::graphics ALIAS wpe_graphics)
