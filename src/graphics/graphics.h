@@ -209,6 +209,10 @@ typedef struct WPE_Billboard {
     WPE_BillboardBlend blend;
     bool lit; /* Lit by the scene's lights and the sun's shadow (default: unlit, the image's own colors). */
     bool visible;
+    /* Slope-scaled depth bias in pixels (WPE_RenderState.depth_bias), 0 (default) .. 16: a quad lying on a
+     * surface (a pool of light on the road) wins depth ties against it, and against layers on it that have a
+     * smaller bias of their own. */
+    float depth_bias;
 } WPE_Billboard;
 
 /** @return A white, unlit, visible 1x1 screen-aligned cutout billboard centered on its entity, without an

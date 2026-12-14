@@ -759,7 +759,7 @@ static WPE_Result wpe__submit_quads_sorted(WPE_SceneRenderer* sr, WPE_Renderer* 
                                            const wpe__BillboardPass* pass, const WPE_Texture* texture,
                                            WPE_BillboardBlend blend, bool lit, WPE_Aabb box,
                                            const wpe__BillboardVertex* vertices, const uint32_t* indices,
-                                           uint32_t quads, bool farthest) {
+                                           uint32_t quads, bool farthest, float depth_bias) {
     const WPE_Vec3 center = wpe_vec3_scale(wpe_vec3_add(box.min, box.max), 0.5f);
     wpe__BillboardUniforms uniforms = {
         .view_projection = *pass->view_projection,
@@ -783,6 +783,7 @@ static WPE_Result wpe__submit_quads_sorted(WPE_SceneRenderer* sr, WPE_Renderer* 
     }
     WPE_RenderState state = wpe_render_state_default();
     state.cull = WPE_CULL_NONE;
+    state.depth_bias = depth_bias;
     bool transparent = false;
     if (blend == WPE_BILLBOARD_ADDITIVE) {
         state.blend = WPE_BLEND_ADDITIVE;
@@ -820,7 +821,7 @@ static WPE_Result wpe__submit_quads(WPE_SceneRenderer* sr, WPE_Renderer* rendere
                                     const wpe__BillboardVertex* vertices, const uint32_t* indices,
                                     uint32_t quads) {
     return wpe__submit_quads_sorted(sr, renderer, pass, texture, blend, lit, box, vertices, indices, quads,
-                                    false);
+                                    false, 0.0f);
 }
 
 static WPE_Result wpe__render_billboards(WPE_SceneRenderer* sr, WPE_Renderer* renderer, const WPE_Ecs* ecs,
@@ -856,8 +857,8 @@ static WPE_Result wpe__render_billboards(WPE_SceneRenderer* sr, WPE_Renderer* re
             for (int i = 0; i < 4; ++i)
                 vertices[c].color[i] = b->color.v[i];
         }
-        result =
-            wpe__submit_quads(sr, renderer, pass, b->texture, b->blend, b->lit, box, vertices, indices, 1);
+        result = wpe__submit_quads_sorted(sr, renderer, pass, b->texture, b->blend, b->lit, box, vertices,
+                                          indices, 1, false, b->depth_bias);
         if (result == WPE_RESULT_OK) ++stats->billboards_submitted;
     }
     return result;
@@ -1167,7 +1168,7 @@ static WPE_Result wpe__render_marks(WPE_SceneRenderer* sr, WPE_Renderer* rendere
         }
 #undef WPE__MARK
         result = wpe__submit_quads_sorted(sr, renderer, pass, NULL, marks->blend, false, box, vertices,
-                                          indices, quads, true);
+                                          indices, quads, true, 0.0f);
     }
     return result;
 }

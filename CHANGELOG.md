@@ -5,6 +5,8 @@ All notable changes to WillPowerEngine are recorded here. Backward-incompatible 
 ## [Unreleased]
 
 ### Added
+- Billboards take a `depth_bias` too (`WPE_Billboard.depth_bias`, scene key, `wpe.set_billboard`): a quad
+  lying on a road (a headlight's pool of light) wins against the road and the biased layers on it.
 - Depth bias (polygon offset): `WPE_RenderState.depth_bias` pulls each pixel's depth toward the viewer by that
   many pixels of the triangle's own depth slope (plus a tiny constant), and meshes have it as `depth_bias`
   (scene key, `wpe.set_depth_bias` for a subtree), so a thin layer lying on a surface (snow or puddles on a

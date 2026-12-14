@@ -189,6 +189,10 @@ void wpe__save_billboard(wpe__Saver* s, WPE_Entity e) {
     wpe_json_write_bool(w, b->lit);
     wpe_json_write_key(w, "visible");
     wpe_json_write_bool(w, b->visible);
+    if (b->depth_bias != 0.0f) { /* (Written only when set: scenes from before it stay as they were.) */
+        wpe_json_write_key(w, "depth_bias");
+        wpe_json_write_number(w, b->depth_bias);
+    }
     wpe_json_write_object_end(w);
 }
 
@@ -383,7 +387,7 @@ bool wpe__load_billboard(wpe__Loader* l, WPE_Entity e, const WPE_JsonValue* v) {
     uint32_t mode = b.mode, blend = b.blend;
     if (!WPE__JSON_CHECK_OBJECT(&l->r, v, "billboard", "image", "size", "pivot", "rotation", "color",
                                 "source", "columns", "rows", "frame_count", "frame", "fps", "loop", "mode",
-                                "blend", "lit", "visible") ||
+                                "blend", "lit", "visible", "depth_bias") ||
         !wpe__read_ranged(l, v, "size", 2, 0.0, 1e6, b.size.v) ||
         !wpe__read_ranged(l, v, "pivot", 2, -10.0, 10.0, b.pivot.v) ||
         !wpe__json_read_degrees(&l->r, v, "rotation", -36000.0, 36000.0, &b.rotation) ||
@@ -400,7 +404,8 @@ bool wpe__load_billboard(wpe__Loader* l, WPE_Entity e, const WPE_JsonValue* v) {
         !wpe__json_read_enum(&l->r, v, "blend", wpe__billboard_blends, WPE__COUNT(wpe__billboard_blends),
                              &blend) ||
         !wpe__json_read_bool(&l->r, v, "lit", &b.lit) ||
-        !wpe__json_read_bool(&l->r, v, "visible", &b.visible))
+        !wpe__json_read_bool(&l->r, v, "visible", &b.visible) ||
+        !wpe__json_read_float(&l->r, v, "depth_bias", 0, 16, &b.depth_bias))
         return false;
     const uint32_t grid = b.columns * b.rows;
     if (b.frame_count > grid)

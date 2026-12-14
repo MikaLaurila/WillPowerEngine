@@ -3477,6 +3477,8 @@ static WPE_Billboard wpe__check_billboard(lua_State* L, int table, WPE_Billboard
                                                        WPE_BILLBOARD_ADDITIVE + 1, base.blend);
     base.lit = wpe__field_bool(L, table, "lit", base.lit);
     base.visible = wpe__field_bool(L, table, "visible", base.visible);
+    base.depth_bias = wpe__field_number(L, table, "depth_bias", base.depth_bias);
+    if (!(base.depth_bias >= 0.0f && base.depth_bias <= 16.0f)) luaL_errorL(L, "depth_bias must be 0..16");
     return base;
 }
 
@@ -3524,7 +3526,7 @@ static int wpe__api_get_billboard(lua_State* L) {
     }
     const WPE_Billboard b = *found; /* Copy before pushing: pushes may run the GC but not move ECS data. */
     const char* image = wpe_asset_path(host->assets, b.image);
-    lua_createtable(L, 0, 15);
+    lua_createtable(L, 0, 16);
     if (image) {
         lua_pushstring(L, image);
         lua_setfield(L, -2, "image");
@@ -3559,6 +3561,8 @@ static int wpe__api_get_billboard(lua_State* L) {
     lua_setfield(L, -2, "lit");
     lua_pushboolean(L, b.visible);
     lua_setfield(L, -2, "visible");
+    lua_pushnumber(L, b.depth_bias);
+    lua_setfield(L, -2, "depth_bias");
     return 1;
 }
 
