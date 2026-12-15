@@ -55,6 +55,9 @@ The editor's File > Update Claude skill and the `update_skill` command do the sa
 ./build/bin/wpe_runtime --pak game.pak                   # play an archive (wpe_pak create)
 ./build/bin/wpe_runtime --project assets --scene scenes/test_full.scene --headless --frames 300 \
     --fixed-dt 0.0333 --screenshot out.png                # automated run: no window, no audio device
+./build/bin/wpe_runtime --project my_game --record-input play.json        # play, recording your input
+./build/bin/wpe_runtime --project my_game --headless --frames 900 --fixed-dt 0.0333 \
+    --input play.json --screenshot out.png                # ... and play it back headless
 ```
 
 | Option | Effect |
@@ -71,6 +74,8 @@ The editor's File > Update Claude skill and the `update_skill` command do the sa
 | `--max-fps <n>` | Sleep so frames don't come faster than this (headless hosts default to 60). |
 | `--debug-physics` | Draw every collider as a wireframe, colored by body type. |
 | `--debug-nav` | Draw the navigation grid: where a character fits and can walk, built from the static colliders with the scene's `navigation` settings ([scenes.md](scenes.md#environment)). The outline marks walls, drops and ledges; the lines across it are about a meter apart; each color is one connected area (an island). |
+| `--input <file>` | Play an input file into the run: keys, pad buttons and sticks, text and the mouse at chosen frames or times, as if a player pressed them. See [Input replays](#input-replays). |
+| `--record-input <file>` | Write the run's input as such a file when the run ends (on quit or after `--frames`). |
 | `--profile` | Show the profiler in the top-right corner: the engine's stages (input, physics, scripts, render, post effects, ...) and the costliest scripts and script sections, as bars of their average over the last half second with a tick at the recent peak. See [scripting.md](scripting.md#profiling). |
 | `--host [port]`, `--connect <address>`, `--name <player>`, `--local`, `--net-sim <settings>`, `--net-stats` | Multiplayer: host or join a game, with a simulated bad network and a stats overlay if wanted. See [Trying it out](networking.md#trying-it-out). A `--connect` run that never gets into the game exits with an error. |
 
@@ -84,6 +89,45 @@ The runtime is a thin shell around `WPE_Engine` (`src/engine/engine.h`), which t
 2. Runs fixed steps (scripts' `on_fixed_update`, physics, collision callbacks), then `on_update`, animation, transforms and audio.
 3. Renders from the scene camera, applies the scene's post-processing, then draws the scripts' 2D drawing on top.
 4. Performs scene switches requested with `wpe.load_scene`.
+
+## Input replays
+
+An input file plays a player's input into a run, so automated tests drive the game itself through its
+menus and controls, the way a player would, instead of a modified copy of its scripts. Record one by
+playing (`--record-input play.json`), or write one by hand:
+
+```json
+{"format": "wpe.input", "version": 1, "events": [
+  {"frame": 60, "key": "return"},
+  {"time": 2.5, "key": "right", "frames": 30},
+  {"time": 3.0, "pad_button": "south", "seconds": 0.5},
+  {"frame": 200, "pad_axis": "left_x", "value": -1},
+  {"frame": 260, "key": "space", "down": true},
+  {"frame": 290, "key": "space", "down": false},
+  {"frame": 300, "text": "Alice"},
+  {"frame": 320, "mouse": [160, 120], "click": "left"}
+]}
+```
+
+- **When**: each event has a `frame` (the run's frames counted from 0) or a `time` (seconds of frame time
+  since the run started; with `--fixed-dt` that is frame × dt). Events play in file order: an event waits
+  for the ones before it, so keep them in order.
+- **What**: one of `key`, `pad_button`, `pad_axis`, `text`, `mouse` (a position `[x, y]` in screen pixels,
+  with an optional `delta` `[dx, dy]` for games that read mouse movement, else the change from the last
+  position) and `mouse_button`. The names are the ones bindings use ([Input actions](#input-actions),
+  [scripting.md](scripting.md#input)).
+- **How long**: a key, pad button or mouse button (`click` at a `mouse` position) is a tap, down for one frame,
+  unless it gives `frames` (held that many frames), `seconds` (held that long) or `down` (`true` presses it
+  until an event with `false`). A `pad_axis` `value` (-1..1 sticks, 0..1 triggers) stays until set again.
+- **Gamepads**: `player` (1..4, default 1) picks the pad. Pad events go to simulated gamepads ("WPE Replay
+  Pad") in those players' slots; the first one closes any real pads, so a controller left plugged in doesn't
+  take player 1's slot.
+
+A one-frame tap is seen by `on_update` (`wpe.action_pressed`); a game that reads its controls only in
+`on_fixed_update` may need holds of a few frames. Recordings store times, so they replay at the same moments
+whatever the frame rate; to get exactly the same outcome, record and replay with the same `--fixed-dt`.
+Events left when the run ends are reported as a warning. From C: `engine/input_replay.h`, and
+`WPE_RunOptions.input`/`record_input`; `wpe_input_simulate()` (`input/input.h`) feeds single events.
 
 ## The project file
 
@@ -198,6 +242,6 @@ Export validates the project first: `project.json` must parse, and the start sce
 | `--runtime <path>` | The runtime to package (default: `wpe_runtime` next to `wpe_export`). |
 | `--level <1-19>` | zstd compression level. |
 
-The exported executable runs on the platform the runtime was built for, so export on Windows for Windows and on Linux for Linux. The output must lie outside the project directory, which would otherwise pack itself. The exported game still accepts the runtime's options, which is how the export test plays one headless.
+The exported executable runs on the platform the runtime was built for, so export on Windows for Windows and on Linux for Linux. The summary names that platform, and a `.exe` name for a Linux game (or a Windows game without one) gets a warning. The output must lie outside the project directory, which would otherwise pack itself. The exported game still accepts the runtime's options, which is how the export test plays one headless.
 
 From C, `wpe_export_game()` (`engine/export.h`) does the same. The archive layout is described in [assets.md](assets.md#embedded-archives).

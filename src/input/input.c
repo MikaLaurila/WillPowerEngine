@@ -93,6 +93,12 @@ struct WPE_Input {
     uint8_t device[WPE__SLOTS];
     uint32_t last_pad; /* The slot of the pad used last (WPE__NO_PAD: none). */
     float motion;      /* Mouse movement this frame, |dx| + |dy|. */
+
+    /* Scripted input (wpe_input_simulate): once a pad event is simulated, only virtual pads count. */
+    bool simulated_pads_only;
+    SDL_JoystickID simulated[WPE_INPUT_MAX_PLAYERS]; /* The virtual pads attached per slot (0: none). */
+    WPE_InputObserver observer;
+    void* observer_data;
 };
 
 /* ---- Names ------------------------------------------------------------------------------------- */
@@ -315,6 +321,7 @@ static WPE_GamepadStyle wpe__style_of(SDL_Gamepad* pad) {
 
 static void wpe__open_pad(WPE_Input* input, SDL_JoystickID id) {
     if (wpe__pad_by_id(input, id)) return; /* Already open (enumerated at creation, then announced). */
+    if (input->simulated_pads_only && !SDL_IsJoystickVirtual(id)) return; /* A replay owns the slots. */
     uint32_t slot = 0;
     while (slot < WPE_INPUT_MAX_PLAYERS && input->pads[slot].pad)
         ++slot;
@@ -443,6 +450,9 @@ void wpe_input_destroy(WPE_Input* input) {
     for (uint32_t i = 0; i < WPE_INPUT_MAX_PLAYERS; ++i) {
         if (input->pads[i].pad) SDL_CloseGamepad(input->pads[i].pad);
     }
+    for (uint32_t i = 0; i < WPE_INPUT_MAX_PLAYERS; ++i) {
+        if (input->simulated[i]) SDL_DetachVirtualJoystick(input->simulated[i]);
+    }
     if (input->gamepads_enabled) SDL_QuitSubSystem(SDL_INIT_GAMEPAD);
     wpe_free(input);
 }
@@ -479,6 +489,10 @@ void wpe_input_release_all(WPE_Input* input) {
         wpe__set_button(&input->mouse_buttons[i], false);
 }
 
+static void wpe__observe(const WPE_Input* input, const WPE_InputEvent* event) {
+    if (input->observer) input->observer(input->observer_data, event);
+}
+
 void wpe_input_handle_event(WPE_Input* input, const WPE_PlatformEvent* platform_event) {
     if (!wpe_check(input != NULL && platform_event != NULL)) return;
     const SDL_Event* event = (const SDL_Event*)platform_event;
@@ -494,6 +508,10 @@ void wpe_input_handle_event(WPE_Input* input, const WPE_PlatformEvent* platform_
         if (!event->key.down) input->muted[event->key.scancode] = false;
         if (event->key.down && !event->key.repeat)
             wpe__used(input, input->settings.keyboard_player, WPE_INPUT_DEVICE_KEYBOARD);
+        if (!event->key.repeat)
+            wpe__observe(input, &(WPE_InputEvent){.kind = WPE_INPUT_EVENT_KEY,
+                                                  .code = (uint32_t)event->key.scancode,
+                                                  .down = event->key.down});
         break;
     case SDL_EVENT_TEXT_INPUT: {
         /* What the keyboard layout made of the keys, as UTF-8 (whole characters only: a frame's text is cut
@@ -505,6 +523,7 @@ void wpe_input_handle_event(WPE_Input* input, const WPE_PlatformEvent* platform_
             memcpy(input->text + input->text_length, text, length + 1);
             input->text_length += (uint32_t)length;
         }
+        wpe__observe(input, &(WPE_InputEvent){.kind = WPE_INPUT_EVENT_TEXT, .text = text});
         break;
     }
     case SDL_EVENT_MOUSE_BUTTON_DOWN:
@@ -514,6 +533,11 @@ void wpe_input_handle_event(WPE_Input* input, const WPE_PlatformEvent* platform_
         input->mouse_x = event->button.x;
         input->mouse_y = event->button.y;
         if (event->button.down) wpe__used(input, input->settings.keyboard_player, WPE_INPUT_DEVICE_KEYBOARD);
+        wpe__observe(input, &(WPE_InputEvent){.kind = WPE_INPUT_EVENT_MOUSE_BUTTON,
+                                              .code = event->button.button,
+                                              .down = event->button.down,
+                                              .x = event->button.x,
+                                              .y = event->button.y});
         break;
     case SDL_EVENT_MOUSE_MOTION: {
         input->mouse_x = event->motion.x;
@@ -525,6 +549,11 @@ void wpe_input_handle_event(WPE_Input* input, const WPE_PlatformEvent* platform_
         input->motion += fabsf(event->motion.xrel) + fabsf(event->motion.yrel);
         if (!was_moving && input->motion >= WPE__MOUSE_USED_PIXELS)
             wpe__used(input, input->settings.keyboard_player, WPE_INPUT_DEVICE_KEYBOARD);
+        wpe__observe(input, &(WPE_InputEvent){.kind = WPE_INPUT_EVENT_MOUSE_MOVE,
+                                              .x = event->motion.x,
+                                              .y = event->motion.y,
+                                              .dx = event->motion.xrel,
+                                              .dy = event->motion.yrel});
         break;
     }
     case SDL_EVENT_MOUSE_WHEEL: {
@@ -548,6 +577,7 @@ void wpe_input_handle_event(WPE_Input* input, const WPE_PlatformEvent* platform_
         wpe__Gamepad* pad = wpe__pad_by_id(input, event->gbutton.which);
         if (!pad || event->gbutton.button >= WPE_PAD_BUTTON_COUNT) break;
         const uint32_t bit = 1u << event->gbutton.button;
+        const bool changed = event->gbutton.down != ((pad->down & bit) != 0);
         if (event->gbutton.down && !(pad->down & bit)) {
             pad->down |= bit;
             pad->pressed |= bit;
@@ -556,6 +586,11 @@ void wpe_input_handle_event(WPE_Input* input, const WPE_PlatformEvent* platform_
             pad->down &= ~bit;
             pad->released |= bit;
         }
+        if (changed)
+            wpe__observe(input, &(WPE_InputEvent){.kind = WPE_INPUT_EVENT_PAD_BUTTON,
+                                                  .code = event->gbutton.button,
+                                                  .player = (uint32_t)(pad - input->pads),
+                                                  .down = event->gbutton.down});
         break;
     }
     case SDL_EVENT_GAMEPAD_AXIS_MOTION: {
@@ -565,12 +600,129 @@ void wpe_input_handle_event(WPE_Input* input, const WPE_PlatformEvent* platform_
         if (value < -1.0f) value = -1.0f;
         if (fabsf(value) >= WPE__AXIS_PUSHED && fabsf(pad->raw[event->gaxis.axis]) < WPE__AXIS_PUSHED)
             wpe__used(input, (uint32_t)(pad - input->pads), WPE_INPUT_DEVICE_GAMEPAD);
+        const bool changed = value != pad->raw[event->gaxis.axis];
         pad->raw[event->gaxis.axis] = value;
+        if (changed)
+            wpe__observe(input, &(WPE_InputEvent){.kind = WPE_INPUT_EVENT_PAD_AXIS,
+                                                  .code = event->gaxis.axis,
+                                                  .player = (uint32_t)(pad - input->pads),
+                                                  .value = value});
         break;
     }
     default:
         break;
     }
+}
+
+/* ---- Scripted input -------------------------------------------------------------------------------- */
+
+void wpe_input_set_observer(WPE_Input* input, WPE_InputObserver observer, void* user_data) {
+    if (!wpe_check(input != NULL)) return;
+    input->observer = observer;
+    input->observer_data = user_data;
+}
+
+/* The simulated pad in `slot`, attaching every missing one up to it (so slots fill in order); the first
+ * time, the real pads are closed and later ones ignored. 0 on failure (logged). */
+static SDL_JoystickID wpe__simulated_pad(WPE_Input* input, uint32_t slot) {
+    if (!input->gamepads_enabled) {
+        wpe_log_error("simulated gamepad events need gamepad support (created with no_gamepads)");
+        return 0;
+    }
+    if (!input->simulated_pads_only) {
+        input->simulated_pads_only = true;
+        for (uint32_t i = 0; i < WPE_INPUT_MAX_PLAYERS; ++i) {
+            if (input->pads[i].pad && !SDL_IsJoystickVirtual(input->pads[i].id))
+                wpe__close_pad(input, input->pads[i].id);
+        }
+    }
+    for (uint32_t i = 0; i <= slot; ++i) {
+        if (input->simulated[i]) continue;
+        SDL_VirtualJoystickDesc desc;
+        SDL_INIT_INTERFACE(&desc);
+        desc.type = SDL_JOYSTICK_TYPE_GAMEPAD;
+        desc.naxes = SDL_GAMEPAD_AXIS_COUNT;
+        desc.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
+        desc.name = "WPE Replay Pad";
+        const SDL_JoystickID id = SDL_AttachVirtualJoystick(&desc);
+        if (!id) {
+            wpe_log_error("cannot attach a simulated gamepad: %s", SDL_GetError());
+            return 0;
+        }
+        input->simulated[i] = id;
+        wpe__open_pad(input, id); /* Now, not when SDL announces it: the slot is wanted this frame. */
+    }
+    const wpe__Gamepad* pad = wpe__pad_by_id(input, input->simulated[slot]);
+    if (!pad || (uint32_t)(pad - input->pads) != slot) {
+        wpe_log_error("the simulated gamepad of player %u did not get its slot", slot + 1);
+        return 0;
+    }
+    return input->simulated[slot];
+}
+
+WPE_Result wpe_input_simulate(WPE_Input* input, const WPE_InputEvent* e) {
+    if (!input || !e) return WPE_RESULT_ERROR_NULL_ARG;
+    SDL_Event event;
+    SDL_zero(event);
+    switch (e->kind) {
+    case WPE_INPUT_EVENT_KEY:
+        if (e->code == 0 || e->code >= WPE_KEY_COUNT) break;
+        event.type = e->down ? SDL_EVENT_KEY_DOWN : SDL_EVENT_KEY_UP;
+        event.key.scancode = (SDL_Scancode)e->code;
+        event.key.down = e->down;
+        wpe_input_handle_event(input, (const WPE_PlatformEvent*)&event);
+        return WPE_RESULT_OK;
+    case WPE_INPUT_EVENT_TEXT:
+        if (!e->text) break;
+        event.type = SDL_EVENT_TEXT_INPUT;
+        event.text.text = e->text;
+        wpe_input_handle_event(input, (const WPE_PlatformEvent*)&event);
+        return WPE_RESULT_OK;
+    case WPE_INPUT_EVENT_MOUSE_BUTTON:
+        if (e->code < 1 || e->code > WPE_MOUSE_BUTTON_MAX) break;
+        event.type = e->down ? SDL_EVENT_MOUSE_BUTTON_DOWN : SDL_EVENT_MOUSE_BUTTON_UP;
+        event.button.button = (Uint8)e->code;
+        event.button.down = e->down;
+        event.button.x = e->x;
+        event.button.y = e->y;
+        wpe_input_handle_event(input, (const WPE_PlatformEvent*)&event);
+        return WPE_RESULT_OK;
+    case WPE_INPUT_EVENT_MOUSE_MOVE:
+        event.type = SDL_EVENT_MOUSE_MOTION;
+        event.motion.x = e->x;
+        event.motion.y = e->y;
+        event.motion.xrel = e->dx;
+        event.motion.yrel = e->dy;
+        wpe_input_handle_event(input, (const WPE_PlatformEvent*)&event);
+        return WPE_RESULT_OK;
+    case WPE_INPUT_EVENT_PAD_BUTTON:
+    case WPE_INPUT_EVENT_PAD_AXIS: {
+        const bool button = e->kind == WPE_INPUT_EVENT_PAD_BUTTON;
+        if (e->player >= WPE_INPUT_MAX_PLAYERS ||
+            e->code >= (button ? WPE_PAD_BUTTON_COUNT : WPE_PAD_AXIS_COUNT))
+            break;
+        const SDL_JoystickID id = wpe__simulated_pad(input, e->player);
+        if (!id) return WPE_RESULT_ERROR_INVALID_ARG;
+        if (button) {
+            event.type = e->down ? SDL_EVENT_GAMEPAD_BUTTON_DOWN : SDL_EVENT_GAMEPAD_BUTTON_UP;
+            event.gbutton.which = id;
+            event.gbutton.button = (Uint8)e->code;
+            event.gbutton.down = e->down;
+        } else {
+            float value = e->value < -1.0f ? -1.0f : e->value > 1.0f ? 1.0f : e->value;
+            if (!(value == value)) value = 0.0f; /* NaN */
+            event.type = SDL_EVENT_GAMEPAD_AXIS_MOTION;
+            event.gaxis.which = id;
+            event.gaxis.axis = (Uint8)e->code;
+            event.gaxis.value = (Sint16)lrintf(value * 32767.0f);
+        }
+        wpe_input_handle_event(input, (const WPE_PlatformEvent*)&event);
+        return WPE_RESULT_OK;
+    }
+    }
+    wpe_log_error("invalid simulated input event (kind %d, code %u, player %u)", (int)e->kind, e->code,
+                  e->player);
+    return WPE_RESULT_ERROR_INVALID_ARG;
 }
 
 /* ---- Actions ------------------------------------------------------------------------------------- */

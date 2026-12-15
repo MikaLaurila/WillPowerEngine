@@ -63,6 +63,7 @@ WPE_UPDATE_GOLDEN=1 ctest --test-dir build -R golden    # regenerate golden PNGs
 ./build/bin/wpe_runtime --project assets                          # play the demo game (assets/ is a project; --watch hot-reloads)
 ./build/bin/wpe_runtime --project assets --scene scenes/test_full.scene --headless --frames 300 --fixed-dt 0.0333 --screenshot out.png
 ./build/bin/wpe_runtime --project templates/third_person --headless --frames 30 --debug-nav --screenshot out.png   # the nav grid (also --debug-physics)
+./build/bin/wpe_runtime --project my_game --headless --frames 600 --fixed-dt 0.0333 --input play.json   # scripted input (--record-input to record one)
 ./build/bin/wpe_export assets out/demo.exe                        # standalone game: the runtime with the project appended as a .pak
 ./build/bin/wpe_runtime --project templates/racing_online --host --net-stats              # multiplayer: host (--headless: dedicated server)
 ./build/bin/wpe_runtime --project templates/racing_online --connect 127.0.0.1 --name Alice --net-sim latency=120,loss=5

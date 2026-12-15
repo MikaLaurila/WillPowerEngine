@@ -122,6 +122,11 @@ return Enemy
   stop and loads: list again.
 - **Look at the result.** `wpe_runtime --project my_game --headless --frames 120 --fixed-dt 0.0333
   --screenshot out.png` (add `--debug-nav` or `--debug-physics`), then open the PNG.
+- **Play it like a player, headless.** `--input play.json` feeds keys, pad buttons and sticks, text and
+  clicks at chosen frames or times (`{"frame": 60, "key": "return"}`, `{"time": 2, "pad_axis": "left_x",
+  "value": 1}`; format in [runtime.md](docs/runtime.md#input-replays)), so a test gets past the title screen
+  and through menus without changing the game's scripts; `--record-input play.json` records a session to
+  replay.
 - **Errors are loud and precise.** Scene loads reject unknown keys with the line; script errors name the
   file and line in the log. Fix what the message says.
 - **Unsaved scenes are protected:** pass `"discard": true` to `load_scene` / `new_scene` on purpose.

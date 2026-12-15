@@ -189,12 +189,14 @@ void wpe_engine_request_quit(WPE_Engine* engine);
 void wpe_engine_cancel_quit(WPE_Engine* engine);
 
 typedef struct WPE_RunOptions {
-    uint32_t frames;        /* Stop after this many frames (0 = until quit). */
-    double fixed_dt;        /* Frame time to simulate instead of the real clock (0 = real time). */
-    const char* screenshot; /* Save the last frame as PNG at this OS path (NULL = none). */
-    bool watch;             /* Hot-reload changed scripts and assets twice a second (directory projects). */
-    uint32_t max_fps;       /* Sleep so frames don't come faster than this (0 = no limit; a headless server
-                               would otherwise spin a core at full speed). */
+    uint32_t frames;          /* Stop after this many frames (0 = until quit). */
+    double fixed_dt;          /* Frame time to simulate instead of the real clock (0 = real time). */
+    const char* screenshot;   /* Save the last frame as PNG at this OS path (NULL = none). */
+    bool watch;               /* Hot-reload changed scripts and assets twice a second (directory projects). */
+    uint32_t max_fps;         /* Sleep so frames don't come faster than this (0 = no limit; a headless server
+                                 would otherwise spin a core at full speed). */
+    const char* input;        /* Play this input file (engine/input_replay.h) into the run (NULL = none). */
+    const char* record_input; /* Write the run's input as an input file at this OS path (NULL = none). */
 } WPE_RunOptions;
 
 /**

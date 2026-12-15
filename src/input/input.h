@@ -206,6 +206,49 @@ void wpe_input_handle_event(WPE_Input* input, const WPE_PlatformEvent* event);
 /** Evaluates the actions from the device state after this frame's events. @thread_safety Main thread only */
 void wpe_input_update(WPE_Input* input);
 
+/* ---- Scripted input (replays and recordings) ---------------------------------------------------- */
+
+/** What a scripted or observed input event is (WPE_InputEvent). */
+typedef enum WPE_InputEventKind {
+    WPE_INPUT_EVENT_KEY,          /* code: WPE_Key; down */
+    WPE_INPUT_EVENT_TEXT,         /* text: UTF-8 typed (what a text field receives) */
+    WPE_INPUT_EVENT_MOUSE_BUTTON, /* code: WPE_MouseButton; down; x, y */
+    WPE_INPUT_EVENT_MOUSE_MOVE,   /* x, y: the new position (framebuffer pixels); dx, dy: the movement */
+    WPE_INPUT_EVENT_PAD_BUTTON,   /* player; code: WPE_GamepadButton; down */
+    WPE_INPUT_EVENT_PAD_AXIS,     /* player; code: WPE_GamepadAxis; value (-1..1 sticks, 0..1 triggers) */
+} WPE_InputEventKind;
+
+/** One input event in device terms, as wpe_input_simulate() takes it and an observer sees it. */
+typedef struct WPE_InputEvent {
+    WPE_InputEventKind kind;
+    uint32_t code;
+    uint32_t player; /* Pad events: the player slot (0-based). */
+    bool down;
+    float value;
+    float x, y, dx, dy;
+    const char* text; /* TEXT: borrowed for the call. */
+} WPE_InputEvent;
+
+/**
+ * Feeds `event` as if a device sent it, through the same path as OS events (call it between
+ * wpe_input_begin_frame() and wpe_input_update()). Pad events go to a simulated gamepad in the player's
+ * slot (an SDL virtual gamepad named "WPE Replay Pad"): the first one makes the input use simulated pads
+ * only, closing the connected ones and ignoring pads plugged in later, so replays get the same slots on
+ * any machine; simulated pads are attached for every slot up to the player's.
+ *
+ * @return WPE_RESULT_OK, WPE_RESULT_ERROR_NULL_ARG, or WPE_RESULT_ERROR_INVALID_ARG for a code or player
+ *         out of range or a pad event without gamepad support (logged).
+ * @thread_safety Main thread only
+ */
+WPE_Result wpe_input_simulate(WPE_Input* input, const WPE_InputEvent* event);
+
+/** Called for every input event the input takes in (key repeats excluded; pad axes only when they change).
+ * @thread_safety Main thread only */
+typedef void (*WPE_InputObserver)(void* user_data, const WPE_InputEvent* event);
+
+/** Installs (or with NULL removes) the observer, for recording input. @thread_safety Main thread only */
+void wpe_input_set_observer(WPE_Input* input, WPE_InputObserver observer, void* user_data);
+
 /**
  * Releases every held key and mouse button (with release edges), as losing window focus does: for hosts
  * that stop delivering events (the editor between play tests), so nothing stays held. Gamepads are not

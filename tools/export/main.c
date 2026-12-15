@@ -4,7 +4,8 @@
  *   wpe_export <project-dir> <output-executable> [--runtime <wpe_runtime>] [--level N]
  *
  * The output is the runtime with the project's files packed into an archive appended to it (see
- * engine/export.h). By default the runtime next to this tool is used.
+ * engine/export.h). By default the runtime next to this tool is used, so the game runs on the platform the
+ * tool was built for: the summary names it, and a name whose ".exe" doesn't match it gets a warning.
  */
 #define WPE_LOG_MODULE "wpe_export"
 #include <stdio.h>
@@ -21,6 +22,25 @@ static int usage(void) {
     fprintf(stderr,
             "usage: wpe_export <project-dir> <output-executable> [--runtime <wpe_runtime>] [--level N]\n");
     return EXIT_FAILURE;
+}
+
+/* The platform an executable is for, from its first bytes ("" if neither). */
+static const char* platform_of(const char* path) {
+    unsigned char magic[4] = {0};
+    WPE_File* file = NULL;
+    if (wpe_file_open(path, false, &file) != WPE_RESULT_OK) return "";
+    const size_t got = wpe_file_read(file, magic, sizeof magic);
+    (void)wpe_file_close(file);
+    if (got >= 2 && magic[0] == 'M' && magic[1] == 'Z') return "Windows";
+    if (got == 4 && magic[0] == 0x7f && magic[1] == 'E' && magic[2] == 'L' && magic[3] == 'F') return "Linux";
+    return "";
+}
+
+static bool ends_with_exe(const char* path) {
+    const size_t n = strlen(path);
+    if (n < 4) return false;
+    const char* tail = path + n - 4;
+    return tail[0] == '.' && (tail[1] | 0x20) == 'e' && (tail[2] | 0x20) == 'x' && (tail[3] | 0x20) == 'e';
 }
 
 /* The runtime installed next to this tool. */
@@ -66,7 +86,17 @@ int main(int argc, char** argv) {
         fprintf(stderr, "export failed: %s\n", wpe_result_to_string(result));
         return EXIT_FAILURE;
     }
-    printf("exported %s: %u files (%llu bytes of assets), %llu bytes in total\n", desc.output_path,
-           stats.files, (unsigned long long)stats.asset_bytes, (unsigned long long)stats.output_bytes);
+    const char* platform = platform_of(desc.runtime_path);
+    printf("exported %s%s%s: %u files (%llu bytes of assets), %llu bytes in total\n", desc.output_path,
+           platform[0] ? ", a game for " : "", platform, stats.files, (unsigned long long)stats.asset_bytes,
+           (unsigned long long)stats.output_bytes);
+    if (strcmp(platform, "Linux") == 0 && ends_with_exe(desc.output_path))
+        fprintf(stderr,
+                "warning: %s is a Linux program despite its .exe name: it won't run on Windows "
+                "(export there, or give a Windows wpe_runtime.exe with --runtime)\n",
+                desc.output_path);
+    if (strcmp(platform, "Windows") == 0 && !ends_with_exe(desc.output_path))
+        fprintf(stderr, "warning: %s is a Windows program: name it .exe so Windows runs it\n",
+                desc.output_path);
     return EXIT_SUCCESS;
 }

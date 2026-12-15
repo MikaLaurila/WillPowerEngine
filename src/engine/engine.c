@@ -9,6 +9,7 @@
 #include "core/debug.h"
 #include "core/fixed_step.h"
 #include "core/log.h"
+#include "engine/input_replay.h"
 #include "engine/profiler.h"
 #include "engine/replication.h"
 #include "graphics/anim_states.h"
@@ -145,6 +146,11 @@ struct WPE_Engine {
     float* audio_mix;
     WPE_EngineStats stats;
     wpe__Profiler profiler; /* Stages are lapped every frame; averages and scripts only while on. */
+    /* wpe_engine_run's input file and recording (borrowed), played and recorded at each frame's start. */
+    WPE_InputReplay* replay;
+    WPE_InputRecorder* recorder;
+    uint32_t run_frame;
+    double run_time;
 };
 
 /* ---- Script services ---------------------------------------------------------------------------- */
@@ -1984,6 +1990,10 @@ WPE_Result wpe_engine_frame(WPE_Engine* engine, double dt) {
      * their input frame started at the end of the previous one. */
     if (!engine->embedded) {
         wpe_input_begin_frame(engine->input);
+        wpe_input_recorder_set_time(engine->recorder, engine->run_frame, engine->run_time);
+        if (engine->replay)
+            (void)wpe_input_replay_apply(engine->replay, engine->input, engine->run_frame,
+                                         engine->run_time); /* (Errors are logged.) */
         const bool open = engine->window ? wpe_window_poll_events(engine->window)
                                          : wpe_platform_poll_events(wpe__on_event, engine);
         if (!open) engine->quit = true;
@@ -2071,11 +2081,51 @@ void wpe_engine_cancel_quit(WPE_Engine* engine) {
     if (engine) engine->quit = false;
 }
 
+static WPE_Result wpe__run_frames(WPE_Engine* engine, const WPE_RunOptions* options, double previous,
+                                  double last_watch);
+
 WPE_Result wpe_engine_run(WPE_Engine* engine, const WPE_RunOptions* options) {
     if (!engine) return WPE_RESULT_ERROR_NULL_ARG;
     const WPE_RunOptions defaults = {0};
     if (!options) options = &defaults;
     double previous = wpe_platform_time_seconds(), last_watch = previous;
+    WPE_InputReplay* replay = NULL;
+    WPE_InputRecorder* recorder = NULL;
+    WPE_Result result = WPE_RESULT_OK;
+    if (options->input && !engine->embedded) result = wpe_input_replay_load(options->input, &replay);
+    if (result == WPE_RESULT_OK && options->record_input && !engine->embedded)
+        result = wpe_input_recorder_create(engine->input, &recorder);
+    if (result != WPE_RESULT_OK) {
+        wpe_input_replay_destroy(replay);
+        return result;
+    }
+    engine->replay = replay;
+    engine->recorder = recorder;
+    engine->run_frame = 0;
+    engine->run_time = 0.0;
+    result = wpe__run_frames(engine, options, previous, last_watch);
+    engine->replay = NULL;
+    engine->recorder = NULL;
+    if (replay) {
+        const uint32_t left = wpe_input_replay_remaining(replay);
+        if (left) wpe_log_warn("the run ended with %u input events not played", left);
+        wpe_input_replay_destroy(replay);
+    }
+    if (recorder) {
+        const WPE_Result saved = wpe_input_recorder_save(recorder, options->record_input);
+        if (saved == WPE_RESULT_OK)
+            wpe_log_info("recorded %u input events to %s", wpe_input_recorder_count(recorder),
+                         options->record_input);
+        if (result == WPE_RESULT_OK) result = saved;
+        wpe_input_recorder_destroy(recorder);
+    }
+    if (result == WPE_RESULT_OK && options->screenshot)
+        result = wpe_engine_screenshot(engine, options->screenshot);
+    return result;
+}
+
+static WPE_Result wpe__run_frames(WPE_Engine* engine, const WPE_RunOptions* options, double previous,
+                                  double last_watch) {
     WPE_Result result = WPE_RESULT_OK;
     for (uint32_t frame = 0; wpe_engine_running(engine) && (options->frames == 0 || frame < options->frames);
          ++frame) {
@@ -2089,6 +2139,8 @@ WPE_Result wpe_engine_run(WPE_Engine* engine, const WPE_RunOptions* options) {
             last_watch = now;
         }
         result = wpe_engine_frame(engine, dt);
+        ++engine->run_frame;
+        engine->run_time += dt;
         if (result != WPE_RESULT_OK) {
             wpe_log_error("frame %u failed: %s", frame, wpe_result_to_string(result));
             return result;
@@ -2098,7 +2150,6 @@ WPE_Result wpe_engine_run(WPE_Engine* engine, const WPE_RunOptions* options) {
             if (spare > 0.001) wpe_platform_sleep_ms((uint32_t)(spare * 1000.0));
         }
     }
-    if (options->screenshot) result = wpe_engine_screenshot(engine, options->screenshot);
     return result;
 }
 

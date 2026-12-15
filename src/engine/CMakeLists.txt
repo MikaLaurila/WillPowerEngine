@@ -28,6 +28,7 @@ add_custom_command(
 add_library(wpe_engine STATIC
     engine.c
     export.c
+    input_replay.c
     json_read.c
     new_project.c
     prefab.c

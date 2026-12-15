@@ -19,6 +19,9 @@
  *     --debug-physics       draw collider wireframes
  *     --debug-nav           draw the navigation grid's walkable area (navigation/navigation.h)
  *     --profile             show the profiler: the engine's stages and the costliest scripts as bars
+ *     --input <file>        play this input file into the run: keys, pad buttons and sticks, text, the
+ *                           mouse, at given frames or times (docs/runtime.md#input-replays)
+ *     --record-input <file> write the run's input as such a file when it ends
  *
  *   Multiplayer (docs/networking.md):
  *     --host [port]         host a game (default: the project's port); with --headless, a dedicated server
@@ -63,6 +66,7 @@ static int usage(void) {
             "                   [--headless] [--frames <n>] [--fixed-dt <seconds>] [--max-fps <n>]\n"
             "                   [--screenshot <png>] [--workers <n>] [--save-dir <dir>]\n"
             "                   [--debug-physics] [--debug-nav] [--profile]\n"
+            "                   [--input <file>] [--record-input <file>]\n"
             "                   [--host [port] | --connect <address[:port]>] [--name <player>] [--local]\n"
             "                   [--net-sim latency=<ms>,jitter=<ms>,loss=<percent>] [--net-stats]\n");
     return EXIT_FAILURE;
@@ -153,6 +157,10 @@ static bool parse_options(int argc, char** argv, Options* o) {
             o->engine.scene = argv[++i];
         } else if (value && strcmp(arg, "--screenshot") == 0) {
             o->run.screenshot = argv[++i];
+        } else if (value && strcmp(arg, "--input") == 0) {
+            o->run.input = argv[++i];
+        } else if (value && strcmp(arg, "--record-input") == 0) {
+            o->run.record_input = argv[++i];
         } else if (value && strcmp(arg, "--save-dir") == 0) {
             o->engine.save_dir = argv[++i];
         } else if (value && strcmp(arg, "--frames") == 0 && parse_number(value, 1, 1e9, &number)) {

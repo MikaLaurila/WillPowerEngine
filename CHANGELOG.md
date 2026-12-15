@@ -5,6 +5,14 @@ All notable changes to WillPowerEngine are recorded here. Backward-incompatible 
 ## [Unreleased]
 
 ### Added
+- Input replays and recordings: `wpe_runtime --input <file>` plays an input file into the run (keys, pad
+  buttons and sticks, text, the mouse; at frames or times; taps, holds, presses), `--record-input <file>`
+  writes the run's input as one (docs/runtime.md#input-replays, `engine/input_replay.h`,
+  `WPE_RunOptions.input`/`record_input`). Automated tests can play a game through its title screen and menus
+  unchanged. Pad events go to simulated gamepads that take the players' slots from real ones.
+  `wpe_input_simulate()` feeds single events and `wpe_input_set_observer()` watches them.
+- `wpe_export` names the platform the game is for, and warns when a Linux game is named `.exe` (or a Windows
+  game isn't).
 - Billboards take a `depth_bias` too (`WPE_Billboard.depth_bias`, scene key, `wpe.set_billboard`): a quad
   lying on a road (a headlight's pool of light) wins against the road and the biased layers on it.
 - Depth bias (polygon offset): `WPE_RenderState.depth_bias` pulls each pixel's depth toward the viewer by that
