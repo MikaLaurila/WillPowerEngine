@@ -282,17 +282,34 @@ function Tour:on_start()
 		end
 	end
 	assert(vignette and near(vignette.strength, 0.4) and vignette.enabled)
+	-- An added effect's id (over 1000) stays its handle while effects before it come and go.
+	assert(wpe.postfx_room() == wpe.MAX_POSTFX - before)
 	local wave = wpe.add_postfx({ effect = "shockwave", radius = 0.1, strength_pixels = 4 })
-	assert(wave == before + 1 and wpe.get_postfx()[wave].effect == "shockwave")
-	assert(near(wpe.get_postfx()[wave].radius, 0.1) and near(wpe.get_postfx()[wave].width, 0.08)) -- defaults fill in
+	local function the(id)
+		for _, effect in wpe.get_postfx() do
+			if effect.id == id then
+				return effect
+			end
+		end
+		return nil
+	end
+	assert(wave > 1000 and wpe.get_postfx()[before + 1].id == wave and the(wave).effect == "shockwave")
+	assert(near(the(wave).radius, 0.1) and near(the(wave).width, 0.08)) -- defaults fill in
 	wpe.set_postfx(wave, { radius = 9 }) -- clamped to its range
-	assert(near(wpe.get_postfx()[wave].radius, 4))
-	wpe.set_postfx(wave, { length = 0.5, angle = 0.8 }) -- a straight cut's wave
-	assert(near(wpe.get_postfx()[wave].length, 0.5) and near(wpe.get_postfx()[wave].angle, 0.8))
+	assert(near(the(wave).radius, 4))
+	wpe.set_postfx(before + 1, { length = 0.5, angle = 0.8 }) -- a straight cut's wave (by position too)
+	assert(near(the(wave).length, 0.5) and near(the(wave).angle, 0.8))
 	assert(not pcall(wpe.set_postfx, wave, { bloom = 1 }))
 	assert(not pcall(wpe.set_postfx, 99, {}) and not pcall(wpe.set_postfx, "radial_blur", {}))
 	assert(not pcall(wpe.add_postfx, { effect = "bloom" }))
-	wpe.remove_postfx(wave)
+	local blur = wpe.add_postfx({ effect = "radial_blur", strength = 0 })
+	assert(blur ~= wave and wpe.postfx_room() == wpe.MAX_POSTFX - before - 2)
+	wpe.remove_postfx(wave) -- the blur moves up a place; its id stays
+	wpe.set_postfx(blur, the(blur)) -- an entry of get_postfx goes back as it is (its id and effect ignored)
+	wpe.set_postfx(blur, { strength = 0.25 })
+	assert(near(the(blur).strength, 0.25) and wpe.get_postfx()[before + 1].id == blur)
+	assert(not pcall(wpe.set_postfx, wave, {}) and not pcall(wpe.remove_postfx, wave)) -- gone
+	wpe.remove_postfx(blur)
 	assert(#wpe.get_postfx() == before)
 	-- Trails: a ribbon between two moving entities through where they were lately.
 	local trail_base, trail_tip = wpe.spawn("tour trail base"), wpe.spawn("tour trail tip")
@@ -345,7 +362,8 @@ function Tour:on_start()
 	self.cut_phases = {}
 	-- A flashback: grayscale with a warm (sepia) tint, faded in by strength.
 	local memory = wpe.add_postfx({ effect = "grayscale", strength = 0.5, tint_b = 0.7 })
-	assert(near(wpe.get_postfx()[memory].strength, 0.5) and near(wpe.get_postfx()[memory].tint_r, 1))
+	local remembered = wpe.get_postfx()[#wpe.get_postfx()]
+	assert(remembered.id == memory and near(remembered.strength, 0.5) and near(remembered.tint_r, 1))
 	wpe.remove_postfx(memory)
 	-- Texture filtering for the whole scene: Nintendo 64 style three-point, then back as it was.
 	local filter = wpe.get_texture_filter()

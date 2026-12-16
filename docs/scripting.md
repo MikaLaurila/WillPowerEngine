@@ -604,12 +604,15 @@ function Game:on_net_message(from, name, value)   -- a message from player `from
 
 The scene's post effects (its file's `postfx` list, see [scenes.md](scenes.md)) can be changed while the game runs, and new ones added for a moment: flash a shockwave on a hit, blur the screen on a dash, refocus the depth of field on the player. Changes last until the scene is loaded again. An effect is a table `{effect = "shockwave", enabled = true, ...}` with its parameters by their scene-file names; missing ones keep their values (or the defaults, when adding), and values are clamped to each parameter's range.
 
+Keep the id `wpe.add_postfx` returns to drive an effect later: it stays the effect's handle while others are added and removed around it, whereas positions shift. Ids are numbers over 1000, so they can't be mistaken for positions, and they are never reused: an effect's id stops working once it is removed or the scene is loaded again (using it raises), so a stale handle can't change another effect. The scene file's own effects have ids too (`id` in `wpe.get_postfx()`).
+
 | Function | Description |
 |---|---|
-| `wpe.get_postfx() -> {effect, ...}` | The scene's effects, in the order they apply. |
-| `wpe.set_postfx(which, {...})` | Changes an effect's `enabled` and parameters. `which` is a 1-based index or an effect name (the first effect of that kind). |
-| `wpe.add_postfx({effect = name, ...}) -> index` | Appends an effect (at most 8 in all). |
-| `wpe.remove_postfx(which)` | Removes an effect; later ones move up. |
+| `wpe.get_postfx() -> {{effect, id, enabled, ...}, ...}` | The scene's effects, in the order they apply, each with its `id`. |
+| `wpe.set_postfx(which, {...})` | Changes an effect's `enabled` and parameters. `which` is the effect's id, its 1-based position in the list, or an effect name (the first effect of that kind). |
+| `wpe.add_postfx({effect = name, ...}) -> id` | Appends an effect (at most `wpe.MAX_POSTFX`, 8, in all; raises when full) and returns its id. |
+| `wpe.remove_postfx(which)` | Removes an effect (by id, position or name); later ones move up a place, keeping their ids. |
+| `wpe.postfx_room() -> count` | How many more effects fit: check it before adding something that may go without (a photo-finish look over effects the scene already has). |
 | `wpe.set_texture_filter(name)` | Filters every material texture one way: `"material"` (as each model says), `"nearest"`, `"bilinear"` or `"three_point"` (Nintendo 64 style); the scene file's `texture_filter`. Like the effects, it lasts until the scene is loaded again. |
 | `wpe.get_texture_filter() -> name` | The current texture filter. |
 | `wpe.set_vertex_snap(pixels)` | PlayStation-style vertex snapping: every vertex of the scene's meshes and billboards lands on a grid of `pixels` screen pixels, so geometry wobbles as it or the camera moves. 0 turns it off (the default), 1 is the PS1's whole pixels, more exaggerates it (up to 64). The scene file's `vertex_snap`; lasts until the scene is loaded again. |
@@ -647,7 +650,7 @@ function Hero:hit_wave(t) -- t from 0 to 1 over a few tenths of a second
 end
 ```
 
-A `length` (a fraction of the screen height, 0 by default) stretches the center into a straight line through `center_x`, `center_y`, turned `angle` radians clockwise from pointing right: the wave then spreads out from both sides of the line, rounded at its ends. That's the shock of a cut, such as the moment a blade clicks back into its sheath after an Iai strike and the cuts it left burst. Each cut is its own effect (up to 8 effects in all), driven by index:
+A `length` (a fraction of the screen height, 0 by default) stretches the center into a straight line through `center_x`, `center_y`, turned `angle` radians clockwise from pointing right: the wave then spreads out from both sides of the line, rounded at its ends. That's the shock of a cut, such as the moment a blade clicks back into its sheath after an Iai strike and the cuts it left burst. Each cut is its own effect (up to 8 effects in all), driven by its id:
 
 ```lua
 -- cuts: {{x, y, angle, length}, ...} in screen fractions and radians; t from 0 to 1 over about 0.3 s.
@@ -661,11 +664,11 @@ end
 
 function Hero:cut_waves(t)
 	local ease = 1 - (1 - t) ^ 3 -- fast out, slowing down
-	for i = #self.waves, 1, -1 do -- last first, so removing keeps the earlier indices
+	for _, wave in self.waves do -- (ids: removing one leaves the others' as they are)
 		if t >= 1 then
-			wpe.remove_postfx(self.waves[i])
+			wpe.remove_postfx(wave)
 		else
-			wpe.set_postfx(self.waves[i], { radius = 0.15 * ease, strength_pixels = 10 * (1 - t) })
+			wpe.set_postfx(wave, { radius = 0.15 * ease, strength_pixels = 10 * (1 - t) })
 		end
 	end
 end

@@ -2831,17 +2831,38 @@ static int wpe__api_world_to_screen(lua_State* L) {
 
 /* ---- Post-processing ------------------------------------------------------------------------------- */
 
+/* Effects' ids are numbers from here up, so they can't be taken for positions (1..WPE_POSTFX_MAX_EFFECTS). */
+#define WPE__POSTFX_FIRST_ID 1001u
+static_assert(WPE__POSTFX_FIRST_ID > WPE_POSTFX_MAX_EFFECTS, "post effect ids must not look like positions");
+
+static uint32_t wpe__new_postfx_id(WPE_ScriptHost* host) {
+    if (host->next_postfx_id < WPE__POSTFX_FIRST_ID) host->next_postfx_id = WPE__POSTFX_FIRST_ID;
+    return host->next_postfx_id++;
+}
+
+/* The scene's effects, each with an id: a scene's own effects get theirs when scripts first see them, and a
+ * copy (one id twice) gets a new one. */
 static WPE_PostFxConfig* wpe__postfx_list(lua_State* L, const char* function, uint32_t** out_count) {
-    const WPE_ScriptApp* app = wpe__app(L, wpe__script_host_from(L)->app.postfx != NULL, function);
-    return app->postfx(app->user_data, out_count);
+    WPE_ScriptHost* host = wpe__script_host_from(L);
+    const WPE_ScriptApp* app = wpe__app(L, host->app.postfx != NULL, function);
+    WPE_PostFxConfig* list = app->postfx(app->user_data, out_count);
+    for (uint32_t i = 0; i < **out_count; ++i) {
+        bool fresh = list[i].script_id < WPE__POSTFX_FIRST_ID;
+        for (uint32_t j = 0; j < i && !fresh; ++j)
+            fresh = list[j].script_id == list[i].script_id;
+        if (fresh) list[i].script_id = wpe__new_postfx_id(host);
+    }
+    return list;
 }
 
 static void wpe__push_postfx(lua_State* L, const WPE_PostFxConfig* c) {
     uint32_t count = 0;
     const WPE_PostFxParam* params = wpe_postfx_params(c->kind, &count);
-    lua_createtable(L, 0, (int)count + 2);
+    lua_createtable(L, 0, (int)count + 3);
     lua_pushstring(L, wpe_postfx_kind_name(c->kind));
     lua_setfield(L, -2, "effect");
+    lua_pushnumber(L, c->script_id);
+    lua_setfield(L, -2, "id");
     lua_pushboolean(L, c->enabled);
     lua_setfield(L, -2, "enabled");
     for (uint32_t p = 0; p < count; ++p) {
@@ -2850,8 +2871,8 @@ static void wpe__push_postfx(lua_State* L, const WPE_PostFxConfig* c) {
     }
 }
 
-/* An effect by 1-based index, or the first of a kind's name; raises when there's none. Returns the 0-based
- * index. */
+/* An effect by its id (from wpe.add_postfx or get_postfx), 1-based position, or the first of a kind's name;
+ * raises when there's none. Returns the 0-based index. */
 static uint32_t wpe__check_postfx(lua_State* L, int arg, const WPE_PostFxConfig* list, uint32_t count,
                                   const char* function) {
     if (lua_type(L, arg) == LUA_TSTRING) {
@@ -2860,10 +2881,16 @@ static uint32_t wpe__check_postfx(lua_State* L, int arg, const WPE_PostFxConfig*
             if (strcmp(wpe_postfx_kind_name(list[i].kind), name) == 0) return i;
         luaL_errorL(L, "wpe.%s: the scene has no '%s' effect", function, name);
     }
-    const double index = luaL_checknumber(L, arg);
-    if (!(index >= 1.0 && index <= (double)count && index == floor(index)))
-        luaL_errorL(L, "wpe.%s: no effect %g (the scene has %u)", function, index, count);
-    return (uint32_t)index - 1;
+    const double which = luaL_checknumber(L, arg);
+    if (which >= (double)WPE__POSTFX_FIRST_ID) {
+        for (uint32_t i = 0; i < count; ++i)
+            if ((double)list[i].script_id == which) return i;
+        luaL_errorL(L, "wpe.%s: effect %g is gone (removed, or from an earlier scene)", function, which);
+    }
+    if (!(which >= 1.0 && which <= (double)count && which == floor(which)))
+        luaL_errorL(L, "wpe.%s: no effect %g (the scene has %u; ids from wpe.add_postfx are over %u)",
+                    function, which, count, WPE__POSTFX_FIRST_ID - 1u);
+    return (uint32_t)which - 1;
 }
 
 /* Sets `enabled` and parameters from a table onto *c (a copy: it may raise halfway). "effect" is the
@@ -2876,7 +2903,7 @@ static void wpe__read_postfx(lua_State* L, int table, WPE_PostFxConfig* c, const
     while (lua_next(L, table)) {
         if (lua_type(L, -2) != LUA_TSTRING) luaL_errorL(L, "wpe.%s: effect fields are named", function);
         const char* key = lua_tostring(L, -2);
-        if (strcmp(key, "effect") == 0) {
+        if (strcmp(key, "effect") == 0 || strcmp(key, "id") == 0) { /* (A get_postfx entry may come back.) */
             lua_pop(L, 1);
             continue;
         }
@@ -2932,8 +2959,16 @@ static int wpe__api_add_postfx(lua_State* L) {
         luaL_errorL(L, "wpe.add_postfx: the scene already has %u effects", WPE_POSTFX_MAX_EFFECTS);
     WPE_PostFxConfig c = wpe_postfx_config_default(kind);
     wpe__read_postfx(L, 1, &c, "add_postfx");
+    c.script_id = wpe__new_postfx_id(wpe__script_host_from(L));
     list[(*count)++] = c;
-    lua_pushnumber(L, *count);
+    lua_pushnumber(L, c.script_id);
+    return 1;
+}
+
+static int wpe__api_postfx_room(lua_State* L) {
+    uint32_t* count = NULL;
+    (void)wpe__postfx_list(L, "postfx_room", &count);
+    lua_pushnumber(L, WPE_POSTFX_MAX_EFFECTS - *count);
     return 1;
 }
 
@@ -5396,6 +5431,7 @@ static const luaL_Reg wpe__api[] = {
     {"set_postfx", wpe__api_set_postfx},
     {"add_postfx", wpe__api_add_postfx},
     {"remove_postfx", wpe__api_remove_postfx},
+    {"postfx_room", wpe__api_postfx_room},
     {"set_time_scale", wpe__api_set_time_scale},
     {"get_time_scale", wpe__api_get_time_scale},
     {"slow_motion", wpe__api_slow_motion},
@@ -5482,6 +5518,8 @@ void wpe__script_api_register(lua_State* L) {
     wpe__script_nav_register(L);
     lua_pushnumber(L, WPE_LIGHT_DIRECTIONAL);
     lua_setfield(L, -2, "LIGHT_DIRECTIONAL");
+    lua_pushnumber(L, WPE_POSTFX_MAX_EFFECTS);
+    lua_setfield(L, -2, "MAX_POSTFX");
     lua_pushnumber(L, WPE_LIGHT_POINT);
     lua_setfield(L, -2, "LIGHT_POINT");
     lua_pushnumber(L, WPE_LIGHT_SPOT);

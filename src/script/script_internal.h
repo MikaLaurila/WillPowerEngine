@@ -172,6 +172,7 @@ struct WPE_ScriptHost {
     uint32_t tween_count;
     uint32_t tween_capacity;
     uint32_t next_tween_id;
+    uint32_t next_postfx_id; /* Post effects' ids (WPE_PostFxConfig.script_id), never reused. */
 
     /* The script instance whose code runs now (timers it makes belong to it); LUA_NOREF/NULL outside. */
     int current_instance;

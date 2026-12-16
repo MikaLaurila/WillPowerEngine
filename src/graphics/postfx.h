@@ -441,6 +441,8 @@ typedef struct WPE_PostFxConfig {
     WPE_HeatHazeParams heat_haze;
     WPE_SunRaysParams sun_rays;
     WPE_LensFlareParams lens_flare;
+    uint32_t script_id; /* Scripts' handle for it (wpe.add_postfx), given when they first see it; 0 = none
+                           yet. Not saved. */
 } WPE_PostFxConfig;
 
 /** A parameter of an effect kind: its name (in scene files and scripts), where it lives in a

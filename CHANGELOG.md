@@ -5,6 +5,13 @@ All notable changes to WillPowerEngine are recorded here. Backward-incompatible 
 ## [Unreleased]
 
 ### Added
+- Post effects have stable ids: `wpe.add_postfx` returns one (a number over 1000, so it can't be taken for a
+  position), `wpe.get_postfx()` lists each effect's `id`, and `wpe.set_postfx`/`remove_postfx` take it
+  besides a position or a name. Removing an earlier effect no longer makes a kept handle point at the wrong
+  one, and a removed effect's (or an earlier scene's) id raises instead of changing another effect.
+  `wpe.postfx_room()` tells how many more fit and `wpe.MAX_POSTFX` is the limit (8).
+  **BREAKING** only for scripts that used `add_postfx`'s result as a position (`wpe.get_postfx()[i]`): find
+  the effect by its `id` instead. Scripts that only pass it back to `set_postfx`/`remove_postfx` work as before.
 - Render interpolation: what the fixed steps move (scripts' `on_fixed_update`, physics, characters,
   navigation agents) is drawn between its poses before and after the frame's last step, so motion is smooth
   at any display rate instead of stepping (on a 144 Hz display a hero running at 60 steps a second moved on
