@@ -152,4 +152,7 @@ run is right: refresh the skill.
 - Agents need a reachable destination: a point on a crate's top is usually its own island (they walk as
   near as they can and report `on_nav_failed`).
 - Doorways narrower than about 2 x `agent_radius` + `cell_size` (1.05 m by default) close in the nav grid.
-- The fixed step runs at the project's `fixed_rate`; movement belongs in `on_fixed_update`.
+- The fixed step runs at the project's `fixed_rate`; movement belongs in `on_fixed_update`. The engine draws
+  what the steps move between its last two poses (render interpolation), so it stays smooth at any display
+  rate, and `on_update` sees those drawn poses: follow cameras go in `on_update`. After a teleport (a
+  respawn, a warp), call `wpe.skip_interpolation(entity)` so it doesn't slide there over a frame.

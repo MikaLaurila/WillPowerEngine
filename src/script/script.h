@@ -201,6 +201,11 @@ typedef struct WPE_ScriptApp {
      * and returns its entries (borrowed until the next frame) through out_entries. */
     void (*show_profiler)(void* user_data, bool shown);
     uint32_t (*profile)(void* user_data, const WPE_ProfileEntry** out_entries);
+    /* Render interpolation (wpe.set_interpolation, wpe.get_interpolation, wpe.skip_interpolation): on or off,
+     * and an entity whose moves in the coming fixed steps show at once (a teleport). */
+    void (*set_interpolation)(void* user_data, bool on);
+    bool (*get_interpolation)(void* user_data);
+    void (*skip_interpolation)(void* user_data, WPE_Entity entity);
     WPE_ScriptNet net; /* Multiplayer (wpe.net_*). */
 } WPE_ScriptApp;
 

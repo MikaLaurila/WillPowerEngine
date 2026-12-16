@@ -5,6 +5,15 @@ All notable changes to WillPowerEngine are recorded here. Backward-incompatible 
 ## [Unreleased]
 
 ### Added
+- Render interpolation: what the fixed steps move (scripts' `on_fixed_update`, physics, characters,
+  navigation agents) is drawn between its poses before and after the frame's last step, so motion is smooth
+  at any display rate instead of stepping (on a 144 Hz display a hero running at 60 steps a second moved on
+  one frame in two or three; slow motion stepped too). On by default (`"simulation": {"interpolate": true}`
+  in project.json); `on_update` sees the drawn poses, so following cameras glide with their targets, while
+  fixed steps, physics and everything between frames see the simulated ones. Teleports show at once (moves
+  over 100 m/s, turns over 90 degrees, new parents, or `wpe.skip_interpolation(entity)`). Also
+  `wpe.set_interpolation`/`get_interpolation`, `wpe_engine_set_interpolation()` and
+  `wpe_runtime --no-interpolation` to compare.
 - Input replays and recordings: `wpe_runtime --input <file>` plays an input file into the run (keys, pad
   buttons and sticks, text, the mouse; at frames or times; taps, holds, presses), `--record-input <file>`
   writes the run's input as one (docs/runtime.md#input-replays, `engine/input_replay.h`,

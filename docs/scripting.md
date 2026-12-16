@@ -278,6 +278,28 @@ wpe.shake(wpe.get_camera(), { amplitude = 0.06, rotation = 0.8, duration = 0.3, 
 wpe.slow_motion(0.35, 1.2, 0.4) -- 35% speed for 1.2 s, the last 0.4 s easing back
 ```
 
+### Smooth motion: render interpolation
+
+The simulation runs in fixed steps (`fixed_rate` in project.json, 60 a second by default), but frames come at the display's pace: a 144 Hz monitor gets one step every two or three frames, and even at 60 Hz some frames run no step and the next two. Drawn where the steps leave it, anything moved in `on_fixed_update` (or by physics, a character controller, a navigation agent) would stutter. So the engine draws each of those things between where it was before the frame's last step and where that step put it, by how far the clock is into the next step. Motion is then as smooth as the display allows, at the cost of being shown up to one step (1/60 s) late.
+
+- **What you see where:** from the end of the frame's fixed steps until the frame is drawn, moved entities stand at their drawn (blended) poses. So `on_update`, animation and effects see what the player sees: a camera following the hero in `on_update` (`wpe.get_world_position(hero)`) moves smoothly with it. `on_fixed_update`, physics and anything between frames always see the simulated poses.
+- **Writing in `on_update`:** a position, rotation or scale a script sets in `on_update` on such an entity is kept as written (the entity simply isn't blended until its next fixed move).
+- **Teleports** show at once: moves faster than 100 m/s or turns over 90 degrees in one step, a new parent, a mirrored scale, and entities passed to `wpe.skip_interpolation` in the step that moved them (a respawn near the checkpoint, a short warp).
+- Turn it off for a whole project with `"simulation": {"interpolate": false}`, from a script with `wpe.set_interpolation(false)`, or for one run with `wpe_runtime --no-interpolation` (to compare).
+
+| Function | Description |
+|---|---|
+| `wpe.skip_interpolation(entity)` | Its moves in the coming fixed steps show at once instead of blended: call it when teleporting it (a respawn, a door to another place). |
+| `wpe.set_interpolation(on)` | Turns render interpolation on or off (the project's `interpolate`, on by default). |
+| `wpe.get_interpolation() -> bool` | Whether it is on. |
+
+```lua
+function Player:respawn()
+	wpe.set_position(self.entity, self.checkpoint)
+	wpe.skip_interpolation(self.entity) -- at the checkpoint at once, however near it was
+end
+```
+
 ### Messages between scripts
 
 | Function | Description |

@@ -439,6 +439,29 @@ WPE_EngineStats wpe_engine_stats(const WPE_Engine* engine);
 /* ---- Profiler ------------------------------------------------------------------------------------- */
 
 /**
+ * Turns render interpolation on or off (the project's simulation.interpolate at start). While on, entities
+ * the fixed steps move (scripts' on_fixed_update, physics, characters, navigation agents) are drawn between
+ * their poses before and after the frame's last step, by how far the clock is into the next one, so motion
+ * stays smooth whatever the display's rate. They are seen there from the end of the steps to the end of the
+ * frame (on_update, animation, effects, the render); between frames every pose is the simulated one. Moves
+ * that are jumps (see engine/interpolation.h) and entities given to wpe_engine_skip_interpolation show at
+ * once.
+ *
+ * @thread_safety Main thread only
+ */
+void wpe_engine_set_interpolation(WPE_Engine* engine, bool interpolate);
+bool wpe_engine_interpolation(const WPE_Engine* engine);
+
+/**
+ * The entity's moves in the coming fixed steps show at once instead of blended: call it when teleporting
+ * something (a respawn, a door to another place). Moves further than 100 m/s or turns over 90 degrees in a
+ * step count as teleports anyway.
+ *
+ * @thread_safety Main thread only
+ */
+void wpe_engine_skip_interpolation(WPE_Engine* engine, WPE_Entity entity);
+
+/**
  * Turns the profiler on or off (off by default). While on, every frame adds up the time of the engine's
  * stages (input, network, ui, scripts (fixed), navigation, physics, scripts (update), animation, effects,
  * transforms, audio, render, post effects, overlay, present, scene loads and other: the rest of the frame),

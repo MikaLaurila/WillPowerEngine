@@ -19,6 +19,7 @@
  *     --debug-physics       draw collider wireframes
  *     --debug-nav           draw the navigation grid's walkable area (navigation/navigation.h)
  *     --profile             show the profiler: the engine's stages and the costliest scripts as bars
+ *     --no-interpolation    draw what the fixed steps move where the last step left it (to compare)
  *     --input <file>        play this input file into the run: keys, pad buttons and sticks, text, the
  *                           mouse, at given frames or times (docs/runtime.md#input-replays)
  *     --record-input <file> write the run's input as such a file when it ends
@@ -58,6 +59,7 @@ typedef struct Options {
     bool debug_physics;
     bool debug_nav;
     bool profile;
+    bool no_interpolation;
 } Options;
 
 static int usage(void) {
@@ -65,7 +67,7 @@ static int usage(void) {
             "usage: wpe_runtime [--project <dir> | --pak <archive>] [--scene <path>] [--watch] [--mute]\n"
             "                   [--headless] [--frames <n>] [--fixed-dt <seconds>] [--max-fps <n>]\n"
             "                   [--screenshot <png>] [--workers <n>] [--save-dir <dir>]\n"
-            "                   [--debug-physics] [--debug-nav] [--profile]\n"
+            "                   [--debug-physics] [--debug-nav] [--profile] [--no-interpolation]\n"
             "                   [--input <file>] [--record-input <file>]\n"
             "                   [--host [port] | --connect <address[:port]>] [--name <player>] [--local]\n"
             "                   [--net-sim latency=<ms>,jitter=<ms>,loss=<percent>] [--net-stats]\n");
@@ -139,6 +141,8 @@ static bool parse_options(int argc, char** argv, Options* o) {
             o->debug_nav = true;
         } else if (strcmp(arg, "--profile") == 0) {
             o->profile = true;
+        } else if (strcmp(arg, "--no-interpolation") == 0) {
+            o->no_interpolation = true;
         } else if (value && strcmp(arg, "--connect") == 0) {
             o->net.join = argv[++i];
         } else if (value && strcmp(arg, "--name") == 0) {
@@ -243,6 +247,7 @@ int main(int argc, char** argv) {
         debug.navigation = o.debug_nav;
         debug.profiler = o.profile;
         wpe_engine_set_debug_draw(engine, &debug);
+        if (o.no_interpolation) wpe_engine_set_interpolation(engine, false);
         if (o.host || o.net.join) result = wpe_engine_net_start(engine, &o.net);
     }
     if (result == WPE_RESULT_OK) {

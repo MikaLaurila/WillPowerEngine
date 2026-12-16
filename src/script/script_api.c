@@ -2650,6 +2650,29 @@ static int wpe__api_show_profiler(lua_State* L) {
     return 0;
 }
 
+static int wpe__api_set_interpolation(lua_State* L) {
+    const bool on = luaL_checkboolean(L, 1);
+    const WPE_ScriptApp* app =
+        wpe__app(L, wpe__script_host_from(L)->app.set_interpolation != NULL, "set_interpolation");
+    app->set_interpolation(app->user_data, on);
+    return 0;
+}
+
+static int wpe__api_get_interpolation(lua_State* L) {
+    const WPE_ScriptApp* app =
+        wpe__app(L, wpe__script_host_from(L)->app.get_interpolation != NULL, "get_interpolation");
+    lua_pushboolean(L, app->get_interpolation(app->user_data));
+    return 1;
+}
+
+static int wpe__api_skip_interpolation(lua_State* L) {
+    const WPE_Entity entity = wpe__check_entity(L, 1);
+    const WPE_ScriptApp* app =
+        wpe__app(L, wpe__script_host_from(L)->app.skip_interpolation != NULL, "skip_interpolation");
+    app->skip_interpolation(app->user_data, entity);
+    return 0;
+}
+
 static int wpe__api_get_profile(lua_State* L) {
     const WPE_ScriptApp* app = wpe__app(L, wpe__script_host_from(L)->app.profile != NULL, "get_profile");
     const WPE_ProfileEntry* entries = NULL;
@@ -5344,6 +5367,9 @@ static const luaL_Reg wpe__api[] = {
     {"profile_begin", wpe__api_profile_begin},
     {"profile_end", wpe__api_profile_end},
     {"show_profiler", wpe__api_show_profiler},
+    {"set_interpolation", wpe__api_set_interpolation},
+    {"get_interpolation", wpe__api_get_interpolation},
+    {"skip_interpolation", wpe__api_skip_interpolation},
     {"get_profile", wpe__api_get_profile},
     {"input_actions", wpe__api_input_actions},
     {"get_bindings", wpe__api_get_bindings},

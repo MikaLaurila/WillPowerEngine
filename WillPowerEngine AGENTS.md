@@ -407,10 +407,11 @@ Implemented in `src/engine/`. Docs: `docs/scenes.md` and `docs/runtime.md`.
 - `WPE_Engine` is the integration layer, used by the runtime and later the editor. It owns every subsystem, reads `project.json`, loads scenes and runs the frame:
   1. Input, then the UI's focus and clicks (scripts' `on_click`).
   2. Fixed steps (scripts, physics, collision callbacks).
-  3. Scripts' update, animation, transforms and audio.
-  4. Scene rendering, then the scene's post-processing, then debug lines, the UI and the scripts' 2D drawing on top.
-  5. Present.
-  6. Scene switches and quits requested by scripts are applied.
+  3. Render interpolation puts what the last fixed step moved between its poses before and after it.
+  4. Scripts' update, animation, transforms and audio.
+  5. Scene rendering, then the scene's post-processing, then debug lines, the UI and the scripts' 2D drawing on top.
+  6. Present; the simulated poses go back.
+  7. Scene switches and quits requested by scripts are applied.
 - Scenes are JSON documents:
   - Entities are referenced by file-local ids; assets by path; angles are in degrees.
   - Loading is strict (unknown keys are errors with line numbers) and atomic (a failed load removes everything it created).
@@ -418,6 +419,7 @@ Implemented in `src/engine/`. Docs: `docs/scenes.md` and `docs/runtime.md`.
   - Game components plug in through `WPE_ComponentSerializer`.
   - The `"instance"` shorthand places a whole model; saving writes it out expanded. TODO(agent): keep prefab instances as references once the editor needs it.
 - Script components save their path and properties: fields set through `wpe_script_set_property()`, saved with their current values.
+- **Render interpolation** (`engine/interpolation.{h,c}`, private; on by default, `simulation.interpolate`). Frames come at the display's pace and fixed steps at the simulation's, so things moved by the steps are drawn between their local poses before and after the frame's last step, by `wpe_fixed_step_alpha`. It works on local TRS through a snapshot taken before the last step (by entity index), so it covers scripts, physics, characters and agents alike with no per-system code, and children follow their parents. The blended poses are live from the end of the steps to the end of the frame, so `on_update` (a following camera) sees what is drawn; the simulated ones are restored after the render (shakes come off and go back on around it), so physics, the next steps and anything between frames never see a blended pose. A part a script writes in `on_update` wins. Jumps (over 100 m/s, turns over 90 degrees, a new parent, a mirrored scale) and `wpe.skip_interpolation` show at once.
 - **Profiler.** The frame laps its stages in order (input, network, ui, scripts (fixed), navigation, physics, scripts (update), animation, effects, transforms, audio, render, post effects, overlay, present, scene loads; "other" is the rest), always, at the cost of a clock read per lap. While profiling is on, the script host also times each script file exclusively (a call into another script counts for that one) and the scripts' sections (`wpe.profile_begin/end`), and the engine keeps smoothed averages and recent peaks (`wpe_engine_profile`, the `--profile` overlay, the editor's Performance panel, `wpe.get_profile`).
 - **The Claude skill in projects.** New projects get the `willpowerengine` skill and the docs it links to, embedded at build time and stamped with the engine version and a content hash (`skill_id`), so a project's copy always describes the engine that made it; `--update-skill` / `update_skill` refresh it after an engine update.
 - Export appends a `.pak` of the project to `wpe_runtime`, producing one self-contained executable. The runtime links its compiler runtimes statically and, on Windows, is a GUI program that attaches to a parent console.

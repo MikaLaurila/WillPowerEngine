@@ -811,6 +811,100 @@ static void test_engine_hit_stop_and_shake(void) {
     wpe_engine_destroy(engine);
 }
 
+/* Render interpolation: at 8 steps a second and 32 frames, what the steps move is seen (by on_update and the
+ * render) a quarter step further each frame, jumps and skipped moves show at once, a script's own write in
+ * on_update wins, and between frames every pose is the simulated one. */
+static void test_engine_render_interpolation(void) {
+    WPE_TEST_ASSERT_OK(wpe_directory_create(ROOT "/interp/scenes"));
+    WPE_TEST_ASSERT_OK(wpe_directory_create(ROOT "/interp/scripts"));
+    write_text(ROOT "/interp/project.json",
+               "{\"format\": \"wpe.project\", \"version\": 1, \"name\": \"Interp\", \"start_scene\": "
+               "\"scenes/main.scene\", \"display\": {\"width\": 32, \"height\": 24},\n"
+               " \"simulation\": {\"fixed_rate\": 8}}\n");
+    write_text(ROOT "/interp/scenes/main.scene",
+               "{\"format\": \"wpe.scene\", \"version\": 1, \"entities\": [\n"
+               " {\"id\": 1, \"name\": \"mover\", \"transform\": {}, \"script\": {\"path\": "
+               "\"scripts/mover.luau\"}},\n"
+               " {\"id\": 2, \"name\": \"tip\", \"parent\": 1, \"transform\": {\"position\": [0, 1, 0]}},\n"
+               " {\"id\": 3, \"name\": \"pushed\", \"transform\": {}},\n"
+               " {\"id\": 4, \"name\": \"watcher\", \"script\": {\"path\": \"scripts/watcher.luau\"}}]}\n");
+    /* Steps 1..7 put the mover at 1, 2, 3, 1000 (a jump), 1001, 1003 (skipped), 1004. */
+    write_text(ROOT "/interp/scripts/mover.luau",
+               "local S = {}\n"
+               "function S:on_start() self.steps = 0; self.pushed = wpe.find('pushed') end\n"
+               "function S:on_fixed_update(dt)\n"
+               "  self.steps += 1\n"
+               "  local x = wpe.get_position(self.entity).x\n"
+               "  if self.steps == 4 then x = 1000\n"
+               "  elseif self.steps == 6 then x += 2; wpe.skip_interpolation(self.entity)\n"
+               "  else x += 1 end\n"
+               "  wpe.set_position(self.entity, vector.create(x, 0, 0))\n"
+               "  local p = wpe.get_position(self.pushed)\n"
+               "  wpe.set_position(self.pushed, p + vector.create(0, 1, 0))\n"
+               "end\n"
+               "return S\n");
+    write_text(
+        ROOT "/interp/scripts/watcher.luau",
+        "local S = {}\n"
+        "function S:on_start() self.seen = {}; self.frames = 0 end\n"
+        "function S:on_update(dt)\n"
+        "  self.frames += 1\n"
+        "  local mover, tip = wpe.find('mover'), wpe.find('tip')\n"
+        "  local x = wpe.get_position(mover).x\n"
+        "  assert(wpe.get_world_position(tip).x == x) -- children follow\n"
+        "  table.insert(self.seen, string.format('%g', x))\n"
+        "  -- frame 6 sees the pushed one at 0.5 and writes 50: kept, not put back to 1\n"
+        "  if self.frames == 6 then wpe.set_position(wpe.find('pushed'), vector.create(0, 50, 0)) end\n"
+        "end\n"
+        "return S\n");
+    WPE_Engine* engine = NULL;
+    WPE_TEST_ASSERT_OK(wpe_engine_create(
+        &(WPE_EngineDesc){
+            .project_dir = ROOT "/interp", .embedded = true, .no_audio_device = true, .workers = 1},
+        &engine));
+    WPE_TEST_ASSERT(wpe_engine_interpolation(engine));
+    WPE_Ecs* ecs = wpe_engine_ecs(engine);
+    WPE_Entity mover = WPE_ENTITY_NULL, pushed = WPE_ENTITY_NULL;
+    WPE_EcsIter it = wpe_ecs_query(ecs, (WPE_EcsQuery){.all = WPE_ECS_MASK(WPE_COMP_NAME)});
+    while (wpe_ecs_iter_next(&it)) {
+        const char* name = wpe_scene_get_name(ecs, it.entity);
+        if (strcmp(name, "mover") == 0) mover = it.entity;
+        if (strcmp(name, "pushed") == 0) pushed = it.entity;
+    }
+    WPE_TEST_ASSERT(mover != WPE_ENTITY_NULL && pushed != WPE_ENTITY_NULL);
+    const float simulated[] = {0, 1, 2, 3, 1000, 1001, 1003, 1004};
+    for (uint32_t frame = 1; frame <= 28; ++frame) {
+        WPE_TEST_ASSERT_OK(wpe_engine_frame(engine, 0.03125));
+        /* Between frames: the simulated pose, world matrix included. */
+        const WPE_Transform* t = wpe_ecs_get_component(ecs, mover, WPE_COMP_TRANSFORM);
+        WPE_TEST_ASSERT_NEAR(simulated[frame / 4], t->position.x, 0.0);
+        WPE_TEST_ASSERT_NEAR(simulated[frame / 4], t->world.m[3][0], 0.0);
+    }
+    WPE_TEST_ASSERT_EQ_UINT(0, wpe_script_host_stats(wpe_engine_scripts(engine)).errors);
+    /* 1000 shows at once (a jump), as does 1003 (skipped); the other steps are blended. */
+    WPE_TEST_ASSERT_OK(wpe_script_host_run(
+        wpe_engine_scripts(engine), "check",
+        "local seen = table.concat(wpe.get_script(wpe.find('watcher')).seen, ' ')\n"
+        "assert(seen == '0 0 0 0 0.25 0.5 0.75 1 1.25 1.5 1.75 2 2.25 2.5 2.75 1000 1000 1000 1000 1000 '\n"
+        "  .. '1000.25 1000.5 1000.75 1003 1003 1003 1003 1003', seen)\n"));
+    /* The pushed one: 50 written in frame 6, then six more steps. */
+    WPE_TEST_ASSERT_NEAR(
+        56.0, ((const WPE_Transform*)wpe_ecs_get_component(ecs, pushed, WPE_COMP_TRANSFORM))->position.y,
+        0.0);
+    /* Off: drawn where the steps leave things. */
+    wpe_engine_set_interpolation(engine, false);
+    WPE_TEST_ASSERT_OK(wpe_engine_frame(engine, 0.03125));
+    WPE_TEST_ASSERT_OK(wpe_engine_frame(engine, 0.03125));
+    WPE_TEST_ASSERT_OK(
+        wpe_script_host_run(wpe_engine_scripts(engine), "check",
+                            "local s = wpe.get_script(wpe.find('watcher'))\n"
+                            "assert(s.seen[#s.seen] == '1004' and s.seen[#s.seen - 1] == '1004')\n"
+                            "assert(not wpe.get_interpolation())\n"
+                            "wpe.set_interpolation(true); assert(wpe.get_interpolation())\n"));
+    WPE_TEST_ASSERT_EQ_UINT(0, wpe_script_host_stats(wpe_engine_scripts(engine)).errors);
+    wpe_engine_destroy(engine);
+}
+
 /* A fade between two scenes: the screen closes over 0.2 s, the next scene loads covered, then it opens. */
 static void test_engine_scene_transition(void) {
     WPE_TEST_ASSERT_OK(wpe_directory_create(ROOT "/fade/scenes"));
@@ -1696,6 +1790,6 @@ WPE_TEST_MAIN(
     WPE_TEST_CASE(test_engine_navigation_grid), WPE_TEST_CASE(test_engine_ui_clicks_reach_scripts),
     WPE_TEST_CASE(test_engine_split_screen_views), WPE_TEST_CASE(test_engine_player_bindings),
     WPE_TEST_CASE(test_engine_profiler), WPE_TEST_CASE(test_engine_projects_get_the_claude_skill),
-    WPE_TEST_CASE(test_engine_hit_stop_and_shake), WPE_TEST_CASE(test_engine_scene_transition),
-    WPE_TEST_CASE(test_engine_falls_back_to_the_builtin_font),
+    WPE_TEST_CASE(test_engine_hit_stop_and_shake), WPE_TEST_CASE(test_engine_render_interpolation),
+    WPE_TEST_CASE(test_engine_scene_transition), WPE_TEST_CASE(test_engine_falls_back_to_the_builtin_font),
     WPE_TEST_CASE(test_engine_creates_new_projects), WPE_TEST_CASE(test_engine_export_embeds_the_project))

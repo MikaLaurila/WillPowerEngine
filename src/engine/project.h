@@ -11,8 +11,8 @@
  *   "name": "My Game", "start_scene": "scenes/level1.scene", "font": "fonts/small.png",
  *   "display": {"width": 320, "height": 240, "scale": 3, "vsync": true, "resizable": true,
  *               "fullscreen": false, "scaling": "integer", "alt_enter": true},
- *   "simulation": {"fixed_rate": 60, "max_steps": 8}, "assets": {"max_texture_size": 256},
- *   "audio": {"master": 1, "effects": 1, "music": 0.8, "voice": 1, "ui": 1, "duck_volume": 0.35,
+ *   "simulation": {"fixed_rate": 60, "max_steps": 8, "interpolate": true}, "assets": {"max_texture_size":
+ * 256}, "audio": {"master": 1, "effects": 1, "music": 0.8, "voice": 1, "ui": 1, "duck_volume": 0.35,
  *             "duck_attack": 0.15, "duck_release": 0.6},
  *   "scripting": {"memory_limit_mb": 64, "time_limit_ms": 250},
  *   "prefabs": {"crate": "meshes/crate.prim", "figure": "meshes/RiggedFigure.glb"},
@@ -86,6 +86,8 @@ typedef struct WPE_ProjectSettings {
     WPE_WindowScaling scaling;          /* "integer" (default), "fit" or "stretch" (WPE_WindowScaling). */
     double fixed_rate;                  /* Simulation steps per second (1..1000). */
     uint32_t max_steps;                 /* Fixed steps per frame before the clock drops time (1..64). */
+    bool interpolate;                   /* Draw what the fixed steps move between its last two poses (default
+                                           true; "interpolate" in "simulation"). */
     uint32_t max_texture_size;          /* Model texture cap (0 = original size). */
     float volumes[WPE_AUDIO_BUS_COUNT]; /* Bus gains (master, effects, music, voice). */
     WPE_AudioDucking ducking;           /* "duck_volume", "duck_attack", "duck_release" in "audio". */

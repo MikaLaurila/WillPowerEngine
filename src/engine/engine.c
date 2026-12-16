@@ -10,6 +10,7 @@
 #include "core/fixed_step.h"
 #include "core/log.h"
 #include "engine/input_replay.h"
+#include "engine/interpolation.h"
 #include "engine/profiler.h"
 #include "engine/replication.h"
 #include "graphics/anim_states.h"
@@ -85,7 +86,10 @@ struct WPE_Engine {
     WPE_SceneEnvironment environment;
     WPE_Entity camera;
     WPE_FixedStep clock;
-    WPE_GameFeel feel;            /* Time scale (slow motion, hit-stop) and shakes. */
+    wpe__Interpolation
+        interp;        /* Render interpolation between the last two fixed steps (interpolation.h)... */
+    bool interpolate;  /* ...while on (the project's simulation.interpolate, wpe_engine_set_interpolation). */
+    WPE_GameFeel feel; /* Time scale (slow motion, hit-stop) and shakes. */
     char music[WPE_VFS_PATH_MAX]; /* Track started by the current scene ("" = none). */
     char pending_scene[WPE_VFS_PATH_MAX];
     /* A scene transition: closing toward `transition_scene`, then (after it loads) opening. Kind NONE: none.
@@ -517,6 +521,15 @@ static void wpe__app_show_profiler(void* user_data, bool shown) {
 static uint32_t wpe__app_profile(void* user_data, const WPE_ProfileEntry** out_entries) {
     return wpe_engine_profile(user_data, out_entries);
 }
+static void wpe__app_set_interpolation(void* user_data, bool on) {
+    wpe_engine_set_interpolation(user_data, on);
+}
+static bool wpe__app_get_interpolation(void* user_data) {
+    return wpe_engine_interpolation(user_data);
+}
+static void wpe__app_skip_interpolation(void* user_data, WPE_Entity entity) {
+    wpe_engine_skip_interpolation(user_data, entity);
+}
 
 static WPE_SceneContext wpe__context(const WPE_Engine* engine) {
     return (WPE_SceneContext){
@@ -689,7 +702,10 @@ static WPE_Result wpe__create_world(WPE_Engine* engine, const WPE_EngineDesc* de
                                    .get_display = wpe__app_get_display,
                                    .set_display = wpe__app_set_display,
                                    .show_profiler = wpe__app_show_profiler,
-                                   .profile = wpe__app_profile};
+                                   .profile = wpe__app_profile,
+                                   .set_interpolation = wpe__app_set_interpolation,
+                                   .get_interpolation = wpe__app_get_interpolation,
+                                   .skip_interpolation = wpe__app_skip_interpolation};
         WPE_ScriptApp with_net = app;
         wpe__fill_net_services(&with_net.net);
         result =
@@ -760,6 +776,7 @@ WPE_Result wpe_engine_create(const WPE_EngineDesc* desc, WPE_Engine** out_engine
     if (result == WPE_RESULT_OK) result = wpe__create_world(engine, desc);
     if (result == WPE_RESULT_OK) {
         wpe_fixed_step_init(&engine->clock, 1.0 / engine->project.fixed_rate, engine->project.max_steps);
+        engine->interpolate = engine->project.interpolate;
         const char* scene = desc->scene ? desc->scene : engine->project.start_scene;
         if (scene[0]) result = wpe_engine_load_scene(engine, scene);
     }
@@ -810,6 +827,7 @@ void wpe_engine_destroy(WPE_Engine* engine) {
     wpe_renderer_destroy(engine->renderer);
     wpe_jobs_destroy(engine->jobs);
     wpe_free(engine->audio_mix);
+    wpe__interp_free(&engine->interp);
     wpe_free(engine);
 }
 
@@ -835,9 +853,10 @@ static void wpe__apply_music(WPE_Engine* engine) {
 WPE_Result wpe_engine_load_scene_text(WPE_Engine* engine, const char* text, size_t size, const char* name) {
     if (!engine || !text) return WPE_RESULT_ERROR_NULL_ARG;
     if (!name) name = "scene";
-    engine->scene_path[0] = '\0';            /* wpe_engine_load_scene() sets it once a file has loaded. */
-    engine->scene_name[0] = '\0';            /* Set with it, or by wpe_engine_set_scene_name(). */
-    wpe_engine_invalidate_nav_grid(engine);  /* The next scene has its own level. */
+    engine->scene_path[0] = '\0';           /* wpe_engine_load_scene() sets it once a file has loaded. */
+    engine->scene_name[0] = '\0';           /* Set with it, or by wpe_engine_set_scene_name(). */
+    wpe_engine_invalidate_nav_grid(engine); /* The next scene has its own level. */
+    wpe__interp_clear(&engine->interp);
     wpe_input_stop_listening(engine->input); /* Whoever listened for a binding is gone. */
     WPE_InputSettings input_settings = wpe_input_settings(engine->input); /* (wpe.set_keyboard_player) */
     if (input_settings.keyboard_player != engine->project.input.keyboard_player) {
@@ -1473,6 +1492,11 @@ static WPE_Result wpe__simulate(WPE_Engine* engine, double real_dt) {
     const uint32_t steps = wpe_fixed_step_advance(&engine->clock, dt);
     engine->stats.physics_ms = 0.0;
     for (uint32_t s = 0; s < steps && result == WPE_RESULT_OK; ++s) {
+        /* Before the frame's last step: what it moves is drawn between there and where it ends up. */
+        if (engine->interpolate && s + 1 == steps) {
+            wpe__interp_snapshot(&engine->interp, engine->ecs);
+            wpe__profiler_lap(profiler, WPE__STAGE_TRANSFORMS);
+        }
         wpe_script_host_fixed_update(engine->scripts, (float)engine->clock.step);
         wpe__profiler_lap(profiler, WPE__STAGE_SCRIPTS_FIXED);
         /* Agents move (character agents through their controllers) before the step simulates them. */
@@ -1493,6 +1517,13 @@ static WPE_Result wpe__simulate(WPE_Engine* engine, double real_dt) {
         wpe__profiler_lap(profiler, WPE__STAGE_SCRIPTS_FIXED); /* The collision and arrival callbacks. */
     }
     engine->stats.fixed_steps = steps;
+    if (result == WPE_RESULT_OK && engine->interpolate) {
+        /* From here to the render, what the steps move is where it is drawn: scripts' updates (a camera
+         * following the hero), animation and effects see that too. wpe_engine_frame puts it back after. */
+        if (steps > 0) wpe__interp_collect(&engine->interp, engine->ecs, engine->clock.step);
+        wpe__interp_apply(&engine->interp, engine->ecs, (float)wpe_fixed_step_alpha(&engine->clock));
+        wpe__profiler_lap(profiler, WPE__STAGE_TRANSFORMS);
+    }
     if (result == WPE_RESULT_OK) result = wpe_script_host_update(engine->scripts, (float)dt);
     /* After on_update: scripts of a scene that just loaded have started and hear them too. */
     if (result == WPE_RESULT_OK) wpe__deliver_script_events(engine);
@@ -2024,6 +2055,16 @@ WPE_Result wpe_engine_frame(WPE_Engine* engine, double dt) {
     if (result == WPE_RESULT_OK && engine->simulating) result = wpe__mix_audio(engine, camera, dt);
     wpe__profiler_lap(profiler, WPE__STAGE_AUDIO);
     if (result == WPE_RESULT_OK) result = wpe__render(engine, engine->draw_scene ? camera : WPE_ENTITY_NULL);
+    /* The simulated poses back, so nothing between frames sees the blended ones. Shakes stay on between
+     * frames and remember the pose under them: off first, then on again over the simulated pose. */
+    if (engine->interp.entry_count > 0) {
+        wpe_game_feel_restore_shakes(&engine->feel, engine->ecs);
+        (void)wpe__interp_restore(&engine->interp, engine->ecs);
+        wpe_game_feel_apply_shakes(&engine->feel, engine->ecs, 0.0f);
+        const WPE_Result updated = wpe_scene_update_transforms(engine->ecs);
+        if (result == WPE_RESULT_OK) result = updated;
+        wpe__profiler_lap(profiler, WPE__STAGE_TRANSFORMS);
+    }
     if (engine->embedded) wpe_input_begin_frame(engine->input); /* Events for the next frame follow. */
     wpe__profiler_lap(profiler, WPE__STAGE_OTHER);
 
@@ -2055,6 +2096,7 @@ void wpe_engine_set_simulating(WPE_Engine* engine, bool simulating) {
     engine->simulating = simulating;
     if (!simulating) wpe_ui_edit(engine->ui, WPE_ENTITY_NULL); /* Edit mode doesn't type into the game. */
     wpe__apply_typing(engine);
+    wpe__interp_clear(&engine->interp); /* (Its poses are put back at every frame's end.) */
     if (simulating) {
         /* Start from a clean clock so the first frame does not catch up on the paused time. */
         wpe_fixed_step_init(&engine->clock, 1.0 / engine->project.fixed_rate, engine->project.max_steps);
@@ -2306,4 +2348,21 @@ WPE_EngineDebugDraw wpe_engine_debug_draw(const WPE_Engine* engine) {
 
 WPE_EngineStats wpe_engine_stats(const WPE_Engine* engine) {
     return engine ? engine->stats : (WPE_EngineStats){0};
+}
+
+void wpe_engine_set_interpolation(WPE_Engine* engine, bool interpolate) {
+    if (!wpe_check(engine != NULL)) return;
+    engine->interpolate = interpolate;
+    if (interpolate) return;
+    /* Mid-frame (a script's on_update), blended poses are out: put them back first. */
+    (void)wpe__interp_restore(&engine->interp, engine->ecs);
+    wpe__interp_clear(&engine->interp);
+}
+
+bool wpe_engine_interpolation(const WPE_Engine* engine) {
+    return engine && engine->interpolate;
+}
+
+void wpe_engine_skip_interpolation(WPE_Engine* engine, WPE_Entity entity) {
+    if (wpe_check(engine != NULL)) wpe__interp_skip(&engine->interp, entity);
 }

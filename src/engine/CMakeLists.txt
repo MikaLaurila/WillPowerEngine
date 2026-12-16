@@ -29,6 +29,7 @@ add_library(wpe_engine STATIC
     engine.c
     export.c
     input_replay.c
+    interpolation.c
     json_read.c
     new_project.c
     prefab.c

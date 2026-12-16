@@ -25,6 +25,7 @@ void wpe_project_settings_default(WPE_ProjectSettings* out) {
     out->scaling = WPE_WINDOW_SCALING_INTEGER;
     out->fixed_rate = 60.0;
     out->max_steps = 8;
+    out->interpolate = true;
     for (uint32_t i = 0; i < WPE_AUDIO_BUS_COUNT; ++i)
         out->volumes[i] = 1.0f;
     out->ducking = wpe_audio_ducking_default();
@@ -197,9 +198,11 @@ static bool wpe__parse_project(wpe__JsonReader* r, const WPE_JsonValue* root, WP
         return false;
     out->scaling = (WPE_WindowScaling)scaling;
     const WPE_JsonValue* simulation = wpe_json_get(root, "simulation");
-    if (simulation && (!WPE__JSON_CHECK_OBJECT(r, simulation, "simulation", "fixed_rate", "max_steps") ||
-                       !wpe__json_read_double(r, simulation, "fixed_rate", 1.0, 1000.0, &out->fixed_rate) ||
-                       !wpe__json_read_uint(r, simulation, "max_steps", 1, 64, &out->max_steps)))
+    if (simulation &&
+        (!WPE__JSON_CHECK_OBJECT(r, simulation, "simulation", "fixed_rate", "max_steps", "interpolate") ||
+         !wpe__json_read_double(r, simulation, "fixed_rate", 1.0, 1000.0, &out->fixed_rate) ||
+         !wpe__json_read_uint(r, simulation, "max_steps", 1, 64, &out->max_steps) ||
+         !wpe__json_read_bool(r, simulation, "interpolate", &out->interpolate)))
         return false;
     const WPE_JsonValue* assets = wpe_json_get(root, "assets");
     if (assets && (!WPE__JSON_CHECK_OBJECT(r, assets, "assets", "max_texture_size") ||
@@ -391,6 +394,7 @@ WPE_Result wpe_project_write(const WPE_ProjectSettings* s, WPE_JsonWriter* w) {
     wpe_json_write_key(w, "fixed_rate");
     wpe_json_write_double(w, s->fixed_rate);
     wpe__key_integer(w, "max_steps", s->max_steps);
+    wpe__key_bool(w, "interpolate", s->interpolate);
     wpe_json_write_object_end(w);
     wpe_json_write_key(w, "assets");
     wpe_json_write_object_begin(w);

@@ -979,6 +979,16 @@ function Tour:on_update(dt)
 		wpe.remove_anim_states(self.dancer)
 		assert(not pcall(wpe.anim_state, self.dancer))
 	end
+	-- Render interpolation: on by default; switched off and on again (between steps nothing changes), and a
+	-- skipped entity just shows its next moves at once.
+	if self.updates == 46 then
+		assert(wpe.get_interpolation())
+		wpe.set_interpolation(false)
+		assert(not wpe.get_interpolation())
+		wpe.set_interpolation(true)
+		wpe.skip_interpolation(self.entity)
+		assert(not pcall(wpe.skip_interpolation, "nobody"))
+	end
 	-- The profiler: shown (profiling) for a few frames, with this script's own section among its entries.
 	wpe.profile_begin("tour update")
 	if self.updates == 40 then
