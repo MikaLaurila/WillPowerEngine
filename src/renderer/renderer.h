@@ -60,12 +60,26 @@ WPE_Color wpe_color_from_vec4(WPE_Vec4 color);
 /** Unpacks a color to [0, 1] RGBA. */
 WPE_Vec4 wpe_color_to_vec4(WPE_Color color);
 
-/** Color and depth targets. Rows are tightly packed (stride == width). */
+/** Highest WPE_DrawDesc::post_layer. */
+#define WPE_MAX_POST_LAYER 7u
+
+/**
+ * Color and depth targets, plus two bytes per pixel for post-processing. Rows are tightly packed
+ * (stride == width).
+ *
+ * glow: how much the pixel shines (0..255 for 0..1), which bloom spreads into its neighbours. Fragment
+ * shaders write it (WPE_FragmentInput::glow) and it blends with the draw's blend mode, like color.
+ * layer: the WPE_DrawDesc::post_layer of what covers the pixel (opaque and dithered draws, and alpha-blended
+ * pixels at least half opaque), which effects can leave alone (WPE_PostEffect::skip_layers).
+ * Clearing the color clears both to 0.
+ */
 typedef struct WPE_Framebuffer {
     uint32_t width;
     uint32_t height;
     WPE_Color* color;
     float* depth;
+    uint8_t* glow;
+    uint8_t* layer;
 } WPE_Framebuffer;
 
 typedef enum WPE_CullMode {
@@ -151,6 +165,8 @@ typedef struct WPE_FragmentInput {
      */
     WPE_Vec2 uv_dx;
     WPE_Vec2 uv_dy;
+    /* Where the shader may write the pixel's glow (0..1, see WPE_Framebuffer): 0 when it doesn't. */
+    float* glow;
 } WPE_FragmentInput;
 
 /**
@@ -208,6 +224,8 @@ typedef struct WPE_DrawDesc {
      * origin top-left, clamped to the framebuffer) are written. An empty rectangle draws nothing. */
     bool scissor;
     uint32_t scissor_x, scissor_y, scissor_width, scissor_height;
+    /* The post layer it marks its pixels with (WPE_Framebuffer::layer), 0 (default) .. WPE_MAX_POST_LAYER. */
+    uint32_t post_layer;
 } WPE_DrawDesc;
 
 typedef struct WPE_ClearDesc {

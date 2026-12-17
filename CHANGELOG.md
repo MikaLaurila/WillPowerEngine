@@ -5,6 +5,18 @@ All notable changes to WillPowerEngine are recorded here. Backward-incompatible 
 ## [Unreleased]
 
 ### Added
+- Bloom: a `bloom` post effect (`threshold`, `intensity`, `radius_pixels`) makes what shines bleed light a
+  pixel or two into its surroundings. The renderer keeps a glow byte per pixel: emissive light writes it by its
+  brightness, and meshes, billboards, particles, trails, marks and slashes take a `glow` (scene key,
+  `wpe.set_glow(entity, amount)` over a subtree). With `threshold` below 1, every pixel brighter than it
+  blooms too. Fog hides glow with the light.
+- Selective post-processing: everything drawn marks its pixels with a post layer (`post_layer` 0..7, scene key,
+  `wpe.set_post_layer`), and every effect takes `skip_layers`, a mask of layers whose pixels keep what they were
+  before it, so a heat haze or a blur can leave the hero and enemies crisp. `skip_layers`, `glow` and
+  `post_layer` are written to scene files only when set (the editor's inspector shows them always).
+- Renderer: `WPE_Framebuffer.glow`/`.layer`, `WPE_FragmentInput.glow` (shaders write a pixel's glow),
+  `WPE_DrawDesc.post_layer`; post effects read them through `WPE_PostContext.glow`/`.layer`, and
+  `WPE_PostEffect.skip_layers` masks any effect.
 - Post effects have stable ids: `wpe.add_postfx` returns one (a number over 1000, so it can't be taken for a
   position), `wpe.get_postfx()` lists each effect's `id`, and `wpe.set_postfx`/`remove_postfx` take it
   besides a position or a name. Removing an earlier effect no longer makes a kept handle point at the wrong

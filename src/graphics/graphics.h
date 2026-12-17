@@ -90,6 +90,12 @@ typedef struct WPE_MeshRenderer {
      * on another surface (snow or puddles on a road, a decal) wins against it instead of flickering, even
      * with vertex snapping. 1..2 is usually enough. */
     float depth_bias;
+    /* Post-processing looks (also scripts: wpe.set_glow / set_post_layer): glow 0 (default) .. 1 shines the
+     * whole mesh for a bloom effect (emissive light glows anyway, by its brightness); post_layer 0 (default)
+     * .. WPE_MAX_POST_LAYER, which effects with that layer in their skip_layers leave alone (a crisp hero).
+     */
+    float glow;
+    uint32_t post_layer;
     /* Set by game code (scripts: wpe.set_overlay / set_transparency), not saved in scene files; zero is off.
      * overlay: a color (rgb, 0..1) laid over the shaded result by its `w` (0 none, 1 the color alone): hit
      * flashes, afterimages. transparency: 0 opaque .. 1 invisible; above 0 the mesh blends like a blended
@@ -213,6 +219,11 @@ typedef struct WPE_Billboard {
      * surface (a pool of light on the road) wins depth ties against it, and against layers on it that have a
      * smaller bias of their own. */
     float depth_bias;
+    /* Post-processing looks (also scripts: wpe.set_glow / set_post_layer): glow 0 (default) .. 1, how much it
+     * shines for a bloom effect; post_layer 0 (default) .. WPE_MAX_POST_LAYER, which effects with that layer
+     * in their skip_layers leave alone. */
+    float glow;
+    uint32_t post_layer;
 } WPE_Billboard;
 
 /** @return A white, unlit, visible 1x1 screen-aligned cutout billboard centered on its entity, without an
@@ -327,6 +338,11 @@ typedef struct WPE_ParticleEmitter {
      * more motion, spin or flip; drawn lower, lying on the ground) for the rest of their life. */
     bool land;
     float land_y;
+    /* Post-processing looks (also scripts: wpe.set_glow / set_post_layer): glow 0 (default) .. 1, how much it
+     * shines for a bloom effect; post_layer 0 (default) .. WPE_MAX_POST_LAYER, which effects with that layer
+     * in their skip_layers leave alone. */
+    float glow;
+    uint32_t post_layer;
     /* Runtime state (read-only; reset by the add hook, freed by the remove hook). */
     WPE_Particle* particles;
     uint32_t count, capacity;
@@ -405,6 +421,11 @@ typedef struct WPE_Trail {
     uint32_t smoothing; /* Curve segments between samples (1..8; 1 = straight). */
     WPE_BillboardBlend blend;
     bool visible;
+    /* Post-processing looks (also scripts: wpe.set_glow / set_post_layer): glow 0 (default) .. 1, how much it
+     * shines for a bloom effect; post_layer 0 (default) .. WPE_MAX_POST_LAYER, which effects with that layer
+     * in their skip_layers leave alone. */
+    float glow;
+    uint32_t post_layer;
     /* Runtime state (read-only; reset by the add hook). Newest first. */
     WPE_TrailSample samples[WPE_TRAIL_MAX_SAMPLES];
     uint32_t sample_count;
@@ -458,6 +479,11 @@ typedef struct WPE_Marks {
     uint32_t capacity; /* Samples kept at most (1..WPE_MARKS_MAX_CAPACITY). */
     WPE_BillboardBlend blend;
     bool visible;
+    /* Post-processing looks (also scripts: wpe.set_glow / set_post_layer): glow 0 (default) .. 1, how much it
+     * shines for a bloom effect; post_layer 0 (default) .. WPE_MAX_POST_LAYER, which effects with that layer
+     * in their skip_layers leave alone. */
+    float glow;
+    uint32_t post_layer;
     /* Runtime state (read-only; reset by the add hook, freed by the remove hook): a ring, oldest first. */
     WPE_MarkSample* samples;
     uint32_t first, count, allocated;
@@ -501,6 +527,11 @@ typedef struct WPE_Slash {
     WPE_Entity head;   /* Optional: a child of the entity moved to the head as it sweeps (sparks, a light). */
     bool even;         /* Sweep at an even speed along the curve (else at the curve parameter's pace). */
     bool visible;
+    /* Post-processing looks (also scripts: wpe.set_glow / set_post_layer): glow 0 (default) .. 1, how much it
+     * shines for a bloom effect; post_layer 0 (default) .. WPE_MAX_POST_LAYER, which effects with that layer
+     * in their skip_layers leave alone. */
+    float glow;
+    uint32_t post_layer;
     bool playing;             /* Sweeping; it stops (and disappears) at the end. */
     float time;               /* Seconds into the sweep. */
     float distortion;         /* Pixels the screen around the visible piece is pushed across it (0: none). */

@@ -3,6 +3,7 @@
 
 #include <math.h>
 #include <stdio.h>
+#include <string.h>
 
 #include "assets/procedural.h"
 #include "graphics/graphics.h"
@@ -900,6 +901,69 @@ static void test_lighting_postfx_grayscale(void) {
     wpe_postfx_destroy(chain);
 }
 
+/* Bloom: a glowing pixel bleeds light into its neighbourhood, as far as the radius; bright pixels that
+ * don't glow bloom only below the threshold. */
+static void test_lighting_postfx_bloom(void) {
+    WPE_PostChain* chain = NULL;
+    WPE_TEST_ASSERT_OK(wpe_postfx_create(&chain));
+    const uint32_t lit = (S / 2) * S + S / 4, dark = (S / 2) * S + 3 * S / 4; /* Two white pixels. */
+    WPE_BloomParams params = {.threshold = 1.0f, .intensity = 2.0f, .radius_pixels = 2.0f};
+    const WPE_PostEffect effect = wpe_postfx_bloom(&params);
+    for (int round = 0; round < 2; ++round) {
+        WPE_Renderer* r = filled_renderer(0xFF000000u);
+        WPE_Framebuffer* fb = wpe_renderer_framebuffer_for_write(r);
+        fb->color[lit] = fb->color[dark] = 0xFFFFFFFFu;
+        fb->glow[lit] = 255;
+        if (round == 1) params.threshold = 0.5f;
+        WPE_TEST_ASSERT_OK(wpe_postfx_apply(chain, r, &effect, 1, &k_post_camera));
+        const WPE_Color* c = wpe_renderer_framebuffer(r)->color;
+        WPE_TEST_ASSERT_EQ_UINT(0xFFFFFFFFu, c[lit]);
+        WPE_TEST_ASSERT((c[lit + 1] & 0xFFu) > 40 && (c[lit - S] & 0xFFu) > 40); /* Next to it... */
+        WPE_TEST_ASSERT((c[lit + 2] & 0xFFu) > 0 && (c[lit + 2] & 0xFFu) < (c[lit + 1] & 0xFFu)); /* less */
+        WPE_TEST_ASSERT_EQ_UINT(0xFF000000u, c[lit + 6]); /* ...and none further out. */
+        WPE_TEST_ASSERT_EQ_UINT(0xFF000000u, c[lit + 6 * S]);
+        /* (Gray: the light keeps the pixel's color.) */
+        WPE_TEST_ASSERT(((c[lit + 1] >> 16) & 0xFFu) == (c[lit + 1] & 0xFFu));
+        if (round == 0) {
+            WPE_TEST_ASSERT_EQ_UINT(0xFF000000u, c[dark + 1]); /* Bright, but not glowing. */
+        } else {
+            WPE_TEST_ASSERT((c[dark + 1] & 0xFFu) > 40); /* Over the threshold. */
+        }
+        wpe_renderer_destroy(r);
+    }
+    wpe_postfx_destroy(chain);
+}
+
+/* skip_layers: pixels of skipped post layers keep what they were before the effect, one pass or several. */
+static void test_lighting_postfx_skip_layers(void) {
+    WPE_PostChain* chain = NULL;
+    WPE_TEST_ASSERT_OK(wpe_postfx_create(&chain));
+    WPE_ColorAdjustParams brighter = {.brightness = 0.5f, .contrast = 1.0f, .saturation = 1.0f};
+    WPE_BloomParams bloom = {.threshold = 0.0f, .intensity = 1.0f, .radius_pixels = 2.0f};
+    WPE_PostEffect effects[2] = {wpe_postfx_color_adjust(&brighter), wpe_postfx_bloom(&bloom)};
+    for (uint32_t e = 0; e < 2; ++e) {
+        WPE_Renderer* r = filled_renderer(wpe_color_rgba8(60, 60, 60, 255));
+        WPE_Framebuffer* fb = wpe_renderer_framebuffer_for_write(r);
+        for (uint32_t i = 0; i < S * S; ++i)
+            fb->layer[i] = (i % S) < S / 2 ? 1 : 0; /* The left half on layer 1. */
+        WPE_PostEffect effect = effects[e];
+        effect.skip_layers = 1u << 1;
+        WPE_TEST_ASSERT_OK(wpe_postfx_apply(chain, r, &effect, 1, &k_post_camera));
+        const WPE_Color* c = wpe_renderer_framebuffer(r)->color;
+        WPE_TEST_ASSERT_EQ_UINT(wpe_color_rgba8(60, 60, 60, 255), c[(S / 2) * S + 2]);
+        WPE_TEST_ASSERT((c[(S / 2) * S + S - 3] & 0xFFu) > 70);
+        wpe_renderer_destroy(r);
+    }
+    /* Configs carry it into their effect, and scene files and scripts know it as a common parameter. */
+    WPE_PostFxConfig config = wpe_postfx_config_default(WPE_POSTFX_VIGNETTE);
+    uint32_t count = 0;
+    const WPE_PostFxParam* common = wpe_postfx_common_params(&count);
+    WPE_TEST_ASSERT(count == 1 && strcmp(common[0].name, "skip_layers") == 0);
+    wpe_postfx_param_set(&config, &common[0], 6.0);
+    WPE_TEST_ASSERT_EQ_UINT(6, wpe_postfx_from_config(&config).skip_layers);
+    wpe_postfx_destroy(chain);
+}
+
 /* Cracks: the same seed gives the same lines, each crossing near the center; a fractional count grows the
  * newest; lines glow where they are and leave the rest alone; the image slides along them. */
 static void test_lighting_postfx_cracks(void) {
@@ -1090,7 +1154,7 @@ static void test_lighting_postfx_shatter(void) {
 static void test_lighting_postfx_configs(void) {
     WPE_PostFxKind kind;
     WPE_TEST_ASSERT(wpe_postfx_kind_from_name("shockwave", &kind) && kind == WPE_POSTFX_SHOCKWAVE);
-    WPE_TEST_ASSERT(!wpe_postfx_kind_from_name("bloom", &kind) && !wpe_postfx_kind_from_name(NULL, &kind));
+    WPE_TEST_ASSERT(!wpe_postfx_kind_from_name("sparkle", &kind) && !wpe_postfx_kind_from_name(NULL, &kind));
     for (uint32_t k = 0; k < WPE_POSTFX_KIND_COUNT; ++k) {
         WPE_TEST_ASSERT(wpe_postfx_kind_name((WPE_PostFxKind)k) != NULL);
         uint32_t count = 0;
@@ -1130,4 +1194,5 @@ WPE_TEST_MAIN(WPE_TEST_CASE(test_lighting_attenuation_shape),
               WPE_TEST_CASE(test_lighting_postfx_depth_of_field),
               WPE_TEST_CASE(test_lighting_postfx_distortions), WPE_TEST_CASE(test_lighting_postfx_underwater),
               WPE_TEST_CASE(test_lighting_postfx_grayscale), WPE_TEST_CASE(test_lighting_postfx_cracks),
-              WPE_TEST_CASE(test_lighting_postfx_shatter), WPE_TEST_CASE(test_lighting_postfx_configs))
+              WPE_TEST_CASE(test_lighting_postfx_shatter), WPE_TEST_CASE(test_lighting_postfx_configs),
+              WPE_TEST_CASE(test_lighting_postfx_bloom), WPE_TEST_CASE(test_lighting_postfx_skip_layers))

@@ -176,6 +176,9 @@ typedef struct WPE_MaterialUniforms {
     bool double_sided;
     WPE_Vec4 overlay;   /* rgb laid over the final color by w (0: none). */
     float transparency; /* The output alpha is scaled by 1 - transparency (0: as the material has it). */
+    /* Glow written for bloom (WPE_FragmentInput::glow): the brightest channel of the emissive light it adds,
+     * plus this (0 .. 1: the whole mesh shines), faded by fog. */
+    float glow;
     /* World-space clip planes, the first `clip_plane_count`: pixels where dot(xyz, p) + w < 0 for any of
      * them are discarded, so what is drawn is the part in front of all of them. The depth programs honor
      * them too (wpe_shader_material_depth with alpha_masked true runs the test). */

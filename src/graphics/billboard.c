@@ -203,10 +203,15 @@ static bool wpe__billboard_fs(const void* uniforms, const WPE_FragmentInput* in,
         for (int i = 0; i < 3; ++i)
             color.v[i] *= v[WPE__BV_LIGHT + i] + u->sun_color.v[i] * v[WPE__BV_SUN] * shadow;
     }
+    const bool glows = u->glow > 0.0f;
+    const float clear =
+        u->additive || glows
+            ? (1.0f - wpe_fog_factor(&u->fog, v[WPE__BV_DISTANCE])) *
+                  (1.0f - wpe_height_fog_factor(&u->fog, v[WPE__BV_DISTANCE], v[WPE__BV_WORLD_Y]))
+            : 1.0f;
+    if (glows) *in->glow = u->glow * clear;
     if (u->additive) {
         /* Fog hides additive light rather than coloring it. */
-        const float clear = (1.0f - wpe_fog_factor(&u->fog, v[WPE__BV_DISTANCE])) *
-                            (1.0f - wpe_height_fog_factor(&u->fog, v[WPE__BV_DISTANCE], v[WPE__BV_WORLD_Y]));
         for (int i = 0; i < 3; ++i)
             color.v[i] *= clear;
     } else {

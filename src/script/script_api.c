@@ -673,6 +673,66 @@ static int wpe__api_set_depth_bias(lua_State* L) {
     return 0;
 }
 
+static void wpe__set_look(float* glow_field, uint32_t* layer_field, bool glow, float amount, uint32_t layer) {
+    if (glow) {
+        *glow_field = amount;
+    } else {
+        *layer_field = layer;
+    }
+}
+
+/* Entities waiting in wpe__set_tree_look's walk (the deepest level's siblings plus the levels above). */
+#define WPE__LOOK_STACK 4096
+
+/* Sets a post-processing look on everything drawn in the subtree: meshes, billboards, particles, trails,
+ * marks and slashes (glow when `glow`, else the post layer). */
+static void wpe__set_tree_look(WPE_Ecs* ecs, WPE_Entity entity, bool glow, float amount, uint32_t layer) {
+    WPE_Entity stack[WPE__LOOK_STACK];
+    uint32_t top = 0;
+    stack[top++] = entity;
+    while (top > 0) {
+        const WPE_Entity e = stack[--top];
+        WPE_MeshRenderer* mesh = wpe_ecs_get_component(ecs, e, WPE_COMP_MESH);
+        if (mesh) wpe__set_look(&mesh->glow, &mesh->post_layer, glow, amount, layer);
+        WPE_Billboard* billboard = wpe_ecs_get_component(ecs, e, WPE_COMP_BILLBOARD);
+        if (billboard) wpe__set_look(&billboard->glow, &billboard->post_layer, glow, amount, layer);
+        WPE_ParticleEmitter* particles = wpe_ecs_get_component(ecs, e, WPE_COMP_PARTICLES);
+        if (particles) wpe__set_look(&particles->glow, &particles->post_layer, glow, amount, layer);
+        WPE_Trail* trail = wpe_ecs_get_component(ecs, e, WPE_COMP_TRAIL);
+        if (trail) wpe__set_look(&trail->glow, &trail->post_layer, glow, amount, layer);
+        WPE_Marks* marks = wpe_ecs_get_component(ecs, e, WPE_COMP_MARKS);
+        if (marks) wpe__set_look(&marks->glow, &marks->post_layer, glow, amount, layer);
+        WPE_Slash* slash = wpe_ecs_get_component(ecs, e, WPE_COMP_SLASH);
+        if (slash) wpe__set_look(&slash->glow, &slash->post_layer, glow, amount, layer);
+        const WPE_Hierarchy* node = wpe_ecs_get_component(ecs, e, WPE_COMP_HIERARCHY);
+        for (WPE_Entity c = node ? node->first_child : WPE_ENTITY_NULL;
+             c != WPE_ENTITY_NULL && top < WPE__LOOK_STACK;) {
+            stack[top++] = c;
+            const WPE_Hierarchy* child = wpe_ecs_get_component(ecs, c, WPE_COMP_HIERARCHY);
+            c = child ? child->next_sibling : WPE_ENTITY_NULL;
+        }
+    }
+}
+
+/* wpe.set_glow(entity, amount): everything drawn in the subtree shines by `amount` (0..1) for bloom. */
+static int wpe__api_set_glow(lua_State* L) {
+    const WPE_Entity entity = wpe__check_entity(L, 1);
+    const double amount = luaL_checknumber(L, 2);
+    if (!(amount >= 0.0 && amount <= 1.0)) luaL_errorL(L, "wpe.set_glow: the amount must be in 0..1");
+    wpe__set_tree_look(wpe__script_host_from(L)->ecs, entity, true, (float)amount, 0);
+    return 0;
+}
+
+/* wpe.set_post_layer(entity, layer): everything drawn in the subtree marks its pixels with `layer` (0..7). */
+static int wpe__api_set_post_layer(lua_State* L) {
+    const WPE_Entity entity = wpe__check_entity(L, 1);
+    const double layer = luaL_checknumber(L, 2);
+    if (!(layer >= 0.0 && layer <= WPE_MAX_POST_LAYER && layer == floor(layer)))
+        luaL_errorL(L, "wpe.set_post_layer: the layer must be a whole number in 0..%u", WPE_MAX_POST_LAYER);
+    wpe__set_tree_look(wpe__script_host_from(L)->ecs, entity, false, 0.0f, (uint32_t)layer);
+    return 0;
+}
+
 static int wpe__api_set_reflection(lua_State* L) {
     const WPE_Entity entity = wpe__check_entity(L, 1);
     const double amount = luaL_checknumber(L, 2);
@@ -2869,6 +2929,11 @@ static void wpe__push_postfx(lua_State* L, const WPE_PostFxConfig* c) {
         lua_pushnumber(L, wpe_postfx_param_get(c, &params[p]));
         lua_setfield(L, -2, params[p].name);
     }
+    const WPE_PostFxParam* common = wpe_postfx_common_params(&count);
+    for (uint32_t p = 0; p < count; ++p) {
+        lua_pushnumber(L, wpe_postfx_param_get(c, &common[p]));
+        lua_setfield(L, -2, common[p].name);
+    }
 }
 
 /* An effect by its id (from wpe.add_postfx or get_postfx), 1-based position, or the first of a kind's name;
@@ -2915,6 +2980,10 @@ static void wpe__read_postfx(lua_State* L, int table, WPE_PostFxConfig* c, const
         const WPE_PostFxParam* param = NULL;
         for (uint32_t p = 0; p < count && !param; ++p)
             if (strcmp(params[p].name, key) == 0) param = &params[p];
+        uint32_t common_count = 0;
+        const WPE_PostFxParam* common = wpe_postfx_common_params(&common_count);
+        for (uint32_t p = 0; p < common_count && !param; ++p)
+            if (strcmp(common[p].name, key) == 0) param = &common[p];
         if (!param)
             luaL_errorL(L, "wpe.%s: '%s' has no parameter '%s'", function, wpe_postfx_kind_name(c->kind),
                         key);
@@ -5285,6 +5354,8 @@ static const luaL_Reg wpe__api[] = {
     {"set_reflection", wpe__api_set_reflection},
     {"set_snow", wpe__api_set_snow},
     {"set_depth_bias", wpe__api_set_depth_bias},
+    {"set_glow", wpe__api_set_glow},
+    {"set_post_layer", wpe__api_set_post_layer},
     {"set_shadows", wpe__api_set_shadows},
     {"set_overlay", wpe__api_set_overlay},
     {"set_transparency", wpe__api_set_transparency},

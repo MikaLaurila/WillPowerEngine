@@ -193,6 +193,7 @@ void wpe__save_billboard(wpe__Saver* s, WPE_Entity e) {
         wpe_json_write_key(w, "depth_bias");
         wpe_json_write_number(w, b->depth_bias);
     }
+    wpe__save_look(s, b->glow, b->post_layer);
     wpe_json_write_object_end(w);
 }
 
@@ -303,6 +304,7 @@ void wpe__save_particles(wpe__Saver* s, WPE_Entity e) {
     wpe_json_write_number(w, p->land_y);
     wpe_json_write_key(w, "random_frame");
     wpe_json_write_bool(w, p->random_frame);
+    wpe__save_look(s, p->glow, p->post_layer);
     wpe_json_write_object_end(w);
 }
 
@@ -387,7 +389,8 @@ bool wpe__load_billboard(wpe__Loader* l, WPE_Entity e, const WPE_JsonValue* v) {
     uint32_t mode = b.mode, blend = b.blend;
     if (!WPE__JSON_CHECK_OBJECT(&l->r, v, "billboard", "image", "size", "pivot", "rotation", "color",
                                 "source", "columns", "rows", "frame_count", "frame", "fps", "loop", "mode",
-                                "blend", "lit", "visible", "depth_bias") ||
+                                "blend", "lit", "visible", "depth_bias", "glow", "post_layer") ||
+        !wpe__load_look(l, v, &b.glow, &b.post_layer) ||
         !wpe__read_ranged(l, v, "size", 2, 0.0, 1e6, b.size.v) ||
         !wpe__read_ranged(l, v, "pivot", 2, -10.0, 10.0, b.pivot.v) ||
         !wpe__json_read_degrees(&l->r, v, "rotation", -36000.0, 36000.0, &b.rotation) ||
@@ -447,7 +450,8 @@ bool wpe__load_particles(wpe__Loader* l, WPE_Entity e, const WPE_JsonValue* v) {
                                 "shape_size", "curve", "lifetime", "speed", "direction", "spread", "outward",
                                 "gravity", "drag", "flutter", "flutter_rate", "attractor", "attraction",
                                 "attractor_radius", "spin", "random_rotation", "tumble", "wind", "land",
-                                "land_y", "random_frame") ||
+                                "land_y", "random_frame", "glow", "post_layer") ||
+        !wpe__load_look(l, v, &p.glow, &p.post_layer) ||
         !wpe__json_read_uint(&l->r, v, "columns", 1, 256, &p.columns) ||
         !wpe__json_read_uint(&l->r, v, "rows", 1, 256, &p.rows) ||
         !wpe__json_read_uint(&l->r, v, "frame_count", 0, 65536, &p.frame_count) ||

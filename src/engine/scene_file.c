@@ -367,6 +367,13 @@ static void wpe__save_environment(WPE_JsonWriter* w, const WPE_SceneEnvironment*
                 wpe__write_number(w, params[p].name, (float)value);
             }
         }
+        /* Every kind's own (skip_layers): only when set, unless `all` (scenes from before them stay as they
+         * were). */
+        const WPE_PostFxParam* common = wpe_postfx_common_params(&count);
+        for (uint32_t p = 0; p < count; ++p) {
+            const double value = wpe_postfx_param_get(c, &common[p]);
+            if (all || value != 0.0) wpe__write_integer(w, common[p].name, (uint32_t)value);
+        }
         wpe_json_write_object_end(w);
     }
     wpe_json_write_array_end(w);
@@ -453,6 +460,7 @@ void wpe__save_entity(wpe__Saver* s, WPE_Entity e) {
         wpe__write_number(w, "reflection", mesh->reflection);
         wpe__write_number(w, "snow", mesh->snow);
         wpe__write_number(w, "depth_bias", mesh->depth_bias);
+        wpe__save_look(s, mesh->glow, mesh->post_layer);
         wpe_json_write_object_end(w);
     }
     const WPE_Camera* camera = wpe_ecs_get_component(ecs, e, WPE_COMP_CAMERA);
@@ -960,6 +968,16 @@ static void wpe__write_color(WPE_JsonWriter* w, const char* key, WPE_Vec4 c) {
     wpe_json_write_array_end(w);
 }
 
+void wpe__save_look(wpe__Saver* s, float glow, uint32_t post_layer) {
+    if (s->all_keys || glow != 0.0f) wpe__write_number(s->w, "glow", glow);
+    if (s->all_keys || post_layer != 0) wpe__write_integer(s->w, "post_layer", post_layer);
+}
+
+bool wpe__load_look(wpe__Loader* l, const WPE_JsonValue* v, float* glow, uint32_t* post_layer) {
+    return wpe__json_read_float(&l->r, v, "glow", 0.0, 1.0, glow) &&
+           wpe__json_read_uint(&l->r, v, "post_layer", 0, WPE_MAX_POST_LAYER, post_layer);
+}
+
 static void wpe__save_trail(wpe__Saver* s, WPE_Entity e) {
     const WPE_Trail* trail = wpe_ecs_get_component(s->context->ecs, e, WPE_COMP_TRAIL);
     if (!trail) return;
@@ -976,6 +994,7 @@ static void wpe__save_trail(wpe__Saver* s, WPE_Entity e) {
     wpe__write_integer(w, "smoothing", trail->smoothing);
     wpe__write_string(w, "blend", wpe__trail_blends[trail->blend]);
     wpe__write_bool(w, "visible", trail->visible);
+    wpe__save_look(s, trail->glow, trail->post_layer);
     wpe_json_write_object_end(w);
 }
 
@@ -997,7 +1016,9 @@ static bool wpe__load_trail(wpe__Loader* l, WPE_Entity e, const WPE_JsonValue* v
     WPE_Trail trail = wpe_trail_default();
     uint32_t blend = trail.blend;
     if (!WPE__JSON_CHECK_OBJECT(&l->r, v, "trail", "base", "tip", "emitting", "lifetime", "color_start",
-                                "color_end", "width_end", "smoothing", "blend", "visible") ||
+                                "color_end", "width_end", "smoothing", "blend", "visible", "glow",
+                                "post_layer") ||
+        !wpe__load_look(l, v, &trail.glow, &trail.post_layer) ||
         !wpe__read_ref_value(l, wpe_json_get(v, "base"), "base", &trail.base) ||
         !wpe__read_ref_value(l, wpe_json_get(v, "tip"), "tip", &trail.tip) ||
         !wpe__json_read_bool(&l->r, v, "emitting", &trail.emitting) ||
@@ -1032,6 +1053,7 @@ static void wpe__save_marks(wpe__Saver* s, WPE_Entity e) {
     wpe__write_integer(w, "capacity", marks->capacity);
     wpe__write_string(w, "blend", wpe__trail_blends[marks->blend]);
     wpe__write_bool(w, "visible", marks->visible);
+    wpe__save_look(s, marks->glow, marks->post_layer);
     wpe_json_write_object_end(w);
 }
 
@@ -1039,7 +1061,9 @@ static bool wpe__load_marks(wpe__Loader* l, WPE_Entity e, const WPE_JsonValue* v
     WPE_Marks marks = wpe_marks_default();
     uint32_t blend = marks.blend;
     if (!WPE__JSON_CHECK_OBJECT(&l->r, v, "marks", "emitting", "strength", "width", "color", "lifetime",
-                                "fade", "spacing", "lift", "capacity", "blend", "visible") ||
+                                "fade", "spacing", "lift", "capacity", "blend", "visible", "glow",
+                                "post_layer") ||
+        !wpe__load_look(l, v, &marks.glow, &marks.post_layer) ||
         !wpe__json_read_bool(&l->r, v, "emitting", &marks.emitting) ||
         !wpe__json_read_float(&l->r, v, "strength", 0.0, 1.0, &marks.strength) ||
         !wpe__json_read_float(&l->r, v, "width", 0.001, 100.0, &marks.width) ||
@@ -1084,6 +1108,7 @@ static void wpe__save_slash(wpe__Saver* s, WPE_Entity e) {
     wpe__write_number(w, "distortion", slash->distortion);
     wpe__write_number(w, "distortion_width", slash->distortion_width);
     wpe__write_color(w, "distortion_tint", slash->distortion_tint);
+    wpe__save_look(s, slash->glow, slash->post_layer);
     wpe_json_write_object_end(w);
 }
 
@@ -1092,7 +1117,8 @@ static bool wpe__load_slash(wpe__Loader* l, WPE_Entity e, const WPE_JsonValue* v
     uint32_t blend = slash.blend;
     if (!WPE__JSON_CHECK_OBJECT(&l->r, v, "slash", "points", "width", "length", "duration", "color_head",
                                 "color_tail", "blend", "segments", "head", "even", "visible", "playing",
-                                "distortion", "distortion_width", "distortion_tint") ||
+                                "distortion", "distortion_width", "distortion_tint", "glow", "post_layer") ||
+        !wpe__load_look(l, v, &slash.glow, &slash.post_layer) ||
         !wpe__json_read_float(&l->r, v, "width", 0.0, 1e4, &slash.width) ||
         !wpe__json_read_float(&l->r, v, "length", 0.001, 16.0, &slash.length) ||
         !wpe__json_read_float(&l->r, v, "duration", 0.001, 60.0, &slash.duration) ||
@@ -1605,12 +1631,20 @@ static bool wpe__load_environment(wpe__Loader* l, const WPE_JsonValue* v, WPE_Sc
             /* The kind's parameters, described by graphics/postfx.h: names, ranges, whole numbers. */
             uint32_t count = 0;
             const WPE_PostFxParam* params = wpe_postfx_params(c.kind, &count);
-            const char* allowed[2 + WPE_POSTFX_MAX_PARAMS] = {"effect", "enabled"};
-            for (uint32_t p = 0; p < count && p < WPE_POSTFX_MAX_PARAMS; ++p)
-                allowed[2 + p] = params[p].name;
-            if (!wpe__json_check_object(&l->r, e, kinds[kind], allowed, 2 + count)) return false;
-            for (uint32_t p = 0; p < count; ++p) {
-                const WPE_PostFxParam* param = &params[p];
+            uint32_t common_count = 0;
+            const WPE_PostFxParam* common = wpe_postfx_common_params(&common_count);
+            const char* allowed[2 + WPE_POSTFX_MAX_PARAMS + 4] = {"effect", "enabled"};
+            const WPE_PostFxParam* every[WPE_POSTFX_MAX_PARAMS + 4];
+            uint32_t total = 0;
+            for (uint32_t p = 0; p < count && total < WPE_POSTFX_MAX_PARAMS; ++p)
+                every[total++] = &params[p];
+            for (uint32_t p = 0; p < common_count && p < 4; ++p)
+                every[total++] = &common[p];
+            for (uint32_t p = 0; p < total; ++p)
+                allowed[2 + p] = every[p]->name;
+            if (!wpe__json_check_object(&l->r, e, kinds[kind], allowed, 2 + total)) return false;
+            for (uint32_t p = 0; p < total; ++p) {
+                const WPE_PostFxParam* param = every[p];
                 bool ok = false;
                 if (param->integer) {
                     uint32_t value = (uint32_t)wpe_postfx_param_get(&c, param);
@@ -1649,7 +1683,8 @@ static bool wpe__skin_covers_mesh(const WPE_Model* model, uint32_t mesh_index, u
 static bool wpe__load_mesh(wpe__Loader* l, WPE_Entity e, const WPE_JsonValue* v) {
     if (!WPE__JSON_CHECK_OBJECT(&l->r, v, "mesh", "model", "mesh", "skin", "joints", "visible", "unlit",
                                 "cast_shadows", "receive_shadows", "double_sided", "uv_scroll",
-                                "texture_offset", "wind", "reflection", "snow", "depth_bias"))
+                                "texture_offset", "wind", "reflection", "snow", "depth_bias", "glow",
+                                "post_layer"))
         return false;
     WPE_MeshRenderer mesh = wpe_mesh_renderer_default(WPE_ASSET_NONE, 0);
     const WPE_JsonValue* uv_scroll = wpe_json_get(v, "uv_scroll");
@@ -1667,6 +1702,7 @@ static bool wpe__load_mesh(wpe__Loader* l, WPE_Entity e, const WPE_JsonValue* v)
         !wpe__json_read_float(&l->r, v, "reflection", 0, 1, &mesh.reflection) ||
         !wpe__json_read_float(&l->r, v, "snow", 0, 1, &mesh.snow) ||
         !wpe__json_read_float(&l->r, v, "depth_bias", 0, 16, &mesh.depth_bias) ||
+        !wpe__load_look(l, v, &mesh.glow, &mesh.post_layer) ||
         !wpe__read_asset(l, v, "model", WPE_ASSET_MODEL, &mesh.model_asset))
         return false;
     const WPE_Model* model = wpe_asset_model(l->context->assets, mesh.model_asset);
@@ -2374,8 +2410,11 @@ static wpe__Loader wpe__edit_loader(const WPE_SceneContext* context, const char*
 WPE_Result wpe_scene_save_entity(const WPE_SceneContext* context, WPE_Entity entity, WPE_JsonWriter* writer) {
     if (!context || !context->ecs || !context->assets || !writer) return WPE_RESULT_ERROR_NULL_ARG;
     if (!wpe_ecs_is_alive(context->ecs, entity)) return WPE_RESULT_ERROR_NOT_FOUND;
-    wpe__Saver s = {
-        .context = context, .w = writer, .ids = {.identity = context->ecs}, .describe_prefabs = true};
+    wpe__Saver s = {.context = context,
+                    .w = writer,
+                    .ids = {.identity = context->ecs},
+                    .describe_prefabs = true,
+                    .all_keys = true};
     wpe__save_entity(&s, entity);
     return s.result;
 }

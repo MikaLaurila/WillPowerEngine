@@ -759,7 +759,8 @@ static WPE_Result wpe__submit_quads_sorted(WPE_SceneRenderer* sr, WPE_Renderer* 
                                            const wpe__BillboardPass* pass, const WPE_Texture* texture,
                                            WPE_BillboardBlend blend, bool lit, WPE_Aabb box,
                                            const wpe__BillboardVertex* vertices, const uint32_t* indices,
-                                           uint32_t quads, bool farthest, float depth_bias) {
+                                           uint32_t quads, bool farthest, float depth_bias, float glow,
+                                           uint32_t post_layer) {
     const WPE_Vec3 center = wpe_vec3_scale(wpe_vec3_add(box.min, box.max), 0.5f);
     wpe__BillboardUniforms uniforms = {
         .view_projection = *pass->view_projection,
@@ -769,6 +770,7 @@ static WPE_Result wpe__submit_quads_sorted(WPE_SceneRenderer* sr, WPE_Renderer* 
         .cutout = blend == WPE_BILLBOARD_CUTOUT,
         .additive = blend == WPE_BILLBOARD_ADDITIVE,
         .lit = lit,
+        .glow = glow,
     };
     if (lit) {
         uniforms.ambient = pass->settings->ambient;
@@ -812,16 +814,17 @@ static WPE_Result wpe__submit_quads_sorted(WPE_SceneRenderer* sr, WPE_Renderer* 
                                                          .index_count = quads * 6,
                                                          .state = state,
                                                          .sort_key = sort_key,
-                                                         .vertex_snap = pass->settings->vertex_snap});
+                                                         .vertex_snap = pass->settings->vertex_snap,
+                                                         .post_layer = post_layer});
 }
 
 static WPE_Result wpe__submit_quads(WPE_SceneRenderer* sr, WPE_Renderer* renderer,
                                     const wpe__BillboardPass* pass, const WPE_Texture* texture,
                                     WPE_BillboardBlend blend, bool lit, WPE_Aabb box,
                                     const wpe__BillboardVertex* vertices, const uint32_t* indices,
-                                    uint32_t quads) {
+                                    uint32_t quads, float glow, uint32_t post_layer) {
     return wpe__submit_quads_sorted(sr, renderer, pass, texture, blend, lit, box, vertices, indices, quads,
-                                    false, 0.0f);
+                                    false, 0.0f, glow, post_layer);
 }
 
 static WPE_Result wpe__render_billboards(WPE_SceneRenderer* sr, WPE_Renderer* renderer, const WPE_Ecs* ecs,
@@ -858,7 +861,7 @@ static WPE_Result wpe__render_billboards(WPE_SceneRenderer* sr, WPE_Renderer* re
                 vertices[c].color[i] = b->color.v[i];
         }
         result = wpe__submit_quads_sorted(sr, renderer, pass, b->texture, b->blend, b->lit, box, vertices,
-                                          indices, 1, false, b->depth_bias);
+                                          indices, 1, false, b->depth_bias, b->glow, b->post_layer);
         if (result == WPE_RESULT_OK) ++stats->billboards_submitted;
     }
     return result;
@@ -1004,8 +1007,8 @@ static WPE_Result wpe__render_particles(WPE_SceneRenderer* sr, WPE_Renderer* ren
             const uint32_t quad_indices[6] = {base, base + 1, base + 2, base, base + 2, base + 3};
             memcpy(&indices[(size_t)k * 6], quad_indices, sizeof quad_indices);
         }
-        result =
-            wpe__submit_quads(sr, renderer, pass, e->texture, e->blend, e->lit, box, vertices, indices, n);
+        result = wpe__submit_quads(sr, renderer, pass, e->texture, e->blend, e->lit, box, vertices, indices,
+                                   n, e->glow, e->post_layer);
         if (result == WPE_RESULT_OK) stats->particles_drawn += n;
     }
     return result;
@@ -1090,8 +1093,8 @@ static WPE_Result wpe__render_trails(WPE_SceneRenderer* sr, WPE_Renderer* render
             const uint32_t quad_indices[6] = {first, first + 1, first + 2, first, first + 2, first + 3};
             memcpy(&indices[(size_t)q * 6], quad_indices, sizeof quad_indices);
         }
-        result =
-            wpe__submit_quads(sr, renderer, pass, NULL, trail->blend, false, box, vertices, indices, quads);
+        result = wpe__submit_quads(sr, renderer, pass, NULL, trail->blend, false, box, vertices, indices,
+                                   quads, trail->glow, trail->post_layer);
     }
     return result;
 }
@@ -1168,7 +1171,7 @@ static WPE_Result wpe__render_marks(WPE_SceneRenderer* sr, WPE_Renderer* rendere
         }
 #undef WPE__MARK
         result = wpe__submit_quads_sorted(sr, renderer, pass, NULL, marks->blend, false, box, vertices,
-                                          indices, quads, true, 0.0f);
+                                          indices, quads, true, 0.0f, marks->glow, marks->post_layer);
     }
     return result;
 }
@@ -1241,7 +1244,7 @@ static WPE_Result wpe__render_slashes(WPE_SceneRenderer* sr, WPE_Renderer* rende
             memcpy(&indices[(size_t)q * 6], quad_indices, sizeof quad_indices);
         }
         result = wpe__submit_quads(sr, renderer, pass, NULL, slash->blend, false, box, vertices, indices,
-                                   segments);
+                                   segments, slash->glow, slash->post_layer);
     }
     return result;
 }
@@ -1376,6 +1379,7 @@ WPE_Result wpe_scene_render(WPE_SceneRenderer* sr, WPE_Renderer* renderer, const
             .reflection = inst->mesh->reflection,
             .environment = environment,
             .snow = inst->mesh->snow,
+            .glow = inst->mesh->glow,
         };
         memcpy(uniforms.clip_planes, inst->clip_planes, sizeof uniforms.clip_planes);
         wpe__surface_uniforms(inst, &view_projection, &uniforms);
@@ -1435,6 +1439,7 @@ WPE_Result wpe_scene_render(WPE_SceneRenderer* sr, WPE_Renderer* renderer, const
                                              .subdivision_edge_pixels = settings->subdivision_edge_pixels,
                                              .vertex_snap = settings->vertex_snap,
                                              .affine_textures = settings->affine_textures,
+                                             .post_layer = inst->mesh->post_layer,
                                          });
             if (result == WPE_RESULT_OK) ++stats.primitives_submitted;
         }

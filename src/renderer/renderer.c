@@ -20,9 +20,13 @@ static WPE_Result wpe__renderer_allocate_targets(WPE_Renderer* renderer, uint32_
     const size_t pixels = (size_t)width * height;
     WPE_Color* color = wpe_alloc(pixels * sizeof *color);
     float* depth = wpe_alloc(pixels * sizeof *depth);
-    if (!color || !depth) {
+    uint8_t* glow = wpe_alloc_zeroed(pixels, 1);
+    uint8_t* layer = wpe_alloc_zeroed(pixels, 1);
+    if (!color || !depth || !glow || !layer) {
         wpe_free(color);
         wpe_free(depth);
+        wpe_free(glow);
+        wpe_free(layer);
         return WPE_RESULT_ERROR_OUT_OF_MEMORY;
     }
     for (size_t i = 0; i < pixels; ++i) {
@@ -32,8 +36,10 @@ static WPE_Result wpe__renderer_allocate_targets(WPE_Renderer* renderer, uint32_
 
     wpe_free(renderer->framebuffer.color);
     wpe_free(renderer->framebuffer.depth);
-    renderer->framebuffer =
-        (WPE_Framebuffer){.width = width, .height = height, .color = color, .depth = depth};
+    wpe_free(renderer->framebuffer.glow);
+    wpe_free(renderer->framebuffer.layer);
+    renderer->framebuffer = (WPE_Framebuffer){
+        .width = width, .height = height, .color = color, .depth = depth, .glow = glow, .layer = layer};
     renderer->tiles_x = (width + WPE_RENDERER_TILE_SIZE - 1) / WPE_RENDERER_TILE_SIZE;
     renderer->tiles_y = (height + WPE_RENDERER_TILE_SIZE - 1) / WPE_RENDERER_TILE_SIZE;
     return WPE_RESULT_OK;
@@ -75,6 +81,8 @@ void wpe_renderer_destroy(WPE_Renderer* renderer) {
     wpe_arena_release(&renderer->frame_arena);
     wpe_free(renderer->framebuffer.color);
     wpe_free(renderer->framebuffer.depth);
+    wpe_free(renderer->framebuffer.glow);
+    wpe_free(renderer->framebuffer.layer);
     wpe_free(renderer);
 }
 

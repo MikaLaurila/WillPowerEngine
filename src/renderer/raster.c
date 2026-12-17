@@ -43,6 +43,28 @@ static WPE_Color wpe__blend(WPE_BlendMode mode, WPE_Vec4 src, WPE_Color dst_pack
     }
 }
 
+/* The glow and layer bytes under a blended pixel: glow blends like color; the layer goes to what covers the
+ * pixel (opaque, or alpha-blended at least half opaque; additive light never covers). */
+static void wpe__blend_extras(WPE_BlendMode mode, float alpha, float glow, uint8_t layer, uint8_t* dst_glow,
+                              uint8_t* dst_layer) {
+    const float a = alpha < 0.0f ? 0.0f : (alpha > 1.0f ? 1.0f : alpha);
+    const float dst = (float)*dst_glow * (1.0f / 255.0f);
+    switch (mode) {
+    case WPE_BLEND_ALPHA:
+        *dst_glow = (uint8_t)wpe__unorm8(glow * a + dst * (1.0f - a));
+        if (a >= 0.5f) *dst_layer = layer;
+        break;
+    case WPE_BLEND_ADDITIVE:
+        *dst_glow = (uint8_t)wpe__unorm8(dst + glow * a);
+        break;
+    case WPE_BLEND_OPAQUE:
+    default:
+        *dst_glow = (uint8_t)wpe__unorm8(glow);
+        *dst_layer = layer;
+        break;
+    }
+}
+
 /* 4x4 Bayer matrix thresholds, (index + 0.5) / 16, for WPE_BLEND_ALPHA_DITHER. */
 static const float wpe__bayer4[4][4] = {
     {0.5f / 16, 8.5f / 16, 2.5f / 16, 10.5f / 16},
@@ -102,7 +124,11 @@ static void wpe__clear_tile(WPE_Renderer* renderer, int32_t x0, int32_t y0, int3
     for (int32_t y = y0; y <= y1; ++y) {
         const size_t row = (size_t)y * fb->width;
         for (int32_t x = x0; x <= x1; ++x) {
-            if (clear->clear_color) fb->color[row + (size_t)x] = clear->color;
+            if (clear->clear_color) {
+                fb->color[row + (size_t)x] = clear->color;
+                fb->glow[row + (size_t)x] = 0;
+                fb->layer[row + (size_t)x] = 0;
+            }
             if (clear->clear_depth) fb->depth[row + (size_t)x] = clear->depth;
         }
     }
@@ -139,7 +165,10 @@ static uint64_t wpe__raster_triangle(WPE_Renderer* renderer, const wpe__SetupTri
     }
 
     float varyings[WPE_MAX_VARYINGS];
-    WPE_FragmentInput input = {.front_facing = tri->front_facing, .varyings = varyings};
+    float glow = 0.0f;
+    WPE_FragmentInput input = {.front_facing = tri->front_facing, .varyings = varyings, .glow = &glow};
+    const uint8_t layer =
+        (uint8_t)(desc->post_layer < WPE_MAX_POST_LAYER ? desc->post_layer : WPE_MAX_POST_LAYER);
     uint64_t shaded = 0;
 
     /*
@@ -222,13 +251,17 @@ static uint64_t wpe__raster_triangle(WPE_Renderer* renderer, const wpe__SetupTri
 
             /* Submit validation guarantees a fragment shader for color-writing draws. */
             ++shaded;
+            glow = 0.0f;
             if (!fragment(desc->uniforms, &input, &color)) continue;
             if (state.blend == WPE_BLEND_ALPHA_DITHER) {
                 if (!wpe__dither_keeps(color.w, x, y)) continue;
                 color.w = 1.0f;
                 fb->color[index] = wpe_color_from_vec4(color);
+                fb->glow[index] = (uint8_t)wpe__unorm8(glow);
+                fb->layer[index] = layer;
             } else {
                 fb->color[index] = wpe__blend(state.blend, color, fb->color[index]);
+                wpe__blend_extras(state.blend, color.w, glow, layer, &fb->glow[index], &fb->layer[index]);
             }
             if (state.depth_write) fb->depth[index] = depth;
         }

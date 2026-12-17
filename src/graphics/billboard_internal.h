@@ -25,6 +25,7 @@ typedef struct wpe__BillboardUniforms {
     bool cutout;   /* Discard texels with alpha below 0.5. */
     bool additive; /* Fog fades the color to nothing instead of to the fog color. */
     bool lit;
+    float glow; /* Written for bloom (WPE_FragmentInput::glow), faded by fog. */
     WPE_Vec3 ambient;
     bool has_sun;
     WPE_Vec3 sun_direction;              /* Direction the light travels (normalized). */

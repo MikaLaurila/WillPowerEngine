@@ -295,6 +295,11 @@ static void test_engine_scene_round_trip(void) {
     WPE_TEST_ASSERT(strstr(first, "\"gust_size\": 8") != NULL);                /* The scene's wind. */
     WPE_TEST_ASSERT(strstr(first, "\"texture_offset\": [0.25, 0.5]") != NULL); /* The convex crate's. */
     WPE_TEST_ASSERT(strstr(first, "\"lut\": \"luts/crypt.png\"") != NULL);     /* The mist zone's grade. */
+    WPE_TEST_ASSERT(strstr(first, "\"glow\": 0.25") &&
+                    strstr(first, "\"post_layer\": 1"));          /* The pillar's. */
+    WPE_TEST_ASSERT(strstr(first, "\"skip_layers\": 4") != NULL); /* Only where set. */
+    WPE_TEST_ASSERT(strstr(first, "\"skip_layers\": 0") == NULL &&
+                    strstr(first, "\"post_layer\": 0") == NULL);
     const uint32_t entities = wpe_ecs_entity_count(a.ecs);
 
     World b = make_world();
@@ -439,7 +444,7 @@ static void test_engine_scene_rejects_mistakes_and_rolls_back(void) {
         {"{\"format\": \"wpe.scene\", \"version\": 1, \"environment\": {\"fog\": {\"mode\": \"thick\"}}}",
          WPE_RESULT_ERROR_PARSE},
         {"{\"format\": \"wpe.scene\", \"version\": 1, \"environment\": {\"postfx\": [{\"effect\": "
-         "\"bloom\"}]}}",
+         "\"sparkle\"}]}}",
          WPE_RESULT_ERROR_PARSE},
         {"{\"format\": \"wpe.scene\", \"version\": 1, \"environment\": {\"postfx\": [{\"effect\": \"ps1\", "
          "\"radius\": 1}]}}",

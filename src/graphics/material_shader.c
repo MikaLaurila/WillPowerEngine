@@ -566,6 +566,12 @@ static float wpe__blob_shade(const WPE_MaterialUniforms* u, const float* v) {
     return shade;
 }
 
+/* Glow as fog leaves it: fog hides the glow with the light. */
+static float wpe__fogged_glow(const WPE_MaterialUniforms* u, const float* v, float glow) {
+    return glow * (1.0f - wpe_fog_factor(&u->fog, v[WPE__V_DISTANCE])) *
+           (1.0f - wpe_height_fog_factor(&u->fog, v[WPE__V_DISTANCE], v[WPE__V_WORLD_Y]));
+}
+
 static bool wpe__material_fs(const void* uniforms, const WPE_FragmentInput* in, WPE_Vec4* out_color) {
     const WPE_MaterialUniforms* u = uniforms;
     const WPE_Material* m = u->material;
@@ -581,6 +587,7 @@ static bool wpe__material_fs(const void* uniforms, const WPE_FragmentInput* in, 
                                 fminf(u->overlay.w, 1.0f));
         const float alpha = fminf(u->cap_color.w, 1.0f) * (1.0f - fminf(fmaxf(u->transparency, 0.0f), 1.0f));
         *out_color = wpe_vec4(cap.x, cap.y, cap.z, alpha);
+        if (u->glow > 0.0f) *in->glow = wpe__fogged_glow(u, v, u->glow); /* (A glowing body's inside too.) */
         return true;
     }
 
@@ -673,8 +680,13 @@ static bool wpe__material_fs(const void* uniforms, const WPE_FragmentInput* in, 
         }
     }
     const WPE_Vec4 emissive_tex = wpe__sample_ref(u, &m->emissive_texture, in, one);
-    for (int i = 0; i < 3; ++i)
-        color.v[i] += m->emissive_factor.v[i] * emissive_tex.v[i];
+    float glow = u->glow;
+    for (int i = 0; i < 3; ++i) {
+        const float emitted = m->emissive_factor.v[i] * emissive_tex.v[i];
+        color.v[i] += emitted;
+        glow = fmaxf(glow, u->glow + emitted);
+    }
+    if (glow > 0.0f) *in->glow = wpe__fogged_glow(u, v, glow);
 
     color = wpe_fog_apply(&u->fog, color, v[WPE__V_DISTANCE], v[WPE__V_WORLD_Y]);
     if (u->overlay.w > 0.0f)

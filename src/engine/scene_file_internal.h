@@ -34,10 +34,19 @@ typedef struct wpe__Saver {
     /* Prefab instance roots also describe their prefab ("prefab": path and overrides); off for the
      * plain component state of prefab files and their baselines. */
     bool describe_prefabs;
+    /* Optional keys written only when set ("glow", "post_layer") are written always: editors show them. */
+    bool all_keys;
 } wpe__Saver;
 
 /* Writes one entity object: "id", "name", "parent" and every component. */
 void wpe__save_entity(wpe__Saver* s, WPE_Entity e);
+
+/* A drawable component's post-processing look: "glow" and "post_layer", each only when set (or all_keys). */
+void wpe__save_look(wpe__Saver* s, float glow, uint32_t post_layer);
+
+typedef struct wpe__Loader wpe__Loader;
+/* Reads the optional "glow" (0..1) and "post_layer" (0..WPE_MAX_POST_LAYER) of a drawable component. */
+bool wpe__load_look(wpe__Loader* l, const WPE_JsonValue* v, float* glow, uint32_t* post_layer);
 
 typedef struct wpe__Loader {
     wpe__JsonReader r;

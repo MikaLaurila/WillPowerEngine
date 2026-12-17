@@ -20,6 +20,7 @@ typedef struct TestUniforms {
     float* captured;  /* Optional: per-pixel copy of varying 0. */
     uint32_t width;
     int32_t discard_left_of; /* Discard fragments with x < this value. */
+    float glow;              /* Written as the pixel's glow when above 0. */
 } TestUniforms;
 
 static void clip_vs(const void* uniforms, const void* vertex, WPE_Vec4* out_position, float* out_varyings) {
@@ -35,6 +36,7 @@ static bool uniform_color_fs(const void* uniforms, const WPE_FragmentInput* in, 
     if (in->x < u->discard_left_of) return false;
     if (u->counts) ++u->counts[(size_t)in->y * u->width + (size_t)in->x];
     if (u->captured) u->captured[(size_t)in->y * u->width + (size_t)in->x] = in->varyings[0];
+    if (u->glow > 0.0f) *in->glow = u->glow;
     *out_color = u->color;
     return true;
 }
@@ -921,6 +923,46 @@ static void test_renderer_blend_modes(void) {
     wpe_renderer_destroy(renderer);
 }
 
+/* The glow byte blends like color; the post layer goes to what covers the pixel; clears reset both. */
+static void test_renderer_glow_and_post_layers(void) {
+    WPE_Renderer* renderer = make_renderer(W, H, NULL);
+    const ClipVertex quad[6] = {cv(-1, -1, 0, 1), cv(1, -1, 0, 1), cv(1, 1, 0, 1),
+                                cv(-1, -1, 0, 1), cv(1, 1, 0, 1),  cv(-1, 1, 0, 1)};
+    const TestUniforms base = {.color = wpe_vec4(0, 0, 1, 1), .glow = 0.5f};
+    const TestUniforms half = {.color = wpe_vec4(1, 0, 0, 0.5f), .glow = 1.0f};
+    const TestUniforms plain = {.color = wpe_vec4(0, 1, 0, 1)};
+    WPE_RenderState over = state_no_cull();
+    over.depth_func = WPE_DEPTH_ALWAYS;
+
+    WPE_DrawDesc draws[2] = {draw_of(quad, 6, &base, over), draw_of(quad, 6, &half, over)};
+    draws[0].post_layer = 3;
+    draws[1].post_layer = 5;
+    const WPE_Framebuffer* fb = render(renderer, draws, 1);
+    WPE_TEST_ASSERT_EQ_UINT(128, fb->glow[0]);
+    WPE_TEST_ASSERT_EQ_UINT(3, fb->layer[W * H - 1]);
+
+    draws[1].state.blend = WPE_BLEND_ALPHA; /* 1 * 0.5 + (128 / 255) * 0.5; half opaque covers. */
+    fb = render(renderer, draws, 2);
+    WPE_TEST_ASSERT_EQ_UINT(192, fb->glow[0]);
+    WPE_TEST_ASSERT_EQ_UINT(5, fb->layer[0]);
+
+    draws[1].state.blend = WPE_BLEND_ADDITIVE; /* Light adds glow but covers nothing. */
+    fb = render(renderer, draws, 2);
+    WPE_TEST_ASSERT_EQ_UINT(255, fb->glow[0]);
+    WPE_TEST_ASSERT_EQ_UINT(3, fb->layer[0]);
+
+    draws[1] = draw_of(quad, 6, &plain, over); /* An opaque draw that doesn't glow puts the glow out. */
+    draws[1].post_layer = 99;                  /* (Clamped to the highest layer.) */
+    fb = render(renderer, draws, 2);
+    WPE_TEST_ASSERT_EQ_UINT(0, fb->glow[0]);
+    WPE_TEST_ASSERT_EQ_UINT(WPE_MAX_POST_LAYER, fb->layer[0]);
+
+    fb = render(renderer, NULL, 0);
+    WPE_TEST_ASSERT_EQ_UINT(0, fb->glow[0]);
+    WPE_TEST_ASSERT_EQ_UINT(0, fb->layer[0]);
+    wpe_renderer_destroy(renderer);
+}
+
 static void test_renderer_dithered_alpha(void) {
     enum { S = 64 };
     WPE_Renderer* renderer = make_renderer(S, S, NULL);
@@ -1129,8 +1171,8 @@ WPE_TEST_MAIN(
     WPE_TEST_CASE(test_renderer_depth_bias_scales_with_slope),
     WPE_TEST_CASE(test_renderer_near_plane_clipping),
     WPE_TEST_CASE(test_renderer_perspective_correct_varyings), WPE_TEST_CASE(test_renderer_blend_modes),
-    WPE_TEST_CASE(test_renderer_dithered_alpha), WPE_TEST_CASE(test_renderer_sort_key_orders_draws),
-    WPE_TEST_CASE(test_renderer_fragment_discard),
+    WPE_TEST_CASE(test_renderer_glow_and_post_layers), WPE_TEST_CASE(test_renderer_dithered_alpha),
+    WPE_TEST_CASE(test_renderer_sort_key_orders_draws), WPE_TEST_CASE(test_renderer_fragment_discard),
     WPE_TEST_CASE(test_renderer_varyings_interpolate_vertex_colors),
     WPE_TEST_CASE(test_renderer_output_is_independent_of_thread_count),
     WPE_TEST_CASE(test_renderer_builtin_vertex_color_shader),

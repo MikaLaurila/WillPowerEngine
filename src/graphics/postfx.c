@@ -13,6 +13,8 @@ struct WPE_PostChain {
     WPE_Color* ping;
     float* aux;
     size_t capacity;         /* Pixels. */
+    WPE_Color* keep;         /* An effect's input, for the pixels its skip_layers leave alone. */
+    size_t keep_capacity;    /* Pixels. */
     void* scratch;           /* For effects' prepare functions; grows to the largest asked for. */
     size_t scratch_capacity; /* Bytes. */
 };
@@ -31,6 +33,7 @@ void wpe_postfx_destroy(WPE_PostChain* chain) {
     if (!chain) return;
     wpe_free(chain->ping);
     wpe_free(chain->aux);
+    wpe_free(chain->keep);
     wpe_free(chain->scratch);
     wpe_free(chain);
 }
@@ -52,6 +55,23 @@ static void wpe__run_pass_rows(void* job_ptr, uint32_t begin, uint32_t end, uint
     (void)thread_index;
     const wpe__PassJob* job = job_ptr;
     job->effect->pass(job->context, job->effect->params, job->pass, begin, end);
+}
+
+typedef struct wpe__KeepJob {
+    WPE_Color* image;       /* The effect's result... */
+    const WPE_Color* input; /* ...and what it was before. */
+    const uint8_t* layer;
+    uint32_t width;
+    uint8_t skip;
+} wpe__KeepJob;
+
+/* Puts the input back on the pixels of skipped layers. */
+static void wpe__keep_rows(void* job_ptr, uint32_t begin, uint32_t end, uint32_t thread_index) {
+    (void)thread_index;
+    const wpe__KeepJob* job = job_ptr;
+    for (size_t i = (size_t)begin * job->width; i < (size_t)end * job->width; ++i)
+        if (job->layer[i] <= WPE_MAX_POST_LAYER && (job->skip & (1u << job->layer[i])))
+            job->image[i] = job->input[i]; /* (Layers past the last, written by hand, are never skipped.) */
 }
 
 WPE_Result wpe_postfx_apply(WPE_PostChain* chain, WPE_Renderer* renderer, const WPE_PostEffect* effects,
@@ -87,6 +107,13 @@ WPE_Result wpe_postfx_apply(WPE_PostChain* chain, WPE_Renderer* renderer, const 
         chain->scratch = scratch;
         chain->scratch_capacity = effects[e].scratch_size;
     }
+    for (uint32_t e = 0; e < effect_count; ++e) {
+        if (!effects[e].enabled || !effects[e].skip_layers || pixels <= chain->keep_capacity) continue;
+        WPE_Color* keep = wpe_realloc(chain->keep, pixels * sizeof *keep);
+        if (!keep) return WPE_RESULT_ERROR_OUT_OF_MEMORY;
+        chain->keep = keep;
+        chain->keep_capacity = pixels;
+    }
 
     WPE_JobSystem* jobs = wpe_renderer_jobs(renderer);
     WPE_Color* src = fb->color;
@@ -95,16 +122,25 @@ WPE_Result wpe_postfx_apply(WPE_PostChain* chain, WPE_Renderer* renderer, const 
         if (!effects[e].enabled) continue;
         const void* scratch = NULL;
         if (effects[e].prepare) {
-            const WPE_PostContext context = {
-                .src = src, .depth = fb->depth, .width = fb->width, .height = fb->height, .camera = *camera};
+            const WPE_PostContext context = {.src = src,
+                                             .depth = fb->depth,
+                                             .glow = fb->glow,
+                                             .layer = fb->layer,
+                                             .width = fb->width,
+                                             .height = fb->height,
+                                             .camera = *camera};
             effects[e].prepare(&context, effects[e].params, chain->scratch);
             scratch = chain->scratch;
         }
+        const uint8_t skip = effects[e].skip_layers;
+        if (skip) memcpy(chain->keep, src, pixels * sizeof *src);
         for (uint32_t pass = 0; pass < effects[e].pass_count; ++pass) {
             const WPE_PostContext context = {.src = src,
                                              .dst = dst,
                                              .aux = chain->aux,
                                              .depth = fb->depth,
+                                             .glow = fb->glow,
+                                             .layer = fb->layer,
                                              .width = fb->width,
                                              .height = fb->height,
                                              .camera = *camera,
@@ -114,6 +150,11 @@ WPE_Result wpe_postfx_apply(WPE_PostChain* chain, WPE_Renderer* renderer, const 
             WPE_Color* swap = src;
             src = dst;
             dst = swap;
+        }
+        if (skip) {
+            wpe__KeepJob job = {
+                .image = src, .input = chain->keep, .layer = fb->layer, .width = fb->width, .skip = skip};
+            wpe_jobs_parallel_for(jobs, fb->height, WPE__POSTFX_ROW_GRAIN, wpe__keep_rows, &job);
         }
     }
     if (src != fb->color) memcpy(fb->color, src, pixels * sizeof *fb->color);
@@ -1706,6 +1747,97 @@ WPE_PostEffect wpe_postfx_lens_flare(const WPE_LensFlareParams* params) {
                             .enabled = true};
 }
 
+/* ---- Bloom ------------------------------------------------------------------------------------------ */
+
+static const WPE_BloomParams wpe__bloom_defaults = {
+    .threshold = 1.0f, .intensity = 2.0f, .radius_pixels = 2.0f};
+
+#define WPE__BLOOM_MAX_TAPS 48 /* Either side: 1.5 x the largest radius. */
+
+/* The Gaussian's taps (normalized; weights[taps] is the center, the rest mirrored either side): returns how
+ * many there are either side. */
+static int32_t wpe__bloom_kernel(const WPE_BloomParams* p, float weights[2 * WPE__BLOOM_MAX_TAPS + 1]) {
+    const float radius = fminf(fmaxf(p->radius_pixels, 0.5f), 32.0f);
+    const float sigma = radius * 0.5f;
+    int32_t taps = (int32_t)ceilf(radius * 1.5f);
+    if (taps > WPE__BLOOM_MAX_TAPS) taps = WPE__BLOOM_MAX_TAPS;
+    float sum = 0.0f;
+    for (int32_t i = -taps; i <= taps; ++i) {
+        weights[i + taps] = expf(-(float)(i * i) / (2.0f * sigma * sigma));
+        sum += weights[i + taps];
+    }
+    for (int32_t i = -taps; i <= taps; ++i)
+        weights[i + taps] /= sum;
+    return taps;
+}
+
+/* The light a pixel gives off: its color by its glow, or by how far it is over the threshold. */
+static void wpe__bloom_source(const WPE_PostContext* c, const WPE_BloomParams* p, size_t i, float out[3]) {
+    float rgb[3];
+    wpe__channels(c->src[i], rgb);
+    float share = (float)c->glow[i] * (1.0f / 255.0f);
+    if (p->threshold < 1.0f) {
+        const float brightest = fmaxf(rgb[0], fmaxf(rgb[1], rgb[2]));
+        const float over = (brightest - p->threshold) / (1.0f - p->threshold);
+        share = fmaxf(share, fminf(over, 1.0f));
+    }
+    for (int k = 0; k < 3; ++k)
+        out[k] = share > 0.0f ? rgb[k] * share : 0.0f;
+}
+
+/* Pass 0 blurs the light across (into dst, 8 bits a channel); pass 1 blurs that down and adds it to the
+ * image, which the chain's ping-pong has left in dst (the buffer pass 0 read). */
+static void wpe__bloom_pass(const WPE_PostContext* c, const void* params_ptr, uint32_t pass,
+                            uint32_t row_begin, uint32_t row_end) {
+    const WPE_BloomParams* p = params_ptr;
+    float weights[2 * WPE__BLOOM_MAX_TAPS + 1];
+    const int32_t taps = wpe__bloom_kernel(p, weights);
+    const int32_t w = (int32_t)c->width, h = (int32_t)c->height;
+    for (uint32_t y = row_begin; y < row_end; ++y) {
+        for (int32_t x = 0; x < w; ++x) {
+            const size_t index = (size_t)y * c->width + (size_t)x;
+            float sum[3] = {0, 0, 0};
+            for (int32_t t = -taps; t <= taps; ++t) {
+                const float weight = weights[t + taps];
+                if (pass == 0) {
+                    const int32_t sx = x + t < 0 ? 0 : (x + t >= w ? w - 1 : x + t);
+                    float light[3];
+                    wpe__bloom_source(c, p, (size_t)y * c->width + (size_t)sx, light);
+                    for (int k = 0; k < 3; ++k)
+                        sum[k] += light[k] * weight;
+                } else {
+                    const int32_t sy =
+                        (int32_t)y + t < 0 ? 0 : ((int32_t)y + t >= h ? h - 1 : (int32_t)y + t);
+                    float light[3];
+                    wpe__channels(c->src[(size_t)sy * c->width + (size_t)x], light);
+                    for (int k = 0; k < 3; ++k)
+                        sum[k] += light[k] * weight;
+                }
+            }
+            if (pass == 0) {
+                c->dst[index] = wpe_color_from_vec4(wpe_vec4(sum[0], sum[1], sum[2], 1.0f));
+            } else {
+                const WPE_Color image = c->dst[index];
+                float rgb[3];
+                wpe__channels(image, rgb);
+                const float k = p->intensity;
+                c->dst[index] = (image & 0xFF000000u) |
+                                (wpe_color_from_vec4(wpe_vec4(rgb[0] + sum[0] * k, rgb[1] + sum[1] * k,
+                                                              rgb[2] + sum[2] * k, 0.0f)) &
+                                 0x00FFFFFFu);
+            }
+        }
+    }
+}
+
+WPE_PostEffect wpe_postfx_bloom(const WPE_BloomParams* params) {
+    return (WPE_PostEffect){.name = "bloom",
+                            .pass = wpe__bloom_pass,
+                            .pass_count = 2,
+                            .params = params ? params : &wpe__bloom_defaults,
+                            .enabled = true};
+}
+
 void wpe_postfx_advance(WPE_PostFxConfig* configs, uint32_t count, float dt) {
     if (!configs || !(dt > 0.0f)) return;
     for (uint32_t i = 0; i < count; ++i) {
@@ -1723,7 +1855,7 @@ void wpe_postfx_advance(WPE_PostFxConfig* configs, uint32_t count, float dt) {
 static const char* const wpe__kind_names[] = {
     "ssao",      "chromatic_aberration", "ps1",       "vignette", "color_adjust", "depth_of_field",
     "shockwave", "radial_blur",          "grayscale", "cracks",   "shatter",      "black_hole",
-    "acrylic",   "underwater",           "heat_haze", "sun_rays", "lens_flare"};
+    "acrylic",   "underwater",           "heat_haze", "sun_rays", "lens_flare",   "bloom"};
 static_assert(sizeof wpe__kind_names / sizeof wpe__kind_names[0] == WPE_POSTFX_KIND_COUNT,
               "a name for every effect kind");
 
@@ -1893,6 +2025,14 @@ static const WPE_PostFxParam wpe__shatter_params[] = {
     {"capture", offsetof(WPE_PostFxConfig, shatter.capture), 0, 8, true},
     {"fade", offsetof(WPE_PostFxConfig, shatter.fade), 0, 1e3, false}};
 
+static const WPE_PostFxParam wpe__bloom_params[] = {
+    {"threshold", offsetof(WPE_PostFxConfig, bloom.threshold), 0, 1, false},
+    {"intensity", offsetof(WPE_PostFxConfig, bloom.intensity), 0, 8, false},
+    {"radius_pixels", offsetof(WPE_PostFxConfig, bloom.radius_pixels), 0.5, 32, false}};
+
+static const WPE_PostFxParam wpe__common_params[] = {
+    {"skip_layers", offsetof(WPE_PostFxConfig, skip_layers), 0, 255, true}};
+
 /* Scene files read at most WPE_POSTFX_MAX_PARAMS parameters per effect. */
 #define WPE__FITS(t)                                                                                         \
     static_assert(sizeof(t) / sizeof((t)[0]) <= WPE_POSTFX_MAX_PARAMS, #t " has too many parameters")
@@ -1915,7 +2055,7 @@ static const struct {
     WPE__TABLE(wpe__shatter_params),      WPE__TABLE(wpe__black_hole_params),
     WPE__TABLE(wpe__acrylic_params),      WPE__TABLE(wpe__underwater_params),
     WPE__TABLE(wpe__heat_haze_params),    WPE__TABLE(wpe__sun_rays_params),
-    WPE__TABLE(wpe__lens_flare_params),
+    WPE__TABLE(wpe__lens_flare_params),   WPE__TABLE(wpe__bloom_params),
 #undef WPE__TABLE
 };
 
@@ -1936,6 +2076,11 @@ const WPE_PostFxParam* wpe_postfx_params(WPE_PostFxKind kind, uint32_t* out_coun
     const bool valid = (uint32_t)kind < WPE_POSTFX_KIND_COUNT;
     if (out_count) *out_count = valid ? wpe__kind_params[kind].count : 0;
     return valid ? wpe__kind_params[kind].params : NULL;
+}
+
+const WPE_PostFxParam* wpe_postfx_common_params(uint32_t* out_count) {
+    if (out_count) *out_count = (uint32_t)(sizeof wpe__common_params / sizeof wpe__common_params[0]);
+    return wpe__common_params;
 }
 
 double wpe_postfx_param_get(const WPE_PostFxConfig* config, const WPE_PostFxParam* param) {
@@ -1982,7 +2127,8 @@ WPE_PostFxConfig wpe_postfx_config_default(WPE_PostFxKind kind) {
                               .underwater = wpe__underwater_defaults,
                               .heat_haze = wpe__heat_haze_defaults,
                               .sun_rays = wpe__sun_rays_defaults,
-                              .lens_flare = wpe__lens_flare_defaults};
+                              .lens_flare = wpe__lens_flare_defaults,
+                              .bloom = wpe__bloom_defaults};
 }
 
 WPE_PostEffect wpe_postfx_from_config(const WPE_PostFxConfig* c) {
@@ -2039,7 +2185,11 @@ WPE_PostEffect wpe_postfx_from_config(const WPE_PostFxConfig* c) {
     case WPE_POSTFX_LENS_FLARE:
         effect = wpe_postfx_lens_flare(&c->lens_flare);
         break;
+    case WPE_POSTFX_BLOOM:
+        effect = wpe_postfx_bloom(&c->bloom);
+        break;
     }
     effect.enabled = c->enabled;
+    effect.skip_layers = (uint8_t)(c->skip_layers & 0xFFu);
     return effect;
 }

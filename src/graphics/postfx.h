@@ -48,8 +48,10 @@ typedef struct WPE_PostCamera {
 typedef struct WPE_PostContext {
     const WPE_Color* src;
     WPE_Color* dst;
-    float* aux;         /* width * height floats, shared by the passes of one effect. */
-    const float* depth; /* Window depth in [0, 1] from the rendered frame. */
+    float* aux;           /* width * height floats, shared by the passes of one effect. */
+    const float* depth;   /* Window depth in [0, 1] from the rendered frame. */
+    const uint8_t* glow;  /* The rendered frame's glow and post layers (WPE_Framebuffer): where the scene */
+    const uint8_t* layer; /* was drawn, so effects moving the image before them leave these behind. */
     uint32_t width;
     uint32_t height;
     WPE_PostCamera camera;
@@ -71,6 +73,9 @@ typedef struct WPE_PostEffect {
     size_t scratch_size;       /* Bytes prepare fills (the chain keeps them). */
     const void* params;        /* Borrowed for the duration of wpe_postfx_apply(). */
     bool enabled;
+    /* Post layers (bit n: WPE_DrawDesc::post_layer n) whose pixels keep what they were before the effect: a
+     * blur or a haze over the scenery while the hero stays crisp. 0 (default): none. */
+    uint8_t skip_layers;
 } WPE_PostEffect;
 
 typedef struct WPE_PostChain WPE_PostChain;
@@ -394,6 +399,19 @@ WPE_PostEffect wpe_postfx_lens_flare(const WPE_LensFlareParams* params);
 /** @return The lens flare's default parameters. @thread_safety Any thread */
 WPE_LensFlareParams wpe_lens_flare_default(void);
 
+/* Bloom: what shines bleeds light into its neighbourhood: pixels by their glow (WPE_Framebuffer::glow:
+ * emissive light, glowing meshes, billboards, particles, trails and slashes), and with `threshold` below 1
+ * also pixels brighter than it. The light is blurred `radius_pixels` far and added by `intensity`. Put it
+ * before effects that move the image (the glow stays where the scene drew it). */
+typedef struct WPE_BloomParams {
+    float threshold;     /* 0..1: pixels whose brightest channel is above it bloom too (1: glow only). */
+    float intensity;     /* 0..8: how much of the blurred light is added. */
+    float radius_pixels; /* 0.5..32: how far the light reaches. */
+} WPE_BloomParams;
+
+/** @return The bloom effect (the defaults when `params` is NULL). @thread_safety Any thread */
+WPE_PostEffect wpe_postfx_bloom(const WPE_BloomParams* params);
+
 /* ---- Configured effects (scene files, scripts) ---------------------------------------------------- */
 
 #define WPE_POSTFX_MAX_EFFECTS 8u /* Effects a scene can have. */
@@ -417,8 +435,9 @@ typedef enum WPE_PostFxKind {
     WPE_POSTFX_HEAT_HAZE,
     WPE_POSTFX_SUN_RAYS,
     WPE_POSTFX_LENS_FLARE,
+    WPE_POSTFX_BLOOM,
 } WPE_PostFxKind;
-#define WPE_POSTFX_KIND_COUNT 17u
+#define WPE_POSTFX_KIND_COUNT 18u
 
 /** One configured built-in effect; only the parameters matching `kind` are used. */
 typedef struct WPE_PostFxConfig {
@@ -441,8 +460,10 @@ typedef struct WPE_PostFxConfig {
     WPE_HeatHazeParams heat_haze;
     WPE_SunRaysParams sun_rays;
     WPE_LensFlareParams lens_flare;
-    uint32_t script_id; /* Scripts' handle for it (wpe.add_postfx), given when they first see it; 0 = none
-                           yet. Not saved. */
+    WPE_BloomParams bloom;
+    uint32_t skip_layers; /* WPE_PostEffect::skip_layers (0..255), a parameter every kind has. */
+    uint32_t script_id;   /* Scripts' handle for it (wpe.add_postfx), given when they first see it; 0 = none
+                             yet. Not saved. */
 } WPE_PostFxConfig;
 
 /** A parameter of an effect kind: its name (in scene files and scripts), where it lives in a
@@ -469,6 +490,10 @@ bool wpe_postfx_kind_from_name(const char* name, WPE_PostFxKind* out_kind);
 /** @return The kind's parameters in their file order (static storage); *out_count receives how many.
  * @thread_safety Any thread */
 const WPE_PostFxParam* wpe_postfx_params(WPE_PostFxKind kind, uint32_t* out_count);
+
+/** @return The parameters every kind has besides its own (static storage: "skip_layers"); scene files write
+ * them only when they differ from the default (0). *out_count receives how many. @thread_safety Any thread */
+const WPE_PostFxParam* wpe_postfx_common_params(uint32_t* out_count);
 
 /** @return A parameter's value in a config. @thread_safety Any thread */
 double wpe_postfx_param_get(const WPE_PostFxConfig* config, const WPE_PostFxParam* param);
