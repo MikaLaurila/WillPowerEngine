@@ -11,6 +11,7 @@
 #include "graphics/material_shader.h"
 #include "graphics/scene_render.h"
 #include "graphics/transition.h"
+#include "renderer/texture.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -783,6 +784,48 @@ static void test_graphics_material_vertex_shader_skinning(void) {
     wpe_shader_material()->vertex(&u, &v, &clip, varyings);
     WPE_TEST_ASSERT_NEAR(1.0, clip.x, 1e-6);
     WPE_TEST_ASSERT_NEAR(3.0, clip.z, 1e-6);
+}
+
+/* Texture blending (WPE_Material.blend): the vertex alpha mixes the blend texture over the diffuse one, and
+ * stops being opacity (a masked material keeps pixels its weight would otherwise cut out). */
+static void test_graphics_material_texture_blend(void) {
+    const uint32_t red = 0xFFFF0000u, blue = 0xFF0000FFu;
+    WPE_Texture* textures[2] = {NULL, NULL};
+    WPE_TEST_ASSERT_OK(
+        wpe_texture_create(&(WPE_TextureDesc){.width = 1, .height = 1, .texels = &red}, &textures[0]));
+    WPE_TEST_ASSERT_OK(
+        wpe_texture_create(&(WPE_TextureDesc){.width = 1, .height = 1, .texels = &blue}, &textures[1]));
+    const WPE_Model model = {.textures = textures, .texture_count = 2};
+    WPE_Material material = {.workflow = WPE_MATERIAL_UNLIT,
+                             .diffuse_factor = {{1, 1, 1, 1}},
+                             .diffuse_texture = {.texture = 0, .scale = {{1, 1}}},
+                             .blend = true,
+                             .blend_texture = {.texture = 1, .scale = {{1, 1}}},
+                             .alpha_mode = WPE_ALPHA_MASK,
+                             .alpha_cutoff = 0.5f};
+    const WPE_MaterialUniforms u = {.material = &material, .model = &model, .ambient = {{1, 1, 1}}};
+    float varyings[WPE_MAX_VARYINGS] = {0};
+    varyings[4] = varyings[5] = varyings[6] = 1.0f; /* (the vertex color: white) */
+    float glow = 0.0f;
+    const WPE_FragmentInput in = {.front_facing = true, .varyings = varyings, .glow = &glow};
+    const float weights[3] = {0.0f, 0.25f, 1.0f};
+    for (int k = 0; k < 3; ++k) {
+        varyings[7] = weights[k];
+        WPE_Vec4 out;
+        WPE_TEST_ASSERT(wpe_shader_material()->fragment(&u, &in, &out)); /* (never cut out by its weight) */
+        WPE_TEST_ASSERT_NEAR(1.0 - weights[k], out.x, 1e-3);
+        WPE_TEST_ASSERT_NEAR(weights[k], out.z, 1e-3);
+        WPE_TEST_ASSERT_NEAR(1.0, out.w, 1e-6);
+        WPE_TEST_ASSERT(wpe_shader_material_depth(true)->fragment(&u, &in, &out));
+    }
+    /* Without blending the same alpha is opacity again: below the cutoff, cut out. */
+    material.blend = false;
+    varyings[7] = 0.25f;
+    WPE_Vec4 out;
+    WPE_TEST_ASSERT(!wpe_shader_material()->fragment(&u, &in, &out));
+    WPE_TEST_ASSERT(!wpe_shader_material_depth(true)->fragment(&u, &in, &out));
+    wpe_texture_destroy(textures[0]);
+    wpe_texture_destroy(textures[1]);
 }
 
 /* Box-mapped UVs (WPE_Material.uv_projection): varyings 0..1 are UV0, 2..3 UV1. */
@@ -3393,9 +3436,9 @@ WPE_TEST_MAIN(
     WPE_TEST_CASE(test_graphics_mesh_reflection), WPE_TEST_CASE(test_graphics_snow_cover),
     WPE_TEST_CASE(test_graphics_instantiate_validates_and_cleans_up),
     WPE_TEST_CASE(test_graphics_material_vertex_shader_skinning),
-    WPE_TEST_CASE(test_graphics_material_projected_uvs), WPE_TEST_CASE(test_graphics_shininess_range),
-    WPE_TEST_CASE(test_graphics_scene_render_frustum_culling), WPE_TEST_CASE(test_graphics_billboard_corners),
-    WPE_TEST_CASE(test_graphics_billboard_animation),
+    WPE_TEST_CASE(test_graphics_material_projected_uvs), WPE_TEST_CASE(test_graphics_material_texture_blend),
+    WPE_TEST_CASE(test_graphics_shininess_range), WPE_TEST_CASE(test_graphics_scene_render_frustum_culling),
+    WPE_TEST_CASE(test_graphics_billboard_corners), WPE_TEST_CASE(test_graphics_billboard_animation),
     WPE_TEST_CASE(test_graphics_billboard_draws_frames_and_blends),
     WPE_TEST_CASE(test_graphics_mesh_shadow_unlit_and_sides),
     WPE_TEST_CASE(test_graphics_mesh_overlay_and_transparency),

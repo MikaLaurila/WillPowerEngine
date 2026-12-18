@@ -65,6 +65,36 @@ Textured boxes are the quick way to block out levels: one box per wall or floor 
 
 Unknown keys and out-of-range values are errors. `assets/meshes/*.prim` has examples.
 
+## Texture blending (glTF `WPE_materials_blend`)
+
+A surface that turns into another, asphalt into gravel or gravel into grass, can fade from one texture to the
+other instead of meeting it at a hard seam. A glTF material names a second color texture in the engine's own
+extension, and each vertex's alpha says how much of it shows: 0 the material's own `baseColorTexture`, 1 the
+blend texture alone, anything between a mix, interpolated across the triangle like any vertex color.
+
+```json
+"materials": [{
+  "name": "gravel_to_grass",
+  "pbrMetallicRoughness": {"baseColorTexture": {"index": 3}},
+  "extensions": {"WPE_materials_blend": {"texture": {"index": 5, "scale": [0.5, 0.5], "offset": [0, 0]}}}
+}],
+"extensionsUsed": ["WPE_materials_blend"]
+```
+
+| Key | Description |
+|---|---|
+| `texture.index` | The glTF texture to blend in (its sampler applies, as for any texture). Required. |
+| `texture.scale`, `texture.offset` | `[u, v]`: the blend texture reads UV set 0 times `scale` plus `offset` (`[1, 1]` and `[0, 0]`), so two textures of different sizes can share one set of coordinates: with UVs in base-texture repeats, a blend texture covering twice the ground takes `[0.5, 0.5]`. |
+
+- On a material with blending, the vertex alpha is the blend weight, not opacity: the material's alpha mode
+  applies to the textures' own alpha (mixed by the same weight) and its `baseColorFactor` alpha. Vertex RGB
+  still multiplies the result, so a generator can fade the tint along with the texture (a brown gravel tint
+  into a green grass one) by giving each vertex its own color.
+- Both textures read UV set 0, so they share mip selection and the PlayStation-style `affine_textures` warp.
+- Keep the extension out of `extensionsRequired`: other glTF viewers then show the base texture alone.
+- A malformed extension (not JSON, no `texture.index`, an index out of range) is logged and the material
+  loads unblended.
+
 ## The `wpe_pak` tool
 
 ```bash

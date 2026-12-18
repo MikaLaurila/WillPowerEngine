@@ -409,6 +409,56 @@ static void test_assets_model_heights_follow_nodes(void) {
     wpe_model_destroy(p);
 }
 
+/* WPE_materials_blend: a material's second diffuse texture, read with its own scale on UV set 0; a malformed
+ * extension is ignored (the material stays unblended). */
+static void write_blend_gltf(const char* path, const char* extension) {
+    char json[2048];
+    snprintf(json, sizeof json,
+             "{\"asset\":{\"version\":\"2.0\"},\"extensionsUsed\":[\"WPE_materials_blend\"],"
+             "\"images\":[{\"uri\":\"blend_a.png\"},{\"uri\":\"blend_b.png\"}],"
+             "\"samplers\":[{\"magFilter\":9728,\"minFilter\":9984}],"
+             "\"textures\":[{\"source\":0,\"sampler\":0},{\"source\":1,\"sampler\":0}],"
+             "\"materials\":[{\"pbrMetallicRoughness\":{\"baseColorTexture\":{\"index\":0}},"
+             "\"extensions\":{\"WPE_materials_blend\":%s}},{\"name\":\"plain\"}]}",
+             extension);
+    write_file(path, json);
+}
+
+static void test_assets_model_texture_blend_extension(void) {
+    const uint32_t pixels[4] = {0xFFFFFFFFu, 0xFF000000u, 0xFF000000u, 0xFFFFFFFFu};
+    WPE_TEST_ASSERT_OK(wpe_image_save_png("blend_a.png", 2, 2, pixels));
+    WPE_TEST_ASSERT_OK(wpe_image_save_png("blend_b.png", 2, 2, pixels));
+    write_blend_gltf("blend.gltf", "{\"texture\":{\"index\":1,\"scale\":[2,0.5],\"offset\":[0.25,0]}}");
+    WPE_Model* m = load_model("blend.gltf", 0, NULL);
+    WPE_TEST_ASSERT(m->material_count >= 2); /* (the file's two, then the loader's default) */
+    const WPE_Material* blended = &m->materials[0];
+    WPE_TEST_ASSERT(blended->blend);
+    WPE_TEST_ASSERT(blended->blend_texture.texture != WPE_MODEL_NONE);
+    WPE_TEST_ASSERT(blended->blend_texture.texture != blended->diffuse_texture.texture);
+    WPE_TEST_ASSERT(m->textures[blended->blend_texture.texture] != NULL);
+    WPE_TEST_ASSERT_EQ_UINT(0, blended->blend_texture.texcoord);
+    WPE_TEST_ASSERT_NEAR(2.0, blended->blend_texture.scale.x, 0);
+    WPE_TEST_ASSERT_NEAR(0.5, blended->blend_texture.scale.y, 0);
+    WPE_TEST_ASSERT_NEAR(0.25, blended->blend_texture.offset.x, 0);
+    WPE_TEST_ASSERT(blended->blend_texture.sampler.min_filter == WPE_FILTER_NEAREST);
+    WPE_TEST_ASSERT(!m->materials[1].blend);
+    wpe_model_destroy(m);
+
+    /* A texture index out of range, or no texture at all: ignored with a warning. */
+    const char* bad[2] = {"{\"texture\":{\"index\":7}}", "{\"scale\":[1,1]}"};
+    wpe_log_set_stderr_enabled(false);
+    for (int k = 0; k < 2; ++k) {
+        write_blend_gltf("blend.gltf", bad[k]);
+        m = load_model("blend.gltf", 0, NULL);
+        WPE_TEST_ASSERT(!m->materials[0].blend);
+        wpe_model_destroy(m);
+    }
+    wpe_log_set_stderr_enabled(true);
+    remove("blend.gltf");
+    remove("blend_a.png");
+    remove("blend_b.png");
+}
+
 static void test_assets_model_rejects_unsupported_required_extension(void) {
     write_file("required.gltf",
                "{\"asset\":{\"version\":\"2.0\"},\"extensionsUsed\":[\"KHR_draco_mesh_compression\"],"
@@ -470,6 +520,7 @@ WPE_TEST_MAIN(WPE_TEST_CASE(test_assets_image_decode_png_roundtrip),
               WPE_TEST_CASE(test_assets_model_rigged_figure),
               WPE_TEST_CASE(test_assets_model_strip_without_normals_gets_flat_normals),
               WPE_TEST_CASE(test_assets_model_heights_follow_nodes),
+              WPE_TEST_CASE(test_assets_model_texture_blend_extension),
               WPE_TEST_CASE(test_assets_model_rejects_unsupported_required_extension),
               WPE_TEST_CASE(test_assets_model_rejects_out_of_range_indices),
               WPE_TEST_CASE(test_assets_model_missing_and_malformed_files))

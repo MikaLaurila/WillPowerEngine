@@ -468,6 +468,22 @@ static WPE_Vec4 wpe__sample_ref(const WPE_MaterialUniforms* u, const WPE_Texture
     return wpe_texture_sample(texture, &sampler, uv, dx, dy);
 }
 
+/* The diffuse texel; with texture blending, the blend texture mixed in by the vertex alpha, which then stops
+ * being opacity (*vertex_alpha becomes 1). */
+static WPE_Vec4 wpe__diffuse_texel(const WPE_MaterialUniforms* u, const WPE_FragmentInput* in,
+                                   float* vertex_alpha) {
+    const WPE_Material* m = u->material;
+    const WPE_Vec4 one = wpe_vec4(1, 1, 1, 1);
+    const WPE_Vec4 tex = wpe__sample_ref(u, &m->diffuse_texture, in, one);
+    if (!m->blend) return tex;
+    const float w = fminf(fmaxf(*vertex_alpha, 0.0f), 1.0f);
+    *vertex_alpha = 1.0f;
+    if (w <= 0.0f) return tex;
+    const WPE_Vec4 over = wpe__sample_ref(u, &m->blend_texture, in, one);
+    return wpe_vec4(tex.x + (over.x - tex.x) * w, tex.y + (over.y - tex.y) * w, tex.z + (over.z - tex.z) * w,
+                    tex.w + (over.w - tex.w) * w);
+}
+
 /* Applies the alpha mode; returns false to discard. */
 static bool wpe__resolve_alpha(const WPE_Material* m, float* alpha) {
     switch (m->alpha_mode) {
@@ -591,10 +607,11 @@ static bool wpe__material_fs(const void* uniforms, const WPE_FragmentInput* in, 
         return true;
     }
 
-    const WPE_Vec4 tex = wpe__sample_ref(u, &m->diffuse_texture, in, one);
+    float vertex_alpha = v[WPE__V_COLOR + 3];
+    const WPE_Vec4 tex = wpe__diffuse_texel(u, in, &vertex_alpha);
     WPE_Vec4 base = wpe_vec4(
         m->diffuse_factor.x * tex.x * v[WPE__V_COLOR + 0], m->diffuse_factor.y * tex.y * v[WPE__V_COLOR + 1],
-        m->diffuse_factor.z * tex.z * v[WPE__V_COLOR + 2], m->diffuse_factor.w * tex.w * v[WPE__V_COLOR + 3]);
+        m->diffuse_factor.z * tex.z * v[WPE__V_COLOR + 2], m->diffuse_factor.w * tex.w * vertex_alpha);
     if (!wpe__resolve_alpha(m, &base.w)) return false;
 
     WPE_Vec3 color;
@@ -737,8 +754,9 @@ static bool wpe__depth_mask_fs(const void* uniforms, const WPE_FragmentInput* in
         *out_color = wpe_vec4(0, 0, 0, 1);
         return true;
     }
-    const WPE_Vec4 tex = wpe__sample_ref(u, &m->diffuse_texture, in, wpe_vec4(1, 1, 1, 1));
-    float alpha = m->diffuse_factor.w * tex.w * in->varyings[WPE__V_COLOR + 3];
+    float vertex_alpha = in->varyings[WPE__V_COLOR + 3];
+    const WPE_Vec4 tex = wpe__diffuse_texel(u, in, &vertex_alpha);
+    float alpha = m->diffuse_factor.w * tex.w * vertex_alpha;
     *out_color = wpe_vec4(0, 0, 0, 1);
     return wpe__resolve_alpha(m, &alpha);
 }

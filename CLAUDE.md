@@ -136,6 +136,7 @@ CI (`.github/workflows/ci.yml`) builds Debug and Release on Linux GCC 14 (with A
   - Metallic-roughness inputs are kept and converted per pixel.
   - A texture slot can be NULL if decoding failed; treat it as absent.
   - Unsupported *required* glTF extensions are rejected.
+  - Texture blending (`WPE_materials_blend`, docs/assets.md): `WPE_Material.blend` mixes `blend_texture` over the diffuse texture by the vertex alpha (`wpe__diffuse_texel` in material_shader.c, used by the color and masked depth passes), which then stops being opacity. The blend texture reads UV set 0 with its own scale, since mip derivatives and the affine warp follow UV0 only; this costs no varying. A zero-initialized material has `blend` false.
   - `wpe_image_decode` uses stb_image for JPEG and PNG.
   - Fonts: `wpe_font_load` reads magenta-separated glyph sheets and checks for exactly 95 glyphs.
   - cgltf and stb are compiled in `src/assets/third_party/` without engine warnings and allocate through `wpe_alloc`.

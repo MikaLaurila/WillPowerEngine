@@ -141,6 +141,15 @@ typedef struct WPE_Material {
      * of stretching it. Projected UVs replace both UV sets. */
     WPE_UvProjection uv_projection;
     float uv_tile; /* Meters per repeat (> 0) for a projection. */
+
+    /* Texture blending (the glTF extension WPE_materials_blend,
+     * docs/assets.md#texture-blending-gltf-wpe_materials_blend): a second diffuse texture mixed over the
+     * first by the vertex color's alpha (0: the diffuse texture alone, 1: blend_texture alone), for surfaces
+     * that turn into each other (asphalt into gravel, gravel into grass). The vertex alpha is then the blend,
+     * not opacity. blend_texture reads UV set 0 through its own scale/offset/rotation, so both textures share
+     * mip selection and affine warping. */
+    bool blend;
+    WPE_TextureRef blend_texture; /* Meaningful only with `blend`. */
 } WPE_Material;
 
 typedef struct WPE_ModelNode {

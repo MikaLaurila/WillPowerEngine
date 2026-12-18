@@ -5,6 +5,11 @@ All notable changes to WillPowerEngine are recorded here. Backward-incompatible 
 ## [Unreleased]
 
 ### Added
+- Texture blending: a glTF material can name a second color texture in the engine's `WPE_materials_blend`
+  extension (with its own `scale`/`offset` on UV set 0), and the vertex alpha mixes it over the base texture,
+  so surfaces fade into each other (asphalt into gravel, gravel into grass) instead of meeting at a seam
+  ([assets.md](docs/assets.md#texture-blending-gltf-wpe_materials_blend)). `WPE_Material.blend`/`.blend_texture`;
+  on such a material the vertex alpha is the blend weight, not opacity.
 - Bloom: a `bloom` post effect (`threshold`, `intensity`, `radius_pixels`) makes what shines bleed light a
   pixel or two into its surroundings. The renderer keeps a glow byte per pixel: emissive light writes it by its
   brightness, and meshes, billboards, particles, trails, marks and slashes take a `glow` (scene key,

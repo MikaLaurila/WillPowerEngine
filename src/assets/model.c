@@ -10,6 +10,7 @@
 #include "assets/image.h"
 #include "core/alloc.h"
 #include "core/debug.h"
+#include "core/json.h"
 #include "core/log.h"
 #include "platform/platform.h"
 
@@ -343,6 +344,7 @@ static WPE_Material wpe__default_material(void) {
         .emissive_texture = none,
         .alpha_mode = WPE_ALPHA_OPAQUE,
         .alpha_cutoff = 0.5f,
+        .blend_texture = none,
     };
 }
 
@@ -359,6 +361,43 @@ static float wpe__linear_to_srgb(float c) {
 
 static WPE_Vec3 wpe__srgb3(float r, float g, float b) {
     return wpe_vec3(wpe__linear_to_srgb(r), wpe__linear_to_srgb(g), wpe__linear_to_srgb(b));
+}
+
+/*
+ * WPE_materials_blend: {"texture": {"index": <glTF texture>, "scale": [u, v], "offset": [u, v]}} (scale and
+ * offset optional). Returns false (with a warning) if the extension is malformed; the material then stays
+ * unblended.
+ */
+static bool wpe__convert_blend(wpe__Loader* loader, const char* data, WPE_Material* out) {
+    WPE_JsonDocument* doc = NULL;
+    if (!data || wpe_json_parse(data, strlen(data), &doc, NULL) != WPE_RESULT_OK) {
+        wpe_log_warn("'%s': WPE_materials_blend is not valid JSON; ignored", loader->path);
+        return false;
+    }
+    bool ok = false;
+    const WPE_JsonValue* texture = wpe_json_get(wpe_json_root(doc), "texture");
+    const double index = wpe_json_number(wpe_json_get(texture, "index"), -1.0);
+    if (index >= 0.0 && index < (double)loader->gltf->textures_count && index == floor(index)) {
+        cgltf_texture_view view = {.texture = &loader->gltf->textures[(size_t)index], .scale = 1.0f};
+        WPE_TextureRef ref = wpe__convert_texture_view(loader, &view, true);
+        ref.texcoord = 0;
+        const WPE_JsonValue* scale = wpe_json_get(texture, "scale");
+        const WPE_JsonValue* offset = wpe_json_get(texture, "offset");
+        if (scale)
+            ref.scale = (WPE_Vec2){.x = (float)wpe_json_number(wpe_json_at(scale, 0), 1.0),
+                                   .y = (float)wpe_json_number(wpe_json_at(scale, 1), 1.0)};
+        if (offset)
+            ref.offset = (WPE_Vec2){.x = (float)wpe_json_number(wpe_json_at(offset, 0), 0.0),
+                                    .y = (float)wpe_json_number(wpe_json_at(offset, 1), 0.0)};
+        if (ref.texture != WPE_MODEL_NONE) {
+            out->blend = true;
+            out->blend_texture = ref;
+            ok = true;
+        }
+    }
+    if (!ok) wpe_log_warn("'%s': WPE_materials_blend names no usable texture; ignored", loader->path);
+    wpe_json_free(doc);
+    return ok;
 }
 
 static WPE_Material wpe__convert_material(wpe__Loader* loader, const cgltf_material* m) {
@@ -422,6 +461,10 @@ static WPE_Material wpe__convert_material(wpe__Loader* loader, const cgltf_mater
             m->transmission.transmission_factor > 1.0f ? 1.0f : m->transmission.transmission_factor;
         out.alpha_mode = WPE_ALPHA_BLEND;
         out.diffuse_factor.w *= 1.0f - t * (1.0f - WPE__TRANSMISSION_MIN_ALPHA);
+    }
+    for (cgltf_size i = 0; i < m->extensions_count; ++i) {
+        if (m->extensions[i].name && strcmp(m->extensions[i].name, "WPE_materials_blend") == 0)
+            (void)wpe__convert_blend(loader, m->extensions[i].data, &out);
     }
     return out;
 }
