@@ -588,6 +588,42 @@ WPE_Result wpe_platform_save_directory(const char* org, const char* app, char* o
     return result;
 }
 
+WPE_Result wpe_platform_open_folder(const char* path) {
+    if (!path) return WPE_RESULT_ERROR_NULL_ARG;
+    if (!wpe_directory_exists(path)) {
+        wpe_log_error("cannot show '%s': not a directory", path);
+        return WPE_RESULT_ERROR_NOT_FOUND;
+    }
+    /* file:// then the path with '/' separators (a drive letter gets one more: file:///C:/...), every byte
+     * but the unreserved ones and the separators percent-encoded. */
+    char url[3200];
+    size_t n = (size_t)snprintf(url, sizeof url, "file://%s", path[0] == '/' ? "" : "/");
+    static const char hex[] = "0123456789ABCDEF";
+    for (const unsigned char* c = (const unsigned char*)path; *c; ++c) {
+        if (n + 4 > sizeof url) {
+            wpe_log_error("cannot show '%s': the path is too long", path);
+            return WPE_RESULT_ERROR_CAPACITY;
+        }
+        const bool plain = (*c >= 'a' && *c <= 'z') || (*c >= 'A' && *c <= 'Z') || (*c >= '0' && *c <= '9') ||
+                           *c == '-' || *c == '_' || *c == '.' || *c == '~' || *c == '/' || *c == ':';
+        if (*c == '\\') {
+            url[n++] = '/';
+        } else if (plain) {
+            url[n++] = (char)*c;
+        } else {
+            url[n++] = '%';
+            url[n++] = hex[*c >> 4];
+            url[n++] = hex[*c & 15];
+        }
+    }
+    url[n] = '\0';
+    if (!SDL_OpenURL(url)) {
+        wpe_log_error("cannot show '%s': %s", path, SDL_GetError());
+        return WPE_RESULT_ERROR_IO;
+    }
+    return WPE_RESULT_OK;
+}
+
 /* SDL_GetPrefPath's location (%APPDATA% on Windows; $XDG_DATA_HOME, else ~/.local/share elsewhere), checked
  * before asking SDL, which would create it. */
 WPE_Result wpe_platform_find_save_directory(const char* org, const char* app, char* out_path,

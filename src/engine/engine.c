@@ -314,6 +314,13 @@ static bool wpe__save_player_file(WPE_Engine* engine, const char* name, const ch
     return result == WPE_RESULT_OK;
 }
 
+static bool wpe__app_open_save_folder(void* user_data) {
+    WPE_Engine* engine = user_data;
+    if (!engine->window) return false; /* (headless: nobody to show it to) */
+    const char* directory = wpe__app_save_directory(engine);
+    return directory && wpe_platform_open_folder(directory) == WPE_RESULT_OK;
+}
+
 static bool wpe__app_save_bindings(void* user_data) {
     return wpe__save_player_file(user_data, WPE_BINDINGS_FILE, "bindings", wpe__write_bindings);
 }
@@ -705,7 +712,8 @@ static WPE_Result wpe__create_world(WPE_Engine* engine, const WPE_EngineDesc* de
                                    .profile = wpe__app_profile,
                                    .set_interpolation = wpe__app_set_interpolation,
                                    .get_interpolation = wpe__app_get_interpolation,
-                                   .skip_interpolation = wpe__app_skip_interpolation};
+                                   .skip_interpolation = wpe__app_skip_interpolation,
+                                   .open_save_folder = wpe__app_open_save_folder};
         WPE_ScriptApp with_net = app;
         wpe__fill_net_services(&with_net.net);
         result =

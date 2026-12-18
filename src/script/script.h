@@ -206,6 +206,9 @@ typedef struct WPE_ScriptApp {
     void (*set_interpolation)(void* user_data, bool on);
     bool (*get_interpolation)(void* user_data);
     void (*skip_interpolation)(void* user_data, WPE_Entity entity);
+    /* Shows the save directory (wpe.open_data_folder) in the system's file manager; false when there is no
+     * window to show it from (headless runs, tests) or it couldn't be shown (logged). */
+    bool (*open_save_folder)(void* user_data);
     WPE_ScriptNet net; /* Multiplayer (wpe.net_*). */
 } WPE_ScriptApp;
 

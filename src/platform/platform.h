@@ -433,6 +433,17 @@ WPE_Result wpe_platform_find_save_directory(const char* org, const char* app, ch
                                             size_t capacity);
 
 /**
+ * Shows a directory in the system's file manager (as a file:// URL; returns at once, the file manager runs on
+ * its own).
+ *
+ * @return WPE_RESULT_OK, WPE_RESULT_ERROR_NULL_ARG, WPE_RESULT_ERROR_NOT_FOUND (not a directory),
+ *         WPE_RESULT_ERROR_CAPACITY (path too long) or WPE_RESULT_ERROR_IO (no program to show it; logged).
+ *
+ * @thread_safety Main thread
+ */
+WPE_Result wpe_platform_open_folder(const char* path);
+
+/**
  * Programs built as GUI applications (the game runtime on Windows) have no console; when started
  * from a terminal, this attaches stdout/stderr to it so logs stay visible. Does nothing elsewhere
  * or when output is already redirected.

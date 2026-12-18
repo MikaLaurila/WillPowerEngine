@@ -8,6 +8,7 @@
 #define WPE_LOG_MODULE "script"
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "core/alloc.h"
@@ -1926,6 +1927,80 @@ static int wpe__api_delete_data(lua_State* L) {
     if (exists && wpe_path_remove(path) != WPE_RESULT_OK)
         luaL_errorL(L, "wpe.delete_data: cannot remove '%s'", path);
     lua_pushboolean(L, exists);
+    return 1;
+}
+
+/* The saves wpe.list_data walks for: names (with '\0' after each) into `names` while they fit, all counted.
+ */
+typedef struct wpe__ListOp {
+    const char* prefix;
+    char* names; /* NULL: count only. */
+    size_t capacity, used, count;
+} wpe__ListOp;
+
+static bool wpe__list_visit(const char* relative_path, void* user_data) {
+    wpe__ListOp* op = user_data;
+    const size_t length = strlen(relative_path);
+    if (length <= 5 || strcmp(relative_path + length - 5, ".json") != 0) return true;
+    const size_t name_length = length - 5;
+    if (name_length > WPE__SAVE_NAME_MAX || strncmp(relative_path, op->prefix, strlen(op->prefix)) != 0)
+        return true;
+    for (size_t i = 0; i < name_length;
+         ++i) { /* (save names only: not wpe.bindings.json, nor sub-folders') */
+        const char c = relative_path[i];
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' ||
+              c == '-'))
+            return true;
+    }
+    if (op->names && op->used + name_length + 1 <= op->capacity) {
+        memcpy(op->names + op->used, relative_path, name_length);
+        op->names[op->used + name_length] = '\0';
+        op->count++;
+    } else if (op->names) {
+        return false; /* (one more than when counted: a save made meanwhile) */
+    } else {
+        op->count++;
+    }
+    op->used += name_length + 1;
+    return true;
+}
+
+static int wpe__compare_names(const void* a, const void* b) {
+    return strcmp(*(const char* const*)a, *(const char* const*)b);
+}
+
+static int wpe__api_list_data(lua_State* L) {
+    const char* prefix = luaL_optstring(L, 1, "");
+    const WPE_ScriptHost* host = wpe__script_host_from(L);
+    const char* directory = host->app.save_directory ? host->app.save_directory(host->app.user_data) : NULL;
+    if (!directory || !directory[0]) luaL_errorL(L, "wpe.list_data: saving isn't available here");
+    /* Counted first, then gathered into Luau's memory (nothing of the engine's is held when it raises). */
+    wpe__ListOp op = {.prefix = prefix};
+    if (wpe_directory_walk(directory, wpe__list_visit, &op) != WPE_RESULT_OK)
+        luaL_errorL(L, "wpe.list_data: cannot read the save directory");
+    const size_t capacity = op.used;
+    op = (wpe__ListOp){.prefix = prefix, .capacity = capacity};
+    op.names = lua_newuserdata(L, capacity + 1);
+    if (capacity > 0 && wpe_directory_walk(directory, wpe__list_visit, &op) != WPE_RESULT_OK)
+        luaL_errorL(L, "wpe.list_data: cannot read the save directory");
+    const char** sorted = lua_newuserdata(L, (op.count + 1) * sizeof *sorted);
+    const char* at = op.names;
+    for (size_t i = 0; i < op.count; ++i) {
+        sorted[i] = at;
+        at += strlen(at) + 1;
+    }
+    qsort(sorted, op.count, sizeof *sorted, wpe__compare_names);
+    lua_createtable(L, (int)op.count, 0);
+    for (size_t i = 0; i < op.count; ++i) {
+        lua_pushstring(L, sorted[i]);
+        lua_rawseti(L, -2, (int)i + 1);
+    }
+    return 1;
+}
+
+static int wpe__api_open_data_folder(lua_State* L) {
+    const WPE_ScriptHost* host = wpe__script_host_from(L);
+    lua_pushboolean(L, host->app.open_save_folder && host->app.open_save_folder(host->app.user_data));
     return 1;
 }
 
@@ -5426,6 +5501,8 @@ static const luaL_Reg wpe__api[] = {
     {"save_data", wpe__api_save_data},
     {"load_data", wpe__api_load_data},
     {"delete_data", wpe__api_delete_data},
+    {"list_data", wpe__api_list_data},
+    {"open_data_folder", wpe__api_open_data_folder},
     {"set_gravity", wpe__api_set_gravity},
     {"get_gravity", wpe__api_get_gravity},
     {"play_sound", wpe__api_play_sound},

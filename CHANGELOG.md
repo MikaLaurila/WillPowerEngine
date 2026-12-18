@@ -5,6 +5,9 @@ All notable changes to WillPowerEngine are recorded here. Backward-incompatible 
 ## [Unreleased]
 
 ### Added
+- Sharing saves: `wpe.list_data(prefix?)` lists the saves there are (sorted), files a player put in the save
+  directory included, and `wpe.open_data_folder()` shows that directory in the file manager (false headless), so
+  games can let players swap files (ghost laps, levels). `wpe_platform_open_folder` in platform.
 - Texture blending: a glTF material can name a second color texture in the engine's `WPE_materials_blend`
   extension (with its own `scale`/`offset` on UV set 0), and the vertex alpha mixes it over the base texture,
   so surfaces fade into each other (asphalt into gravel, gravel into grass) instead of meeting at a seam
