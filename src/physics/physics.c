@@ -294,7 +294,10 @@ static WPE_Result wpe__create_shape(WPE_Physics* physics, WPE_Entity entity, WPE
     def.baseMaterial.restitution = collider->restitution;
     def.isSensor = collider->is_trigger;
     def.filter = wpe__layer_filter(collider->layer, collider->ignore_layers);
-    def.enableSensorEvents = true; /* Triggers report, other shapes are reported. */
+    /* Triggers report, other shapes are reported, except triangle meshes: Box3D can't test a sensor against a
+     * mesh (no proxy for one; it asserts in debug builds and tests an empty shape otherwise), and static
+     * ground lying in a checkpoint's box would be tested every step. */
+    def.enableSensorEvents = collider->shape != WPE_COLLIDER_MESH;
     def.enableContactEvents = !collider->is_trigger;
 
     const WPE_Vec3 offset = wpe_vec3_mul(collider->offset, scale);

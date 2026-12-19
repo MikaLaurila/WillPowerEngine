@@ -502,6 +502,40 @@ static void test_physics_mesh_and_convex_colliders(void) {
     destroy_world(&f);
 }
 
+/* A trigger lying on a triangle-mesh ground (a checkpoint on a race track's road): Box3D can't test a sensor
+ * against a mesh (it asserted in debug builds), so mesh colliders never visit triggers; a ball through it
+ * does. */
+static void test_physics_trigger_on_mesh_ground(void) {
+    Fixture f = make_world(GRAVITY);
+    WPE_Model* plane_model = NULL;
+    WPE_TEST_ASSERT_OK(wpe_model_create_plane(20.0f, 4, NULL, &plane_model));
+    const WPE_AssetHandle plane = wpe_test_add_model(f.assets.assets, "test/plane", plane_model);
+    const WPE_Entity ground = spawn_at(f.ecs, wpe_vec3(0, 0, 0));
+    WPE_Collider mesh = wpe_collider_default(WPE_COLLIDER_MESH);
+    mesh.model = plane;
+    add_collider(f.ecs, ground, mesh);
+    wpe_asset_release(f.assets.assets, plane);
+
+    const WPE_Entity trigger = spawn_at(f.ecs, wpe_vec3(0.0f, 0.5f, 0.0f));
+    WPE_Collider zone = wpe_collider_default(WPE_COLLIDER_BOX);
+    zone.size = wpe_vec3(4.0f, 2.0f, 4.0f); /* (Through the ground.) */
+    zone.is_trigger = true;
+    add_collider(f.ecs, trigger, zone);
+    WPE_Collider ball = wpe_collider_default(WPE_COLLIDER_SPHERE);
+    ball.size.x = 0.25f;
+    const WPE_Entity visitor = spawn_dynamic(f.ecs, wpe_vec3(0.0f, 4.0f, 0.0f), ball);
+
+    bool entered = false;
+    for (int i = 0; i < 120; ++i) {
+        WPE_TEST_ASSERT_OK(wpe_physics_step(f.physics, DT));
+        entered |= has_event(&f, WPE_PHYSICS_TRIGGER_ENTER, trigger, visitor);
+        WPE_TEST_ASSERT(!has_event(&f, WPE_PHYSICS_TRIGGER_ENTER, trigger, ground));
+    }
+    WPE_TEST_ASSERT(entered);
+    WPE_TEST_ASSERT_NEAR(0.25, transform_of(f.ecs, visitor)->position.y, 0.02); /* (On the mesh.) */
+    destroy_world(&f);
+}
+
 static void test_physics_kinematic_body_follows_transform(void) {
     Fixture f = make_world(GRAVITY);
     spawn_ground(f.ecs);
@@ -1235,31 +1269,29 @@ static void test_physics_character_component_lifecycle(void) {
     destroy_world(&f);
 }
 
-WPE_TEST_MAIN(WPE_TEST_CASE(test_physics_shape_casts_overlaps_and_filters),
-              WPE_TEST_CASE(test_physics_character_lands_walks_and_slides),
-              WPE_TEST_CASE(test_physics_character_slopes), WPE_TEST_CASE(test_physics_character_steps),
-              WPE_TEST_CASE(test_physics_character_jumps_into_a_ceiling),
-              WPE_TEST_CASE(test_physics_character_pushes_bodies_and_enters_triggers),
-              WPE_TEST_CASE(test_physics_character_teleports_past_triggers),
-              WPE_TEST_CASE(test_physics_character_resizes_where_it_fits),
-              WPE_TEST_CASE(test_physics_character_component_lifecycle),
-              WPE_TEST_CASE(test_physics_create_validates_world),
-              WPE_TEST_CASE(test_physics_create_bodies_and_initial_velocity),
-              WPE_TEST_CASE(test_physics_box_falls_and_comes_to_rest),
-              WPE_TEST_CASE(test_physics_restitution_bounces), WPE_TEST_CASE(test_physics_contact_events),
-              WPE_TEST_CASE(test_physics_trigger_enter_and_exit),
-              WPE_TEST_CASE(test_physics_collision_layers), WPE_TEST_CASE(test_physics_raycast),
-              WPE_TEST_CASE(test_physics_teleport_follows_game_code),
-              WPE_TEST_CASE(test_physics_component_removal_releases_bodies),
-              WPE_TEST_CASE(test_physics_destroy_with_live_components),
-              WPE_TEST_CASE(test_physics_is_deterministic), WPE_TEST_CASE(test_physics_lock_rotation),
-              WPE_TEST_CASE(test_physics_parented_body_writes_local_transform),
-              WPE_TEST_CASE(test_physics_scaled_collider),
-              WPE_TEST_CASE(test_physics_capsule_rests_upright_with_locked_rotation),
-              WPE_TEST_CASE(test_physics_mesh_and_convex_colliders),
-              WPE_TEST_CASE(test_physics_kinematic_body_follows_transform),
-              WPE_TEST_CASE(test_physics_velocity_force_and_impulse),
-              WPE_TEST_CASE(test_physics_refresh_rebuilds_shapes),
-              WPE_TEST_CASE(test_physics_sync_follows_edits),
-              WPE_TEST_CASE(test_physics_degenerate_transform_is_reported_once),
-              WPE_TEST_CASE(test_physics_debug_draw))
+WPE_TEST_MAIN(
+    WPE_TEST_CASE(test_physics_shape_casts_overlaps_and_filters),
+    WPE_TEST_CASE(test_physics_character_lands_walks_and_slides),
+    WPE_TEST_CASE(test_physics_character_slopes), WPE_TEST_CASE(test_physics_character_steps),
+    WPE_TEST_CASE(test_physics_character_jumps_into_a_ceiling),
+    WPE_TEST_CASE(test_physics_character_pushes_bodies_and_enters_triggers),
+    WPE_TEST_CASE(test_physics_character_teleports_past_triggers),
+    WPE_TEST_CASE(test_physics_character_resizes_where_it_fits),
+    WPE_TEST_CASE(test_physics_character_component_lifecycle),
+    WPE_TEST_CASE(test_physics_create_validates_world),
+    WPE_TEST_CASE(test_physics_create_bodies_and_initial_velocity),
+    WPE_TEST_CASE(test_physics_box_falls_and_comes_to_rest), WPE_TEST_CASE(test_physics_restitution_bounces),
+    WPE_TEST_CASE(test_physics_contact_events), WPE_TEST_CASE(test_physics_trigger_enter_and_exit),
+    WPE_TEST_CASE(test_physics_collision_layers), WPE_TEST_CASE(test_physics_raycast),
+    WPE_TEST_CASE(test_physics_teleport_follows_game_code),
+    WPE_TEST_CASE(test_physics_component_removal_releases_bodies),
+    WPE_TEST_CASE(test_physics_destroy_with_live_components), WPE_TEST_CASE(test_physics_is_deterministic),
+    WPE_TEST_CASE(test_physics_lock_rotation),
+    WPE_TEST_CASE(test_physics_parented_body_writes_local_transform),
+    WPE_TEST_CASE(test_physics_scaled_collider),
+    WPE_TEST_CASE(test_physics_capsule_rests_upright_with_locked_rotation),
+    WPE_TEST_CASE(test_physics_mesh_and_convex_colliders), WPE_TEST_CASE(test_physics_trigger_on_mesh_ground),
+    WPE_TEST_CASE(test_physics_kinematic_body_follows_transform),
+    WPE_TEST_CASE(test_physics_velocity_force_and_impulse),
+    WPE_TEST_CASE(test_physics_refresh_rebuilds_shapes), WPE_TEST_CASE(test_physics_sync_follows_edits),
+    WPE_TEST_CASE(test_physics_degenerate_transform_is_reported_once), WPE_TEST_CASE(test_physics_debug_draw))

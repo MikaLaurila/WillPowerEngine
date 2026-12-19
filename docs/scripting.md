@@ -74,7 +74,7 @@ When a scene is saved, each property is written with its current value, so a scr
   - `on_start` runs during the first update after the script is attached.
   - `on_fixed_update` only begins after `on_start` has run.
   - `on_destroy` runs only for instances that started.
-  - Collision and trigger callbacks run after each physics step, for both entities involved (each gets the other as `other`). A trigger's own script and the visiting entity's script both get `on_trigger_enter`/`on_trigger_exit`.
+  - Collision and trigger callbacks run after each physics step, for both entities involved (each gets the other as `other`). A trigger's own script and the visiting entity's script both get `on_trigger_enter`/`on_trigger_exit`. Triangle-mesh colliders (`mesh`) never enter triggers: the ground a checkpoint lies on stays quiet.
   - `on_nav_arrived` and `on_nav_failed` run on an agent's own script after the fixed step in which it got there (or got as near as it could).
   - `on_click` runs at the start of the frame, before the fixed steps and `on_update`, for each button clicked by that frame's input (on the button entity's own script).
   - `on_blur` and `on_focus` run just before that, when the focus moved since the last frame: `on_blur` on the button that lost it, then `on_focus` on the one that has it now (a click on another button focuses it before clicking it). Whatever moved it counts: the mouse, navigation, `wpe.ui_focus` (reported at the start of the next frame) or the focused button being hidden, disabled or destroyed (only `on_blur` then). Use them for highlights, sounds or a description of the focused entry.

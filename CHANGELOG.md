@@ -4,6 +4,11 @@ All notable changes to WillPowerEngine are recorded here. Backward-incompatible 
 
 ## [Unreleased]
 
+### Fixed
+- A trigger overlapping a triangle-mesh collider (a checkpoint lying on a race track's road) asserted in Debug
+  builds (Box3D can't test a sensor against a mesh) and tested an empty shape in Release: mesh colliders no
+  longer visit triggers.
+
 ### Added
 - Ropes (`WPE_Rope`, `WPE_COMP_ROPE` 35, scene key `rope`, `wpe.set/get/reset/remove_rope`): a rope, chain
   or lock of hair hanging from an entity, swinging under gravity and the scene's wind (verlet points in
