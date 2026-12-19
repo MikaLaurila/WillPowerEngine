@@ -101,6 +101,8 @@ enum WPE_BuiltinComponent {
     WPE_COMP_BLOB_SHADOW = 32, /* Round shadows dropped under things (graphics/graphics.h). */
     WPE_COMP_MARKS = 33,       /* Marks left on the ground: skid marks, tracks (graphics/graphics.h). */
     WPE_COMP_LIGHTNING = 34,   /* Lightning arcs between two points (graphics/graphics.h). */
+    WPE_COMP_ROPE = 35,        /* Ropes, chains and hair hanging and swinging (graphics/graphics.h). */
+    WPE_COMP_CLOTH = 36,       /* Banners, flags, curtains and capes in the wind (graphics/graphics.h). */
     /* Was 32 until blob shadows; raised to leave room for more built-ins. */
     WPE_COMP_USER_FIRST = 48,
 };

@@ -125,6 +125,10 @@ static const WPE_Sampler wpe__billboard_sampler = {.mag_filter = WPE_FILTER_NEAR
                                                    .min_filter = WPE_FILTER_NEAREST,
                                                    .wrap_u = WPE_WRAP_CLAMP,
                                                    .wrap_v = WPE_WRAP_CLAMP};
+static const WPE_Sampler wpe__billboard_wrap_sampler = {.mag_filter = WPE_FILTER_NEAREST,
+                                                        .min_filter = WPE_FILTER_NEAREST,
+                                                        .wrap_u = WPE_WRAP_REPEAT,
+                                                        .wrap_v = WPE_WRAP_REPEAT};
 
 /* Sprites are lit softly ("half Lambert"): a quad turned away from a light is dimmer, not black. */
 static float wpe__wrap(float ndl) {
@@ -189,9 +193,9 @@ static bool wpe__billboard_fs(const void* uniforms, const WPE_FragmentInput* in,
     WPE_Vec4 color =
         wpe_vec4(v[WPE__BV_COLOR], v[WPE__BV_COLOR + 1], v[WPE__BV_COLOR + 2], v[WPE__BV_COLOR + 3]);
     if (u->texture) {
-        const WPE_Vec4 t =
-            wpe_texture_sample_lod(u->texture, &wpe__billboard_sampler,
-                                   (WPE_Vec2){.x = v[WPE__BV_UV], .y = v[WPE__BV_UV + 1]}, 0.0f);
+        const WPE_Vec4 t = wpe_texture_sample_lod(
+            u->texture, u->wrap ? &wpe__billboard_wrap_sampler : &wpe__billboard_sampler,
+            (WPE_Vec2){.x = v[WPE__BV_UV], .y = v[WPE__BV_UV + 1]}, 0.0f);
         color = wpe_vec4(color.x * t.x, color.y * t.y, color.z * t.z, color.w * t.w);
     }
     if (u->cutout ? !(color.w >= 0.5f) : !(color.w > 0.0f)) return false;

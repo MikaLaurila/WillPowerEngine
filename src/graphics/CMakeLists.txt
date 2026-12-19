@@ -16,6 +16,8 @@ add_library(wpe_graphics STATIC
     trail.c
     marks.c
     lightning.c
+    rope.c
+    cloth.c
     transition.c
     water.c)
 add_library(wpe::graphics ALIAS wpe_graphics)

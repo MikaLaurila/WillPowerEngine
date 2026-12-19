@@ -26,6 +26,14 @@
  * - WPE_COMP_LIGHTNING (WPE_Lightning): a branching, flickering lightning arc from the entity to a point or
  *   another entity (wpe_lightning_update() changes its shape), drawn by wpe_scene_render() as camera-facing
  *   ribbons through the billboard shader, one draw per component.
+ * - WPE_COMP_ROPE (WPE_Rope): a rope, chain or lock of hair hanging from the entity, swinging under gravity
+ *   and wind (wpe_rope_update(), verlet points), maybe tied to another entity or carrying one at its end;
+ *   drawn by wpe_scene_render() as a lit, camera-facing ribbon through the billboard shader. Its image is
+ *   referenced from its add hook to its remove hook.
+ * - WPE_COMP_CLOTH (WPE_Cloth): a sheet of cloth pinned to the entity (a banner, a flag on a pole, a
+ *   curtain, a cape), moving under gravity and wind (wpe_cloth_update(), a grid of verlet points); drawn by
+ *   wpe_scene_render() as a lit, two-sided sheet through the billboard shader. Its image is referenced from
+ *   its add hook to its remove hook.
  * - WPE_COMP_SLASH (WPE_Slash): a slash sweeping along a Bezier curve (wpe_slash_update()), drawn by
  *   wpe_scene_render() as a camera-facing ribbon, thin at both ends.
  * - WPE_COMP_BLOB_SHADOW (WPE_BlobShadow): a round shadow on whatever is below the entity.
@@ -638,6 +646,144 @@ uint32_t wpe_lightning_build(const WPE_Lightning* lightning, uint32_t salt, WPE_
  * @thread_safety Thread owning the world
  */
 bool wpe_lightning_ends(const WPE_Ecs* ecs, WPE_Entity entity, WPE_Vec3* out_start, WPE_Vec3* out_end);
+
+/** The most segments a rope has (WPE_Rope.segments); it has one point more. */
+#define WPE_ROPE_MAX_SEGMENTS 32u
+/** Seconds of one step of a rope's simulation (ropes step this often whatever the frame rate). */
+#define WPE_ROPE_STEP (1.0f / 120.0f)
+
+/**
+ * A rope: `segments` pieces `length` meters long in all, hanging from the entity's origin and swinging under
+ * gravity and the scene's wind (verlet points, so it keeps its length and settles naturally). Tied to
+ * `target`'s origin, it hangs between the two; otherwise its end is free and may `carry` an entity there
+ * (placed at the end and turned with its +Y up along the rope: a lantern on a chain). A sphere of
+ * `collider_radius` around `collider`'s origin pushes it away (a body its hair or a cape falls over). Drawn
+ * as a ribbon facing the camera, `width` wide narrowing to `width_end` of it at the end, shaded round like a
+ * tube when lit, in `color` times its image (tiled every `tile` meters along it; 0: once along the whole).
+ * Hair, chains, cables, vines, bell ropes, mooring lines.
+ */
+typedef struct WPE_Rope {
+    WPE_Entity target; /* The other end is tied here (WPE_ENTITY_NULL: it hangs free). */
+    WPE_Entity carry;  /* Hung on the free end by its origin (WPE_ENTITY_NULL: none); a model hangs below it
+                        * in a child. */
+    float end_weight;  /* 1..1000: how many times as heavy the free end is as each piece of the rope (a
+                        * lantern on a chain: 10; it pulls the rope straight and the wind moves it less). */
+    float length;      /* Meters, all its segments together (it stretches a little under load). */
+    uint32_t segments; /* 1..WPE_ROPE_MAX_SEGMENTS: more bend more smoothly. */
+    float width;       /* Meters across. */
+    float width_end;   /* 0..1: the share of `width` it narrows to at its end (hair 0.2). */
+    WPE_Vec4 color;    /* RGBA, times the image. */
+    WPE_AssetHandle image; /* WPE_ASSET_IMAGE or WPE_ASSET_NONE: plain color. */
+    float tile;            /* Meters along it per repeat of the image (0: stretched once along it). */
+    float gravity;         /* m/s^2 down (9.81: as the world; less floats, like hair in water). */
+    float wind;            /* How much the scene's wind pushes it (0: not at all; 1: a cloth rope's share). */
+    float damping;         /* 0..1: how much of its swing it loses each second (0 swings on and on). */
+    float stiffness;       /* 0..1: how firmly it keeps its length (1: firm; lower: elastic, bouncy). */
+    WPE_Entity collider;   /* A sphere around this entity's origin pushes it away (WPE_ENTITY_NULL: none). */
+    float collider_radius; /* Meters. */
+    WPE_BillboardBlend blend;
+    bool lit; /* Shaded by the scene's lights and shadows (else its own colors). */
+    bool visible;
+    /* Post-processing looks (also scripts: wpe.set_glow / set_post_layer), as other effects'. */
+    float glow;
+    uint32_t post_layer;
+    /* Runtime state (read-only; reset by the add hook). */
+    const WPE_Texture* texture; /* Resolved from `image` by the add hook. */
+    WPE_Vec3 points[WPE_ROPE_MAX_SEGMENTS + 1u];
+    WPE_Vec3 previous[WPE_ROPE_MAX_SEGMENTS + 1u];
+    WPE_Vec3 anchor, end; /* Where the ends were pinned at the last step. */
+    uint32_t point_count; /* 0 until it is laid out at its first update. */
+    float pending;        /* Seconds not stepped yet (under one step). */
+} WPE_Rope;
+
+/** @return A 2 m rope of 12 segments, 4 cm thick, brown, lit, swinging in the wind, free at its end.
+ * @thread_safety Any thread */
+WPE_Rope wpe_rope_default(void);
+
+/**
+ * Steps every rope by `dt` seconds of game time in steps of WPE_ROPE_STEP (at most 8 a call: a long frame
+ * slows them rather than stretching them), with the ends pinned to their entities' world origins (moving
+ * smoothly from the last frame's place over the steps), then places what they carry. A rope that has no
+ * points yet, has changed its segments, or whose entity jumped far, is laid out straight (down, or to its
+ * target). Call it after wpe_scene_update_transforms(); `wind` may be NULL (still air). With `carry` false
+ * (an editor's edit frames) carried entities are left where they are.
+ *
+ * @return true when a rope placed an entity it carries: update the transforms again for it to show there.
+ * @thread_safety Thread owning the world
+ */
+bool wpe_rope_update(WPE_Ecs* ecs, float dt, const struct WPE_WindSettings* wind, bool carry);
+
+/** Lays a rope out straight again at its next update (after a teleport, or to drop its swing).
+ * @thread_safety Thread owning the world */
+void wpe_rope_reset(WPE_Ecs* ecs, WPE_Entity entity);
+
+/** The most points a cloth has along either side (WPE_Cloth.columns, rows). */
+#define WPE_CLOTH_MAX_SIDE 16u
+
+/** Where a cloth is held. */
+typedef enum WPE_ClothPin {
+    WPE_CLOTH_PIN_TOP = 0,     /* Its whole top edge: a banner, a curtain, a cape. */
+    WPE_CLOTH_PIN_TOP_CORNERS, /* Its two top corners: a sheet on a line, sagging between them. */
+    WPE_CLOTH_PIN_LEFT,        /* Its whole left edge: a flag on a pole. */
+} WPE_ClothPin;
+
+/**
+ * A cloth: a sheet `width` by `height` meters of `columns` x `rows` points, held to the entity where it is
+ * pinned and moving under gravity and the scene's wind (verlet points kept at their spacing, plus bending
+ * links `stiffness` firm). At rest it hangs in the entity's X-Y plane: pinned at the top it spreads across X
+ * either side of the origin and hangs down -Y; pinned at the left it runs from the origin along +X (a flag;
+ * the pole is the entity's Y axis, the flag hanging down from the origin). Pinned points follow the entity
+ * (a bone, for a cape). The wind pushes it by how squarely it meets it, so a flag ripples and a curtain
+ * billows. A sphere of `collider_radius` around `collider`'s origin keeps it off a body. Drawn on both
+ * sides, `color` times its image, stretched over it (the image's top-left at the sheet's top-left corner).
+ */
+typedef struct WPE_Cloth {
+    float width, height; /* Meters. */
+    uint32_t columns;    /* Points across: 2..WPE_CLOTH_MAX_SIDE. */
+    uint32_t rows;       /* Points down: 2..WPE_CLOTH_MAX_SIDE. */
+    WPE_ClothPin pin;
+    WPE_Vec4 color;        /* RGBA, times the image. */
+    WPE_AssetHandle image; /* WPE_ASSET_IMAGE or WPE_ASSET_NONE: plain color. */
+    float gravity;         /* m/s^2 down (9.81: as the world). */
+    float wind;            /* How much the scene's wind pushes it (1: a flag; 0: not at all). */
+    float damping;         /* 0..1: how much of its motion it loses each second. */
+    float stiffness;       /* 0..1: how firmly it resists bending (0 silk, 1 canvas). */
+    WPE_Entity collider;   /* A sphere around this entity's origin keeps it off (WPE_ENTITY_NULL: none). */
+    float collider_radius; /* Meters. */
+    WPE_BillboardBlend blend;
+    bool lit;
+    bool visible;
+    float glow;
+    uint32_t post_layer;
+    /* Runtime state (read-only; reset by the add hook). Points row by row from the top-left. */
+    const WPE_Texture* texture; /* Resolved from `image` by the add hook. */
+    WPE_Vec3 points[WPE_CLOTH_MAX_SIDE * WPE_CLOTH_MAX_SIDE];
+    WPE_Vec3 previous[WPE_CLOTH_MAX_SIDE * WPE_CLOTH_MAX_SIDE];
+    WPE_Mat4 last_world;  /* The entity's world matrix at the last update (pinned points slide from it). */
+    uint32_t point_count; /* 0 until it is laid out at its first update. */
+    uint32_t layout;      /* The grid and pin it was laid out with (a change lays it out again). */
+    float pending;        /* Seconds not stepped yet (under one step). */
+} WPE_Cloth;
+
+/** @return A 1 x 1.4 m banner of 10 x 12 points pinned along its top, off-white, lit, in the wind.
+ * @thread_safety Any thread */
+WPE_Cloth wpe_cloth_default(void);
+
+/**
+ * Steps every cloth by `dt` seconds of game time in steps of WPE_ROPE_STEP (at most 8 a call), the pinned
+ * points following the entity smoothly from the last update's place. A cloth with no points yet, a changed
+ * grid or pin, or whose entity jumped far is laid out flat at rest. Call it after
+ * wpe_scene_update_transforms(); `wind` may be NULL (still air).
+ *
+ * @thread_safety Thread owning the world
+ */
+void wpe_cloth_update(WPE_Ecs* ecs, float dt, const struct WPE_WindSettings* wind);
+
+/** Lays a cloth out flat again at its next update. @thread_safety Thread owning the world */
+void wpe_cloth_reset(WPE_Ecs* ecs, WPE_Entity entity);
+
+/** Whether point (column, row) of a cloth is pinned. @thread_safety Any thread */
+bool wpe_cloth_pinned(const WPE_Cloth* cloth, uint32_t column, uint32_t row);
 /**
  * A slash: a cubic Bezier curve (four control points in the entity's space) along which a glowing ribbon
  * sweeps when played. The visible piece is `length` of the curve long: its head runs from the start to the
@@ -775,9 +921,9 @@ WPE_Light wpe_light_default(WPE_LightType type);
 
 /**
  * Registers WPE_COMP_MESH, WPE_COMP_CAMERA, WPE_COMP_LIGHT, WPE_COMP_ANIMATOR, WPE_COMP_BILLBOARD and
- * WPE_COMP_PARTICLES, WPE_COMP_TRAIL, WPE_COMP_MARKS, WPE_COMP_LIGHTNING, WPE_COMP_SLASH, WPE_COMP_WATER,
- * WPE_COMP_BLOB_SHADOW, WPE_COMP_ANIM_STATES and WPE_COMP_ENV_ZONE (graphics/env_zone.h). Scene components
- * must be registered too (wpe_scene_register_components()).
+ * WPE_COMP_PARTICLES, WPE_COMP_TRAIL, WPE_COMP_MARKS, WPE_COMP_LIGHTNING, WPE_COMP_ROPE, WPE_COMP_CLOTH,
+ * WPE_COMP_SLASH, WPE_COMP_WATER, WPE_COMP_BLOB_SHADOW, WPE_COMP_ANIM_STATES and WPE_COMP_ENV_ZONE
+ * (graphics/env_zone.h). Scene components must be registered too (wpe_scene_register_components()).
  *
  * @param assets Borrowed; must outlive the world (component hooks release model references).
  * @return WPE_RESULT_OK, WPE_RESULT_ERROR_NULL_ARG or a registration error.

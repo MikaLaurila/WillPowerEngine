@@ -94,6 +94,52 @@ static void wpe__billboard_on_add(WPE_Ecs* ecs, WPE_Entity entity, void* compone
     }
 }
 
+static void wpe__rope_on_add(WPE_Ecs* ecs, WPE_Entity entity, void* component, void* user_data) {
+    (void)ecs;
+    WPE_Rope* rope = component;
+    rope->point_count = 0; /* (A copy lays itself out again.) */
+    rope->pending = 0.0f;
+    rope->texture = wpe_asset_image(user_data, rope->image);
+    if (rope->texture) {
+        wpe_asset_retain(user_data, rope->image);
+    } else if (rope->image != WPE_ASSET_NONE) {
+        wpe_log_error("the rope of entity 0x%08x references 0x%08x, which is not a loaded image", entity,
+                      rope->image);
+        rope->image = WPE_ASSET_NONE;
+    }
+}
+
+static void wpe__rope_on_remove(WPE_Ecs* ecs, WPE_Entity entity, void* component, void* user_data) {
+    (void)ecs;
+    (void)entity;
+    WPE_Rope* rope = component;
+    if (rope->texture) wpe_asset_release(user_data, rope->image);
+    rope->texture = NULL;
+}
+
+static void wpe__cloth_on_add(WPE_Ecs* ecs, WPE_Entity entity, void* component, void* user_data) {
+    (void)ecs;
+    WPE_Cloth* cloth = component;
+    cloth->point_count = 0; /* (A copy lays itself out again.) */
+    cloth->pending = 0.0f;
+    cloth->texture = wpe_asset_image(user_data, cloth->image);
+    if (cloth->texture) {
+        wpe_asset_retain(user_data, cloth->image);
+    } else if (cloth->image != WPE_ASSET_NONE) {
+        wpe_log_error("the cloth of entity 0x%08x references 0x%08x, which is not a loaded image", entity,
+                      cloth->image);
+        cloth->image = WPE_ASSET_NONE;
+    }
+}
+
+static void wpe__cloth_on_remove(WPE_Ecs* ecs, WPE_Entity entity, void* component, void* user_data) {
+    (void)ecs;
+    (void)entity;
+    WPE_Cloth* cloth = component;
+    if (cloth->texture) wpe_asset_release(user_data, cloth->image);
+    cloth->texture = NULL;
+}
+
 static void wpe__billboard_on_remove(WPE_Ecs* ecs, WPE_Entity entity, void* component, void* user_data) {
     (void)ecs;
     (void)entity;
@@ -183,6 +229,20 @@ WPE_Result wpe_graphics_register_components(WPE_Ecs* ecs, WPE_AssetManager* asse
           .on_remove = wpe__marks_on_remove}},
         {WPE_COMP_LIGHTNING,
          {.name = "Lightning", .size = sizeof(WPE_Lightning), .alignment = alignof(WPE_Lightning)}},
+        {WPE_COMP_ROPE,
+         {.name = "Rope",
+          .size = sizeof(WPE_Rope),
+          .alignment = alignof(WPE_Rope),
+          .on_add = wpe__rope_on_add,
+          .on_remove = wpe__rope_on_remove,
+          .hook_user_data = assets}},
+        {WPE_COMP_CLOTH,
+         {.name = "Cloth",
+          .size = sizeof(WPE_Cloth),
+          .alignment = alignof(WPE_Cloth),
+          .on_add = wpe__cloth_on_add,
+          .on_remove = wpe__cloth_on_remove,
+          .hook_user_data = assets}},
         {WPE_COMP_SLASH, {.name = "Slash", .size = sizeof(WPE_Slash), .alignment = alignof(WPE_Slash)}},
         {WPE_COMP_WATER, {.name = "Water", .size = sizeof(WPE_Water), .alignment = alignof(WPE_Water)}},
         {WPE_COMP_BLOB_SHADOW,

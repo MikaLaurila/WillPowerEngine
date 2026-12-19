@@ -149,6 +149,8 @@ static void wpe__write_ref(wpe__Saver* s, const char* key, WPE_Entity entity) {
 static void wpe__save_trail(wpe__Saver* s, WPE_Entity e);     /* With the trail's loader, below. */
 static void wpe__save_marks(wpe__Saver* s, WPE_Entity e);     /* Likewise. */
 static void wpe__save_lightning(wpe__Saver* s, WPE_Entity e); /* Likewise. */
+static void wpe__save_rope(wpe__Saver* s, WPE_Entity e);      /* Likewise. */
+static void wpe__save_cloth(wpe__Saver* s, WPE_Entity e);     /* Likewise. */
 static void wpe__save_dissolve(wpe__Saver* s, const WPE_MeshRenderer* mesh); /* With the look keys. */
 static void wpe__save_coat(wpe__Saver* s, const WPE_MeshRenderer* mesh);
 static void wpe__save_slash(wpe__Saver* s, WPE_Entity e);       /* Likewise. */
@@ -496,6 +498,8 @@ void wpe__save_entity(wpe__Saver* s, WPE_Entity e) {
     wpe__save_trail(s, e);
     wpe__save_marks(s, e);
     wpe__save_lightning(s, e);
+    wpe__save_rope(s, e);
+    wpe__save_cloth(s, e);
     wpe__save_slash(s, e);
     wpe__save_water(s, e);
     wpe__save_blob_shadow(s, e);
@@ -1178,6 +1182,136 @@ static bool wpe__load_lightning(wpe__Loader* l, WPE_Entity e, const WPE_JsonValu
     bolt.blend = (WPE_BillboardBlend)blend;
     return wpe__add(l, v, e, WPE_COMP_LIGHTNING, &bolt, "lightning");
 }
+/* ---- Ropes ---------------------------------------------------------------------------------------- */
+
+static void wpe__save_rope(wpe__Saver* s, WPE_Entity e) {
+    const WPE_Rope* r = wpe_ecs_get_component(s->context->ecs, e, WPE_COMP_ROPE);
+    if (!r) return;
+    WPE_JsonWriter* w = s->w;
+    wpe_json_write_key(w, "rope");
+    wpe_json_write_object_begin(w);
+    if (s->all_keys || r->target != WPE_ENTITY_NULL) wpe__write_ref(s, "target", r->target);
+    if (s->all_keys || r->carry != WPE_ENTITY_NULL) wpe__write_ref(s, "carry", r->carry);
+    wpe__write_number(w, "end_weight", r->end_weight);
+    wpe__write_number(w, "length", r->length);
+    wpe__write_integer(w, "segments", r->segments);
+    wpe__write_number(w, "width", r->width);
+    wpe__write_number(w, "width_end", r->width_end);
+    wpe__write_color(w, "color", r->color);
+    if (s->all_keys || r->image != WPE_ASSET_NONE) wpe__write_asset(s, "image", r->image);
+    wpe__write_number(w, "tile", r->tile);
+    wpe__write_number(w, "gravity", r->gravity);
+    wpe__write_number(w, "wind", r->wind);
+    wpe__write_number(w, "damping", r->damping);
+    wpe__write_number(w, "stiffness", r->stiffness);
+    if (s->all_keys || r->collider != WPE_ENTITY_NULL) {
+        wpe__write_ref(s, "collider", r->collider);
+        wpe__write_number(w, "collider_radius", r->collider_radius);
+    }
+    wpe__write_string(w, "blend", wpe__trail_blends[r->blend]);
+    wpe__write_bool(w, "lit", r->lit);
+    wpe__write_bool(w, "visible", r->visible);
+    wpe__save_look(s, r->glow, r->post_layer);
+    wpe_json_write_object_end(w);
+}
+
+static bool wpe__load_rope(wpe__Loader* l, WPE_Entity e, const WPE_JsonValue* v) {
+    WPE_Rope rope = wpe_rope_default();
+    uint32_t blend = rope.blend;
+    if (!WPE__JSON_CHECK_OBJECT(&l->r, v, "rope", "target", "carry", "end_weight", "length", "segments",
+                                "width", "width_end", "color", "image", "tile", "gravity", "wind", "damping",
+                                "stiffness", "collider", "collider_radius", "blend", "lit", "visible", "glow",
+                                "post_layer") ||
+        !wpe__load_look(l, v, &rope.glow, &rope.post_layer) ||
+        !wpe__read_ref_value(l, wpe_json_get(v, "target"), "target", &rope.target) ||
+        !wpe__read_ref_value(l, wpe_json_get(v, "carry"), "carry", &rope.carry) ||
+        !wpe__read_ref_value(l, wpe_json_get(v, "collider"), "collider", &rope.collider) ||
+        !wpe__json_read_float(&l->r, v, "end_weight", 1.0, 1000.0, &rope.end_weight) ||
+        !wpe__json_read_float(&l->r, v, "length", 0.0, 1000.0, &rope.length) ||
+        !wpe__json_read_uint(&l->r, v, "segments", 1, WPE_ROPE_MAX_SEGMENTS, &rope.segments) ||
+        !wpe__json_read_float(&l->r, v, "width", 0.0, 100.0, &rope.width) ||
+        !wpe__json_read_float(&l->r, v, "width_end", 0.0, 1.0, &rope.width_end) ||
+        !wpe__read_color(l, v, "color", &rope.color) ||
+        !wpe__json_read_float(&l->r, v, "tile", 0.0, 1000.0, &rope.tile) ||
+        !wpe__json_read_float(&l->r, v, "gravity", -100.0, 100.0, &rope.gravity) ||
+        !wpe__json_read_float(&l->r, v, "wind", -100.0, 100.0, &rope.wind) ||
+        !wpe__json_read_float(&l->r, v, "damping", 0.0, 1.0, &rope.damping) ||
+        !wpe__json_read_float(&l->r, v, "stiffness", 0.0, 1.0, &rope.stiffness) ||
+        !wpe__json_read_float(&l->r, v, "collider_radius", 0.0, 1000.0, &rope.collider_radius) ||
+        !wpe__json_read_enum(&l->r, v, "blend", wpe__trail_blends, WPE__COUNT(wpe__trail_blends), &blend) ||
+        !wpe__json_read_bool(&l->r, v, "lit", &rope.lit) ||
+        !wpe__json_read_bool(&l->r, v, "visible", &rope.visible))
+        return false;
+    rope.blend = (WPE_BillboardBlend)blend;
+    if (!wpe__read_asset(l, v, "image", WPE_ASSET_IMAGE, &rope.image)) return false;
+    const bool ok = wpe__add(l, v, e, WPE_COMP_ROPE, &rope, "rope");
+    wpe_asset_release(l->context->assets, rope.image); /* The component holds its own reference. */
+    return ok;
+}
+
+/* ---- Cloth ---------------------------------------------------------------------------------------- */
+
+static const char* const wpe__cloth_pins[] = {"top", "top_corners", "left"};
+
+static void wpe__save_cloth(wpe__Saver* s, WPE_Entity e) {
+    const WPE_Cloth* c = wpe_ecs_get_component(s->context->ecs, e, WPE_COMP_CLOTH);
+    if (!c) return;
+    WPE_JsonWriter* w = s->w;
+    wpe_json_write_key(w, "cloth");
+    wpe_json_write_object_begin(w);
+    wpe__write_number(w, "width", c->width);
+    wpe__write_number(w, "height", c->height);
+    wpe__write_integer(w, "columns", c->columns);
+    wpe__write_integer(w, "rows", c->rows);
+    wpe__write_string(w, "pin", wpe__cloth_pins[c->pin]);
+    wpe__write_color(w, "color", c->color);
+    if (s->all_keys || c->image != WPE_ASSET_NONE) wpe__write_asset(s, "image", c->image);
+    wpe__write_number(w, "gravity", c->gravity);
+    wpe__write_number(w, "wind", c->wind);
+    wpe__write_number(w, "damping", c->damping);
+    wpe__write_number(w, "stiffness", c->stiffness);
+    if (s->all_keys || c->collider != WPE_ENTITY_NULL) {
+        wpe__write_ref(s, "collider", c->collider);
+        wpe__write_number(w, "collider_radius", c->collider_radius);
+    }
+    wpe__write_string(w, "blend", wpe__trail_blends[c->blend]);
+    wpe__write_bool(w, "lit", c->lit);
+    wpe__write_bool(w, "visible", c->visible);
+    wpe__save_look(s, c->glow, c->post_layer);
+    wpe_json_write_object_end(w);
+}
+
+static bool wpe__load_cloth(wpe__Loader* l, WPE_Entity e, const WPE_JsonValue* v) {
+    WPE_Cloth cloth = wpe_cloth_default();
+    uint32_t blend = cloth.blend, pin = cloth.pin;
+    if (!WPE__JSON_CHECK_OBJECT(&l->r, v, "cloth", "width", "height", "columns", "rows", "pin", "color",
+                                "image", "gravity", "wind", "damping", "stiffness", "collider",
+                                "collider_radius", "blend", "lit", "visible", "glow", "post_layer") ||
+        !wpe__load_look(l, v, &cloth.glow, &cloth.post_layer) ||
+        !wpe__read_ref_value(l, wpe_json_get(v, "collider"), "collider", &cloth.collider) ||
+        !wpe__json_read_float(&l->r, v, "width", 0.001, 1000.0, &cloth.width) ||
+        !wpe__json_read_float(&l->r, v, "height", 0.001, 1000.0, &cloth.height) ||
+        !wpe__json_read_uint(&l->r, v, "columns", 2, WPE_CLOTH_MAX_SIDE, &cloth.columns) ||
+        !wpe__json_read_uint(&l->r, v, "rows", 2, WPE_CLOTH_MAX_SIDE, &cloth.rows) ||
+        !wpe__json_read_enum(&l->r, v, "pin", wpe__cloth_pins, WPE__COUNT(wpe__cloth_pins), &pin) ||
+        !wpe__read_color(l, v, "color", &cloth.color) ||
+        !wpe__json_read_float(&l->r, v, "gravity", -100.0, 100.0, &cloth.gravity) ||
+        !wpe__json_read_float(&l->r, v, "wind", -100.0, 100.0, &cloth.wind) ||
+        !wpe__json_read_float(&l->r, v, "damping", 0.0, 1.0, &cloth.damping) ||
+        !wpe__json_read_float(&l->r, v, "stiffness", 0.0, 1.0, &cloth.stiffness) ||
+        !wpe__json_read_float(&l->r, v, "collider_radius", 0.0, 1000.0, &cloth.collider_radius) ||
+        !wpe__json_read_enum(&l->r, v, "blend", wpe__trail_blends, WPE__COUNT(wpe__trail_blends), &blend) ||
+        !wpe__json_read_bool(&l->r, v, "lit", &cloth.lit) ||
+        !wpe__json_read_bool(&l->r, v, "visible", &cloth.visible))
+        return false;
+    cloth.blend = (WPE_BillboardBlend)blend;
+    cloth.pin = (WPE_ClothPin)pin;
+    if (!wpe__read_asset(l, v, "image", WPE_ASSET_IMAGE, &cloth.image)) return false;
+    const bool ok = wpe__add(l, v, e, WPE_COMP_CLOTH, &cloth, "cloth");
+    wpe_asset_release(l->context->assets, cloth.image); /* The component holds its own reference. */
+    return ok;
+}
+
 static void wpe__save_slash(wpe__Saver* s, WPE_Entity e) {
     const WPE_Slash* slash = wpe_ecs_get_component(s->context->ecs, e, WPE_COMP_SLASH);
     if (!slash) return;
@@ -2312,8 +2446,8 @@ bool wpe__load_entities(wpe__Loader* l, const WPE_JsonValue* entities, WPE_Entit
         const WPE_JsonValue* v = wpe_json_at(entities, i);
         if (!WPE__JSON_CHECK_OBJECT(&l->r, v, "entity", "id", "name", "parent", "transform", "instance",
                                     "mesh", "camera", "light", "billboard", "particles", "trail", "marks",
-                                    "lightning", "slash", "water", "blob_shadow", "env_zone", "net",
-                                    "animator", "rigidbody", "collider", "character", "nav_agent",
+                                    "lightning", "rope", "cloth", "slash", "water", "blob_shadow", "env_zone",
+                                    "net", "animator", "rigidbody", "collider", "character", "nav_agent",
                                     "nav_obstacle", "audio_source", "ui", "sprite", "text", "button",
                                     "toggle", "slider", "text_input", "script", "components", "prefab"))
             return false;
@@ -2382,6 +2516,8 @@ bool wpe__load_entities(wpe__Loader* l, const WPE_JsonValue* entities, WPE_Entit
         {"trail", wpe__load_trail},
         {"marks", wpe__load_marks},
         {"lightning", wpe__load_lightning},
+        {"rope", wpe__load_rope},
+        {"cloth", wpe__load_cloth},
         {"slash", wpe__load_slash},
         {"water", wpe__load_water},
         {"blob_shadow", wpe__load_blob_shadow},
@@ -2552,6 +2688,8 @@ static const struct {
     {"trail", WPE_COMP_TRAIL, wpe__load_trail},
     {"marks", WPE_COMP_MARKS, wpe__load_marks},
     {"lightning", WPE_COMP_LIGHTNING, wpe__load_lightning},
+    {"rope", WPE_COMP_ROPE, wpe__load_rope},
+    {"cloth", WPE_COMP_CLOTH, wpe__load_cloth},
     {"slash", WPE_COMP_SLASH, wpe__load_slash},
     {"water", WPE_COMP_WATER, wpe__load_water},
     {"blob_shadow", WPE_COMP_BLOB_SHADOW, wpe__load_blob_shadow},
@@ -2682,10 +2820,10 @@ WPE_Result wpe_scene_create_entity(const WPE_SceneContext* context, const WPE_Js
     /* "id" is accepted and ignored, so a saved entity (wpe_scene_save_entity) can be fed back as a copy. */
     if (!WPE__JSON_CHECK_OBJECT(&l.r, description, "entity", "id", "name", "parent", "transform", "instance",
                                 "mesh", "camera", "light", "billboard", "particles", "trail", "marks",
-                                "lightning", "slash", "water", "blob_shadow", "env_zone", "net", "animator",
-                                "rigidbody", "collider", "character", "nav_agent", "nav_obstacle",
-                                "audio_source", "ui", "sprite", "text", "button", "toggle", "slider",
-                                "text_input", "script", "components", "prefab"))
+                                "lightning", "rope", "cloth", "slash", "water", "blob_shadow", "env_zone",
+                                "net", "animator", "rigidbody", "collider", "character", "nav_agent",
+                                "nav_obstacle", "audio_source", "ui", "sprite", "text", "button", "toggle",
+                                "slider", "text_input", "script", "components", "prefab"))
         return l.r.result;
     /* A prefab instance starts from its prefab; the description's parts then replace the root's. */
     const WPE_JsonValue* prefab = wpe_json_get(description, "prefab");
@@ -2699,11 +2837,11 @@ WPE_Result wpe_scene_create_entity(const WPE_SceneContext* context, const WPE_Js
     }
     /* The scene-file order: identity first, then components, scripts last. */
     static const char* const order[] = {
-        "name",        "transform",    "parent",       "instance", "mesh",      "camera",   "light",
-        "billboard",   "particles",    "trail",        "marks",    "lightning", "slash",    "water",
-        "blob_shadow", "env_zone",     "net",          "animator", "rigidbody", "collider", "character",
-        "nav_agent",   "nav_obstacle", "audio_source", "ui",       "sprite",    "text",     "button",
-        "toggle",      "slider",       "text_input"};
+        "name",      "transform", "parent",      "instance",     "mesh",         "camera",   "light",
+        "billboard", "particles", "trail",       "marks",        "lightning",    "rope",     "cloth",
+        "slash",     "water",     "blob_shadow", "env_zone",     "net",          "animator", "rigidbody",
+        "collider",  "character", "nav_agent",   "nav_obstacle", "audio_source", "ui",       "sprite",
+        "text",      "button",    "toggle",      "slider",       "text_input"};
     bool ok = true;
     for (size_t i = 0; ok && i < sizeof order / sizeof order[0]; ++i) {
         const WPE_JsonValue* value = wpe_json_get(description, order[i]);

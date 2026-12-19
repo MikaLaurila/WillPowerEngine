@@ -818,12 +818,12 @@ static void wpe__grow_box(WPE_Aabb* box, WPE_Vec3 p) {
  * cut-outs with the opaque geometry, blended ones back to front with the other transparent geometry. */
 /* `farthest`: sorted as if behind everything (marks on the ground, drawn before what is seen through above
  * them), not by the box's center. */
-static WPE_Result wpe__submit_quads_sorted(WPE_SceneRenderer* sr, WPE_Renderer* renderer,
-                                           const wpe__BillboardPass* pass, const WPE_Texture* texture,
-                                           WPE_BillboardBlend blend, bool lit, WPE_Aabb box,
-                                           const wpe__BillboardVertex* vertices, const uint32_t* indices,
-                                           uint32_t quads, bool farthest, float depth_bias, float glow,
-                                           uint32_t post_layer) {
+static WPE_Result wpe__submit_quads_wrapped(WPE_SceneRenderer* sr, WPE_Renderer* renderer,
+                                            const wpe__BillboardPass* pass, const WPE_Texture* texture,
+                                            WPE_BillboardBlend blend, bool lit, WPE_Aabb box,
+                                            const wpe__BillboardVertex* vertices, const uint32_t* indices,
+                                            uint32_t quads, bool farthest, float depth_bias, float glow,
+                                            uint32_t post_layer, bool wrap) {
     const WPE_Vec3 center = wpe_vec3_scale(wpe_vec3_add(box.min, box.max), 0.5f);
     wpe__BillboardUniforms uniforms = {
         .view_projection = *pass->view_projection,
@@ -833,6 +833,7 @@ static WPE_Result wpe__submit_quads_sorted(WPE_SceneRenderer* sr, WPE_Renderer* 
         .cutout = blend == WPE_BILLBOARD_CUTOUT,
         .additive = blend == WPE_BILLBOARD_ADDITIVE,
         .lit = lit,
+        .wrap = wrap,
         .glow = glow,
     };
     if (lit) {
@@ -879,6 +880,16 @@ static WPE_Result wpe__submit_quads_sorted(WPE_SceneRenderer* sr, WPE_Renderer* 
                                                          .sort_key = sort_key,
                                                          .vertex_snap = pass->settings->vertex_snap,
                                                          .post_layer = post_layer});
+}
+
+static WPE_Result wpe__submit_quads_sorted(WPE_SceneRenderer* sr, WPE_Renderer* renderer,
+                                           const wpe__BillboardPass* pass, const WPE_Texture* texture,
+                                           WPE_BillboardBlend blend, bool lit, WPE_Aabb box,
+                                           const wpe__BillboardVertex* vertices, const uint32_t* indices,
+                                           uint32_t quads, bool farthest, float depth_bias, float glow,
+                                           uint32_t post_layer) {
+    return wpe__submit_quads_wrapped(sr, renderer, pass, texture, blend, lit, box, vertices, indices, quads,
+                                     farthest, depth_bias, glow, post_layer, false);
 }
 
 static WPE_Result wpe__submit_quads(WPE_SceneRenderer* sr, WPE_Renderer* renderer,
@@ -1338,6 +1349,172 @@ static WPE_Result wpe__render_lightning(WPE_SceneRenderer* sr, WPE_Renderer* ren
 
 /* ---- Slashes -------------------------------------------------------------------------------------- */
 
+/* One draw per rope: a camera-facing ribbon through its points, Catmull-Rom smoothed (two pieces per
+ * segment), three vertices across with normals turning from one side through the camera to the other, so
+ * it is lit round like a tube. */
+static WPE_Result wpe__render_ropes(WPE_SceneRenderer* sr, WPE_Renderer* renderer, const WPE_Ecs* ecs,
+                                    const wpe__BillboardPass* pass) {
+    enum { SMOOTH = 2 };
+    const wpe__Frustum frustum = wpe__frustum_from_matrix(pass->view_projection);
+    WPE_Result result = WPE_RESULT_OK;
+    WPE_EcsIter it = wpe_ecs_query((WPE_Ecs*)ecs, (WPE_EcsQuery){.all = WPE_ECS_MASK(WPE_COMP_ROPE)});
+    while (wpe_ecs_iter_next(&it) && result == WPE_RESULT_OK) {
+        const WPE_Rope* rope = wpe_ecs_iter_get(&it, WPE_COMP_ROPE);
+        if (!rope->visible || rope->point_count < 2u || !(rope->width > 0.0f)) continue;
+        const uint32_t n = rope->point_count;
+        const uint32_t count = (n - 1u) * SMOOTH + 1u;
+        WPE_Vec3* points = wpe_arena_alloc(&sr->frame, (size_t)count * sizeof *points, 0);
+        float* along = wpe_arena_alloc(&sr->frame, (size_t)count * sizeof *along, 0);
+        if (!points || !along) return WPE_RESULT_ERROR_OUT_OF_MEMORY;
+        const WPE_Vec3* p = rope->points;
+        for (uint32_t i = 0; i + 1u < n; ++i) {
+            const WPE_Vec3 p0 = p[i > 0 ? i - 1u : i], p1 = p[i], p2 = p[i + 1u],
+                           p3 = p[i + 2u < n ? i + 2u : i + 1u];
+            for (uint32_t s = 0; s < SMOOTH; ++s) {
+                const float t = (float)s / SMOOTH, t2 = t * t, t3 = t2 * t;
+                WPE_Vec3 q;
+                for (int c = 0; c < 3; ++c)
+                    q.v[c] = 0.5f * (2.0f * p1.v[c] + (p2.v[c] - p0.v[c]) * t +
+                                     (2.0f * p0.v[c] - 5.0f * p1.v[c] + 4.0f * p2.v[c] - p3.v[c]) * t2 +
+                                     (3.0f * p1.v[c] - p0.v[c] - 3.0f * p2.v[c] + p3.v[c]) * t3);
+                points[i * SMOOTH + s] = q;
+            }
+        }
+        points[count - 1u] = p[n - 1u];
+        along[0] = 0.0f;
+        for (uint32_t k = 1; k < count; ++k)
+            along[k] = along[k - 1u] + wpe_vec3_length(wpe_vec3_sub(points[k], points[k - 1u]));
+        const float total = along[count - 1u] > 1e-6f ? along[count - 1u] : 1.0f;
+        const float end_share = fminf(fmaxf(rope->width_end, 0.0f), 1.0f);
+        WPE_Aabb box = {.min = points[0], .max = points[0]};
+        const float half_width = 0.5f * rope->width;
+        for (uint32_t k = 0; k < count; ++k) {
+            wpe__grow_box(&box, wpe_vec3_add(points[k], wpe_vec3(half_width, half_width, half_width)));
+            wpe__grow_box(&box, wpe_vec3_sub(points[k], wpe_vec3(half_width, half_width, half_width)));
+        }
+        if (pass->settings->frustum_culling && !wpe__aabb_visible(&frustum, &box)) continue;
+        const uint32_t quads = (count - 1u) * 2u;
+        wpe__BillboardVertex* vertices = wpe_arena_alloc(&sr->frame, (size_t)quads * 4 * sizeof *vertices, 0);
+        uint32_t* indices = wpe_arena_alloc(&sr->frame, (size_t)quads * 6 * sizeof *indices, 0);
+        if (!vertices || !indices) return WPE_RESULT_ERROR_OUT_OF_MEMORY;
+        /* Each point's side (half the width across, facing the camera) and its normal toward the camera. */
+        WPE_Vec3* sides = wpe_arena_alloc(&sr->frame, (size_t)count * 2 * sizeof *sides, 0);
+        if (!sides) return WPE_RESULT_ERROR_OUT_OF_MEMORY;
+        WPE_Vec3* facing = sides + count;
+        for (uint32_t k = 0; k < count; ++k) {
+            const WPE_Vec3 tangent =
+                wpe_vec3_sub(points[k + 1u < count ? k + 1u : k], points[k > 0 ? k - 1u : k]);
+            const WPE_Vec3 view = wpe_vec3_sub(pass->camera_position, points[k]);
+            WPE_Vec3 side = wpe_vec3_cross(tangent, view);
+            const float length = wpe_vec3_length(side);
+            const float width = half_width * (1.0f + (end_share - 1.0f) * along[k] / total);
+            side = length > 1e-9f ? wpe_vec3_scale(side, width / length) : wpe_vec3(0, 0, 0);
+            sides[k] = side;
+            /* Toward the camera, square to the rope. */
+            WPE_Vec3 out = wpe_vec3_cross(side, tangent);
+            if (wpe_vec3_dot(out, view) < 0.0f) out = wpe_vec3_scale(out, -1.0f);
+            facing[k] = wpe_vec3_normalize(out);
+        }
+        const float tile = rope->tile > 0.0f ? rope->tile : total;
+        uint32_t q = 0;
+        for (uint32_t k = 0; k + 1u < count; ++k) {
+            for (int h = 0; h < 2; ++h) {
+                /* Across: -1 (one edge), 0 (the middle), 1 (the other edge). */
+                const float outer = h == 0 ? -1.0f : 1.0f;
+                const float across[4] = {0.0f, outer, outer, 0.0f};
+                const uint32_t point[4] = {k, k, k + 1u, k + 1u};
+                for (int v = 0; v < 4; ++v) {
+                    const uint32_t at = point[v];
+                    const WPE_Vec3 side = sides[at];
+                    const float side_length = wpe_vec3_length(side);
+                    const WPE_Vec3 side_dir = side_length > 1e-9f
+                                                  ? wpe_vec3_scale(side, across[v] / side_length)
+                                                  : wpe_vec3(0, 0, 0);
+                    WPE_Vec3 normal =
+                        across[v] == 0.0f
+                            ? facing[at]
+                            : wpe_vec3_normalize(wpe_vec3_add(side_dir, wpe_vec3_scale(facing[at], 0.35f)));
+                    wpe__BillboardVertex* out = &vertices[(size_t)q * 4 + (size_t)v];
+                    *out = (wpe__BillboardVertex){
+                        .position = wpe_vec3_add(points[at], wpe_vec3_scale(side, across[v])),
+                        .normal = normal,
+                        .u = 0.5f + 0.5f * across[v],
+                        .v = along[at] / tile};
+                    for (int c = 0; c < 4; ++c)
+                        out->color[c] = rope->color.v[c];
+                }
+                const uint32_t first = q * 4;
+                const uint32_t quad_indices[6] = {first, first + 1, first + 2, first, first + 2, first + 3};
+                memcpy(&indices[(size_t)q * 6], quad_indices, sizeof quad_indices);
+                ++q;
+            }
+        }
+        result = wpe__submit_quads_wrapped(sr, renderer, pass, rope->texture, rope->blend, rope->lit, box,
+                                           vertices, indices, q, false, 0.0f, rope->glow, rope->post_layer,
+                                           rope->tile > 0.0f);
+    }
+    return result;
+}
+
+/* One draw per cloth: a quad per cell of its grid with smooth normals from neighbouring points (the
+ * billboard shader turns them toward the camera, so both sides are lit), the image stretched over it. */
+static WPE_Result wpe__render_cloths(WPE_SceneRenderer* sr, WPE_Renderer* renderer, const WPE_Ecs* ecs,
+                                     const wpe__BillboardPass* pass) {
+    const wpe__Frustum frustum = wpe__frustum_from_matrix(pass->view_projection);
+    WPE_Result result = WPE_RESULT_OK;
+    WPE_EcsIter it = wpe_ecs_query((WPE_Ecs*)ecs, (WPE_EcsQuery){.all = WPE_ECS_MASK(WPE_COMP_CLOTH)});
+    while (wpe_ecs_iter_next(&it) && result == WPE_RESULT_OK) {
+        const WPE_Cloth* cloth = wpe_ecs_iter_get(&it, WPE_COMP_CLOTH);
+        const uint32_t columns = cloth->layout & 0xFFu, rows = (cloth->layout >> 8) & 0xFFu;
+        if (!cloth->visible || cloth->point_count == 0 || columns * rows != cloth->point_count) continue;
+        const WPE_Vec3* p = cloth->points;
+        WPE_Aabb box = {.min = p[0], .max = p[0]};
+        for (uint32_t i = 1; i < cloth->point_count; ++i)
+            wpe__grow_box(&box, p[i]);
+        if (pass->settings->frustum_culling && !wpe__aabb_visible(&frustum, &box)) continue;
+        WPE_Vec3* normals = wpe_arena_alloc(&sr->frame, (size_t)cloth->point_count * sizeof *normals, 0);
+        const uint32_t quads = (columns - 1u) * (rows - 1u);
+        wpe__BillboardVertex* vertices = wpe_arena_alloc(&sr->frame, (size_t)quads * 4 * sizeof *vertices, 0);
+        uint32_t* indices = wpe_arena_alloc(&sr->frame, (size_t)quads * 6 * sizeof *indices, 0);
+        if (!normals || !vertices || !indices) return WPE_RESULT_ERROR_OUT_OF_MEMORY;
+        for (uint32_t r = 0; r < rows; ++r) {
+            for (uint32_t c = 0; c < columns; ++c) {
+                const WPE_Vec3 across = wpe_vec3_sub(p[r * columns + (c + 1u < columns ? c + 1u : c)],
+                                                     p[r * columns + (c > 0 ? c - 1u : c)]);
+                const WPE_Vec3 down = wpe_vec3_sub(p[(r + 1u < rows ? r + 1u : r) * columns + c],
+                                                   p[(r > 0 ? r - 1u : r) * columns + c]);
+                const WPE_Vec3 n = wpe_vec3_cross(across, down);
+                const float length = wpe_vec3_length(n);
+                normals[r * columns + c] =
+                    length > 1e-12f ? wpe_vec3_scale(n, 1.0f / length) : wpe_vec3(0, 0, 1);
+            }
+        }
+        uint32_t q = 0;
+        for (uint32_t r = 0; r + 1u < rows; ++r) {
+            for (uint32_t c = 0; c + 1u < columns; ++c) {
+                const uint32_t corner[4][2] = {{c, r}, {c, r + 1u}, {c + 1u, r + 1u}, {c + 1u, r}};
+                for (int v = 0; v < 4; ++v) {
+                    const uint32_t i = corner[v][1] * columns + corner[v][0];
+                    wpe__BillboardVertex* out = &vertices[(size_t)q * 4 + (size_t)v];
+                    *out = (wpe__BillboardVertex){.position = p[i],
+                                                  .normal = normals[i],
+                                                  .u = (float)corner[v][0] / (float)(columns - 1u),
+                                                  .v = (float)corner[v][1] / (float)(rows - 1u)};
+                    for (int k = 0; k < 4; ++k)
+                        out->color[k] = cloth->color.v[k];
+                }
+                const uint32_t first = q * 4;
+                const uint32_t quad_indices[6] = {first, first + 1, first + 2, first, first + 2, first + 3};
+                memcpy(&indices[(size_t)q * 6], quad_indices, sizeof quad_indices);
+                ++q;
+            }
+        }
+        result = wpe__submit_quads(sr, renderer, pass, cloth->texture, cloth->blend, cloth->lit, box,
+                                   vertices, indices, q, cloth->glow, cloth->post_layer);
+    }
+    return result;
+}
+
 /* One draw per playing slash: its visible piece of the curve as a camera-facing ribbon, thin at both ends
  * (a sine across its length), colored from tail to head. */
 static WPE_Result wpe__render_slashes(WPE_SceneRenderer* sr, WPE_Renderer* renderer, const WPE_Ecs* ecs,
@@ -1614,6 +1791,8 @@ WPE_Result wpe_scene_render(WPE_SceneRenderer* sr, WPE_Renderer* renderer, const
                                     wpe_ecs_component_count(ecs, WPE_COMP_TRAIL) > 0 ||
                                     wpe_ecs_component_count(ecs, WPE_COMP_MARKS) > 0 ||
                                     wpe_ecs_component_count(ecs, WPE_COMP_LIGHTNING) > 0 ||
+                                    wpe_ecs_component_count(ecs, WPE_COMP_ROPE) > 0 ||
+                                    wpe_ecs_component_count(ecs, WPE_COMP_CLOTH) > 0 ||
                                     wpe_ecs_component_count(ecs, WPE_COMP_SLASH) > 0)) {
         wpe__BillboardPass pass = {.view = &view,
                                    .view_projection = &view_projection,
@@ -1629,6 +1808,8 @@ WPE_Result wpe_scene_render(WPE_SceneRenderer* sr, WPE_Renderer* renderer, const
             if (result == WPE_RESULT_OK) result = wpe__render_billboards(sr, renderer, ecs, &pass, &stats);
             if (result == WPE_RESULT_OK) result = wpe__render_particles(sr, renderer, ecs, &pass, &stats);
             if (result == WPE_RESULT_OK) result = wpe__render_trails(sr, renderer, ecs, &pass, &stats);
+            if (result == WPE_RESULT_OK) result = wpe__render_ropes(sr, renderer, ecs, &pass);
+            if (result == WPE_RESULT_OK) result = wpe__render_cloths(sr, renderer, ecs, &pass);
             if (result == WPE_RESULT_OK) result = wpe__render_slashes(sr, renderer, ecs, &pass);
             if (result == WPE_RESULT_OK) result = wpe__render_lightning(sr, renderer, ecs, &pass);
         }

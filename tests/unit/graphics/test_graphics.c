@@ -2882,6 +2882,294 @@ static void test_graphics_lightning_shapes_and_draws(void) {
     wpe_test_assets_destroy(&t);
 }
 
+/* Steps a rope `frames` times by `dt`, with transforms updated before each (as the engine does). */
+static void step_rope(WPE_Ecs* ecs, uint32_t frames, float dt, const WPE_WindSettings* wind) {
+    for (uint32_t f = 0; f < frames; ++f) {
+        WPE_TEST_ASSERT_OK(wpe_scene_update_transforms(ecs));
+        if (wpe_rope_update(ecs, dt, wind, true)) WPE_TEST_ASSERT_OK(wpe_scene_update_transforms(ecs));
+    }
+}
+
+/* Where the end of a rope pushed sideways is after `frames` frames of `dt` (its own world). */
+static WPE_Vec3 pushed_rope_end(WPE_AssetManager* assets, uint32_t frames, float dt) {
+    WPE_Ecs* ecs = make_world(assets);
+    const WPE_Entity e = spawn_point(ecs, wpe_vec3(0, 3, 0));
+    WPE_Rope settings = wpe_rope_default();
+    settings.segments = 10;
+    WPE_TEST_ASSERT_OK(wpe_ecs_add_component(ecs, e, WPE_COMP_ROPE, &settings, NULL));
+    step_rope(ecs, 1, 0.0f, NULL); /* (Laid out.) */
+    WPE_Rope* rope = wpe_ecs_get_component(ecs, e, WPE_COMP_ROPE);
+    rope->points[10].x += 0.5f;
+    step_rope(ecs, frames, dt, NULL);
+    const WPE_Vec3 end = rope->points[10];
+    wpe_ecs_destroy(ecs);
+    return end;
+}
+
+/* A rope hangs straight down at its length, sags between two ends it is tied to, carries an entity at its
+ * free end, swings when its anchor moves and settles again, leans in the wind, steps the same whatever
+ * the frame rate, lays itself out again after a jump, and draws one lit ribbon. */
+static void test_graphics_rope_hangs_swings_and_draws(void) {
+    WPE_TestAssets t = wpe_test_assets_create(NULL, 0);
+    WPE_Ecs* ecs = make_world(t.assets);
+    const WPE_Entity hook = spawn_point(ecs, wpe_vec3(0, 3, 0));
+    const WPE_Entity lamp = spawn_point(ecs, wpe_vec3(9, 9, 9));
+    WPE_Rope settings = wpe_rope_default();
+    settings.length = 2.0f;
+    settings.segments = 8;
+    settings.carry = lamp;
+    settings.end_weight = 10.0f;
+    WPE_TEST_ASSERT_OK(wpe_ecs_add_component(ecs, hook, WPE_COMP_ROPE, &settings, NULL));
+    WPE_Rope* rope = wpe_ecs_get_component(ecs, hook, WPE_COMP_ROPE);
+    WPE_TEST_ASSERT_EQ_UINT(0, rope->point_count);
+
+    /* Hanging still: straight down, its end where the lamp is. */
+    step_rope(ecs, 60, 1.0f / 60.0f, NULL);
+    WPE_TEST_ASSERT_EQ_UINT(9, rope->point_count);
+    WPE_TEST_ASSERT_NEAR(0.0, rope->points[8].x, 1e-4);
+    WPE_TEST_ASSERT(rope->points[8].y > 0.95f && rope->points[8].y < 1.02f); /* (It stretches a hair.) */
+    const WPE_Transform* lamp_t = wpe_ecs_get_component(ecs, lamp, WPE_COMP_TRANSFORM);
+    WPE_TEST_ASSERT_NEAR(rope->points[8].y, lamp_t->world.m[3][1], 1e-4);
+    WPE_TEST_ASSERT_NEAR(0.0, lamp_t->world.m[3][0], 1e-4);
+
+    /* The hook moves: the rope swings behind it (the end lags), then settles under it again. */
+    WPE_Transform* hook_t = wpe_ecs_get_component(ecs, hook, WPE_COMP_TRANSFORM);
+    hook_t->position.x = 1.0f;
+    step_rope(ecs, 6, 1.0f / 60.0f, NULL);
+    WPE_TEST_ASSERT(rope->points[8].x < 0.6f);
+    rope->damping = 0.9f;
+    step_rope(ecs, 600, 1.0f / 60.0f, NULL);
+    WPE_TEST_ASSERT_NEAR(1.0, rope->points[8].x, 0.02);
+    /* The lamp turns with its +Y up the rope: straight up when it hangs still. */
+    WPE_TEST_ASSERT_NEAR(1.0, lamp_t->world.m[1][1], 1e-3);
+
+    /* Wind toward +X leans it that way. */
+    WPE_WindSettings wind = wpe_wind_default();
+    wind.direction = (WPE_Vec2){.x = 1.0f, .y = 0.0f};
+    wind.strength = 0.5f;
+    wind.gust_speed = 0.0f;
+    wind.flutter = 0.0f;
+    rope->end_weight = 1.0f;
+    step_rope(ecs, 300, 1.0f / 60.0f, &wind);
+    WPE_TEST_ASSERT(rope->points[8].x > 1.3f);
+
+    /* The same steps whatever the frame rate: 1/30 s frames end where twice as many 1/60 s frames do. */
+    const WPE_Vec3 at_30 = pushed_rope_end(t.assets, 30, 1.0f / 30.0f);
+    const WPE_Vec3 at_60 = pushed_rope_end(t.assets, 60, 1.0f / 60.0f);
+    WPE_TEST_ASSERT(wpe_vec3_length(wpe_vec3_sub(at_30, at_60)) < 1e-4f);
+    WPE_TEST_ASSERT(fabsf(at_60.x) > 1e-3f); /* (It still swings: the check means something.) */
+
+    /* Tied to another entity, it hangs between the two and sags below them. */
+    const WPE_Entity post = spawn_point(ecs, wpe_vec3(2, 3, 0));
+    rope->target = post;
+    rope->carry = WPE_ENTITY_NULL;
+    rope->length = 3.0f;
+    hook_t = wpe_ecs_get_component(ecs, hook, WPE_COMP_TRANSFORM);
+    hook_t->position.x = 0.0f;
+    step_rope(ecs, 300, 1.0f / 60.0f, NULL);
+    WPE_TEST_ASSERT_NEAR(0.0, rope->points[0].x, 1e-5);
+    WPE_TEST_ASSERT_NEAR(2.0, rope->points[8].x, 1e-5);
+    WPE_TEST_ASSERT_NEAR(3.0, rope->points[8].y, 1e-5);
+    WPE_TEST_ASSERT(rope->points[4].y < 2.4f);
+
+    /* A jump far away lays it out afresh (no rope dragged across the world). */
+    hook_t->position = wpe_vec3(100, 3, 0);
+    rope->target = WPE_ENTITY_NULL;
+    step_rope(ecs, 1, 1.0f / 60.0f, NULL);
+    WPE_TEST_ASSERT_NEAR(100.0, rope->points[8].x, 1e-3);
+    WPE_TEST_ASSERT(rope->points[8].y < 0.1f);
+
+    /* Drawn: one draw, green from the hook down. */
+    hook_t->position = wpe_vec3(0, 1, 0);
+    wpe_rope_reset(ecs, hook);
+    rope->color = wpe_vec4(0, 1, 0, 1);
+    rope->lit = false;
+    rope->width = 0.2f;
+    step_rope(ecs, 1, 0.0f, NULL);
+    const WPE_Entity camera = spawn_camera(ecs, wpe_vec3(0, 0, 5), wpe_quat_identity());
+    WPE_Renderer* renderer = NULL;
+    WPE_TEST_ASSERT_OK(wpe_renderer_create(&(WPE_RendererDesc){.width = 96, .height = 64}, &renderer));
+    WPE_SceneRenderer* sr = NULL;
+    WPE_TEST_ASSERT_OK(wpe_scene_renderer_create(&sr));
+    WPE_SceneRenderStats stats;
+    const WPE_Framebuffer* fb = render_scene(renderer, sr, ecs, camera, &stats);
+    WPE_TEST_ASSERT_EQ_UINT(1, wpe_renderer_stats(renderer).draws);
+    uint32_t above = 0, below = 0, column = 0;
+    for (uint32_t y = 0; y < fb->height; ++y) {
+        const bool green = fb->color[y * fb->width + fb->width / 2] == 0xFF00FF00u;
+        column += green;
+        if (y < fb->height / 4) above += green; /* (The hook is at y 1: a quarter down the frame and less.) */
+        if (y > fb->height / 2 + 4) below += green; /* (Its end is at y -1.) */
+    }
+    WPE_TEST_ASSERT(column > 10);
+    WPE_TEST_ASSERT(below > 0);
+    WPE_TEST_ASSERT_EQ_UINT(0, above);
+    rope->visible = false;
+    (void)render_scene(renderer, sr, ecs, camera, &stats);
+    WPE_TEST_ASSERT_EQ_UINT(0, wpe_renderer_stats(renderer).draws);
+
+    wpe_scene_renderer_destroy(sr);
+    wpe_renderer_destroy(renderer);
+    wpe_ecs_destroy(ecs);
+    wpe_test_assets_destroy(&t);
+}
+
+/* Steps cloth `frames` times by `dt`, with transforms updated before each. */
+static void step_cloth(WPE_Ecs* ecs, uint32_t frames, float dt, const WPE_WindSettings* wind) {
+    for (uint32_t f = 0; f < frames; ++f) {
+        WPE_TEST_ASSERT_OK(wpe_scene_update_transforms(ecs));
+        wpe_cloth_update(ecs, dt, wind);
+    }
+}
+
+/* The point at (column, row) of a cloth. */
+static WPE_Vec3 cloth_point(const WPE_Cloth* cloth, uint32_t column, uint32_t row) {
+    return cloth->points[row * cloth->columns + column];
+}
+
+/* A banner hangs from its pinned top at its size, follows its entity as it turns, billows in a wind meeting
+ * it, sheds a collider; a flag streams out from its pole; it steps the same at any frame rate, lays itself
+ * out again for a new grid, and draws one two-sided sheet. */
+static void test_graphics_cloth_hangs_blows_and_draws(void) {
+    WPE_TestAssets t = wpe_test_assets_create(NULL, 0);
+    WPE_Ecs* ecs = make_world(t.assets);
+    const WPE_Entity bar = spawn_point(ecs, wpe_vec3(0, 3, 0));
+    WPE_Cloth settings = wpe_cloth_default();
+    settings.width = 1.0f;
+    settings.height = 1.5f;
+    settings.columns = 5;
+    settings.rows = 6;
+    settings.damping = 0.9f;
+    WPE_TEST_ASSERT_OK(wpe_ecs_add_component(ecs, bar, WPE_COMP_CLOTH, &settings, NULL));
+    WPE_Cloth* cloth = wpe_ecs_get_component(ecs, bar, WPE_COMP_CLOTH);
+    WPE_TEST_ASSERT_EQ_UINT(0, cloth->point_count);
+    WPE_TEST_ASSERT(wpe_cloth_pinned(cloth, 3, 0) && !wpe_cloth_pinned(cloth, 3, 1));
+
+    /* Hanging still: the top row where it is pinned, the bottom its height below. */
+    step_cloth(ecs, 120, 1.0f / 60.0f, NULL);
+    WPE_TEST_ASSERT_EQ_UINT(30, cloth->point_count);
+    WPE_TEST_ASSERT_NEAR(-0.5, cloth_point(cloth, 0, 0).x, 1e-5);
+    WPE_TEST_ASSERT_NEAR(3.0, cloth_point(cloth, 4, 0).y, 1e-5);
+    WPE_TEST_ASSERT(cloth_point(cloth, 2, 5).y > 1.4f && cloth_point(cloth, 2, 5).y < 1.56f);
+    WPE_TEST_ASSERT(fabsf(cloth_point(cloth, 2, 5).z) < 1e-3f);
+
+    /* A wind meeting it squarely (toward +Z) billows it that way. */
+    WPE_WindSettings wind = wpe_wind_default();
+    wind.direction = (WPE_Vec2){.x = 0.0f, .y = 1.0f};
+    wind.strength = 0.4f;
+    wind.gust_speed = 0.0f;
+    wind.flutter = 0.0f;
+    step_cloth(ecs, 240, 1.0f / 60.0f, &wind);
+    WPE_TEST_ASSERT(cloth_point(cloth, 2, 5).z > 0.3f);
+    WPE_TEST_ASSERT_NEAR(0.0, cloth_point(cloth, 2, 0).z, 1e-5); /* (The top stays pinned.) */
+
+    /* Squarely facing the wind it is pushed hard; edge-on the same wind only drags it along its plane, which
+     * barely moves it. */
+    const float facing_push = cloth_point(cloth, 2, 5).z;
+    {
+        WPE_Ecs* world = make_world(t.assets);
+        const WPE_Entity e = spawn_point(world, wpe_vec3(0, 3, 0));
+        WPE_TEST_ASSERT_OK(wpe_ecs_add_component(world, e, WPE_COMP_CLOTH, &settings, NULL));
+        WPE_WindSettings along = wind;
+        along.direction = (WPE_Vec2){.x = 1.0f, .y = 0.0f};
+        step_cloth(world, 240, 1.0f / 60.0f, &along);
+        const WPE_Cloth* edge_on = wpe_ecs_get_component(world, e, WPE_COMP_CLOTH);
+        const float edge_push = cloth_point(edge_on, 2, 5).x;
+        WPE_TEST_ASSERT_MSG(edge_push < 0.1f && facing_push > 0.8f, "edge-on %f, facing %f",
+                            (double)edge_push, (double)facing_push);
+        wpe_ecs_destroy(world);
+    }
+
+    /* A collider in front of it pushes it back out of its sphere. */
+    const WPE_Entity body = spawn_point(ecs, wpe_vec3(0, 2.2f, 0.5f));
+    cloth->collider = body;
+    cloth->collider_radius = 0.6f;
+    step_cloth(ecs, 60, 1.0f / 60.0f, &wind);
+    for (uint32_t i = 0; i < cloth->point_count; ++i) {
+        if (i < 5) continue; /* (Pinned.) */
+        WPE_TEST_ASSERT(wpe_vec3_length(wpe_vec3_sub(cloth->points[i], wpe_vec3(0, 2.2f, 0.5f))) > 0.59f);
+    }
+    cloth->collider = WPE_ENTITY_NULL;
+
+    /* Turned a quarter about Y, its pinned top turns with it: along Z instead of X. */
+    WPE_Transform* bar_t = wpe_ecs_get_component(ecs, bar, WPE_COMP_TRANSFORM);
+    bar_t->rotation = wpe_quat_from_axis_angle(wpe_vec3(0, 1, 0), 1.5707963f);
+    step_cloth(ecs, 30, 1.0f / 60.0f, NULL);
+    WPE_TEST_ASSERT_NEAR(0.0, cloth_point(cloth, 0, 0).x, 1e-4);
+    WPE_TEST_ASSERT_NEAR(0.5, cloth_point(cloth, 0, 0).z, 1e-4);
+
+    /* A new grid lays it out again. */
+    cloth->columns = 8;
+    step_cloth(ecs, 1, 0.0f, NULL);
+    WPE_TEST_ASSERT_EQ_UINT(48, cloth->point_count);
+
+    /* A flag on a pole streams out along the wind. */
+    const WPE_Entity pole = spawn_point(ecs, wpe_vec3(10, 3, 0));
+    WPE_Cloth flag = wpe_cloth_default();
+    flag.pin = WPE_CLOTH_PIN_LEFT;
+    flag.columns = 8;
+    flag.rows = 5;
+    flag.width = 1.6f;
+    flag.height = 1.0f;
+    WPE_TEST_ASSERT_OK(wpe_ecs_add_component(ecs, pole, WPE_COMP_CLOTH, &flag, NULL));
+    WPE_Cloth* live_flag = wpe_ecs_get_component(ecs, pole, WPE_COMP_CLOTH);
+    WPE_TEST_ASSERT(wpe_cloth_pinned(live_flag, 0, 4) && !wpe_cloth_pinned(live_flag, 1, 0));
+    wind.direction = (WPE_Vec2){.x = 1.0f, .y = 0.0f};
+    wind.strength = 0.5f;
+    step_cloth(ecs, 180, 1.0f / 60.0f, &wind);
+    WPE_TEST_ASSERT_NEAR(10.0, cloth_point(live_flag, 0, 2).x, 1e-4);
+    WPE_TEST_ASSERT(cloth_point(live_flag, 7, 0).x > 10.8f);
+    WPE_TEST_ASSERT_OK(wpe_ecs_remove_component(ecs, pole, WPE_COMP_CLOTH));
+
+    /* The same steps whatever the frame rate. */
+    WPE_Vec3 ends[2];
+    for (int run = 0; run < 2; ++run) {
+        WPE_Ecs* world = make_world(t.assets);
+        const WPE_Entity e = spawn_point(world, wpe_vec3(0, 3, 0));
+        WPE_Cloth c = wpe_cloth_default();
+        c.columns = 4;
+        c.rows = 4;
+        WPE_TEST_ASSERT_OK(wpe_ecs_add_component(world, e, WPE_COMP_CLOTH, &c, NULL));
+        step_cloth(world, 1, 0.0f, NULL);
+        WPE_Cloth* live = wpe_ecs_get_component(world, e, WPE_COMP_CLOTH);
+        live->points[15].x += 0.4f; /* (A push.) */
+        step_cloth(world, run == 0 ? 6 : 12, run == 0 ? 1.0f / 30.0f : 1.0f / 60.0f, NULL);
+        ends[run] = live->points[15];
+        wpe_ecs_destroy(world);
+    }
+    WPE_TEST_ASSERT(wpe_vec3_length(wpe_vec3_sub(ends[0], ends[1])) < 1e-4f);
+    WPE_TEST_ASSERT(fabsf(ends[1].x - 0.5f) > 1e-3f); /* (Still moving: the check means something.) */
+
+    /* Drawn: one draw, green, seen from either side. */
+    bar_t = wpe_ecs_get_component(ecs, bar, WPE_COMP_TRANSFORM);
+    bar_t->rotation = wpe_quat_identity();
+    bar_t->position = wpe_vec3(0, 1, 0);
+    cloth = wpe_ecs_get_component(ecs, bar, WPE_COMP_CLOTH);
+    cloth->color = wpe_vec4(0, 1, 0, 1);
+    cloth->lit = false;
+    wpe_cloth_reset(ecs, bar);
+    step_cloth(ecs, 1, 0.0f, NULL);
+    WPE_Renderer* renderer = NULL;
+    WPE_TEST_ASSERT_OK(wpe_renderer_create(&(WPE_RendererDesc){.width = 96, .height = 64}, &renderer));
+    WPE_SceneRenderer* sr = NULL;
+    WPE_TEST_ASSERT_OK(wpe_scene_renderer_create(&sr));
+    WPE_SceneRenderStats stats;
+    for (int side = 0; side < 2; ++side) {
+        const WPE_Entity camera =
+            side == 0 ? spawn_camera(ecs, wpe_vec3(0, 0.25f, 4), wpe_quat_identity())
+                      : spawn_camera(ecs, wpe_vec3(0, 0.25f, -4),
+                                     wpe_quat_from_axis_angle(wpe_vec3(0, 1, 0), 3.14159265f));
+        const WPE_Framebuffer* fb = render_scene(renderer, sr, ecs, camera, &stats);
+        WPE_TEST_ASSERT_EQ_UINT(1, wpe_renderer_stats(renderer).draws);
+        WPE_TEST_ASSERT(count_color(fb, 0xFF00FF00u) > 200);
+    }
+
+    wpe_scene_renderer_destroy(sr);
+    wpe_renderer_destroy(renderer);
+    wpe_ecs_destroy(ecs);
+    wpe_test_assets_destroy(&t);
+}
+
 /* A slash sweeps along its curve when played: drawn while playing (a ribbon, thin at both ends), its head
  * entity following the head, and gone at the end. */
 static void test_graphics_slash_sweeps(void) {
@@ -3667,9 +3955,10 @@ WPE_TEST_MAIN(
     WPE_TEST_CASE(test_graphics_particles_flutter), WPE_TEST_CASE(test_graphics_particles_leaves),
     WPE_TEST_CASE(test_graphics_particles_attractor), WPE_TEST_CASE(test_graphics_trail_records_and_draws),
     WPE_TEST_CASE(test_graphics_marks_lay_and_draw), WPE_TEST_CASE(test_graphics_lightning_shapes_and_draws),
-    WPE_TEST_CASE(test_graphics_dissolve_cut), WPE_TEST_CASE(test_graphics_coat_parts),
-    WPE_TEST_CASE(test_graphics_slash_sweeps), WPE_TEST_CASE(test_graphics_anim_states),
-    WPE_TEST_CASE(test_graphics_surface_update_wraps),
+    WPE_TEST_CASE(test_graphics_rope_hangs_swings_and_draws),
+    WPE_TEST_CASE(test_graphics_cloth_hangs_blows_and_draws), WPE_TEST_CASE(test_graphics_dissolve_cut),
+    WPE_TEST_CASE(test_graphics_coat_parts), WPE_TEST_CASE(test_graphics_slash_sweeps),
+    WPE_TEST_CASE(test_graphics_anim_states), WPE_TEST_CASE(test_graphics_surface_update_wraps),
     WPE_TEST_CASE(test_graphics_water_wave_is_periodic_with_matching_slopes),
     WPE_TEST_CASE(test_graphics_wind_offset_bends_by_height), WPE_TEST_CASE(test_graphics_wind_sways_meshes),
     WPE_TEST_CASE(test_graphics_uv_offset_and_water_render), WPE_TEST_CASE(test_graphics_blob_shadow_amount),

@@ -5,6 +5,17 @@ All notable changes to WillPowerEngine are recorded here. Backward-incompatible 
 ## [Unreleased]
 
 ### Added
+- Ropes (`WPE_Rope`, `WPE_COMP_ROPE` 35, scene key `rope`, `wpe.set/get/reset/remove_rope`): a rope, chain
+  or lock of hair hanging from an entity, swinging under gravity and the scene's wind (verlet points in
+  fixed 1/120 s steps, so frame rates don't change it). Tie its other end to a `target`, or let it `carry`
+  an entity on its free end (a lantern on a chain, with an `end_weight`); a `collider` sphere keeps hair off
+  a body. Drawn as a lit, camera-facing ribbon shaded round like a tube, narrowing to `width_end`, with an
+  optional image tiled along it. Ropes hang and swing in the editor's edit mode too.
+- Cloth (`WPE_Cloth`, `WPE_COMP_CLOTH` 36, scene key `cloth`, `wpe.set/get/reset/remove_cloth`): a sheet of
+  up to 16 x 16 verlet points pinned to an entity along its top, at its two top corners or along its left
+  edge (a flag on a pole), following the entity as it moves and turns (a cape on a bone). Gravity, bending
+  `stiffness`, a `collider` sphere, and the scene's wind pushing it by how squarely it meets it, so flags
+  ripple and banners billow. Drawn lit on both sides with an optional image stretched over it.
 - Coats (mesh keys `coat`, `coat_color`, `coat_mottle`, `coat_shine`, `coat_edge`, `coat_edge_color`,
   `coat_scale`, `coat_from`, `coat_spread`, `coat_inward`; `wpe.set/get_coat`): a second surface (stone by
   default; ice, rust, char) grows over a mesh in the dissolve's noise pattern, mottled and lit as its own matte

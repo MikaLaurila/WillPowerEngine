@@ -1569,6 +1569,14 @@ static WPE_Result wpe__simulate(WPE_Engine* engine, double real_dt) {
     if (result == WPE_RESULT_OK) wpe_trail_update(engine->ecs, (float)dt);
     if (result == WPE_RESULT_OK) result = wpe_marks_update(engine->ecs, (float)dt);
     if (result == WPE_RESULT_OK) wpe_lightning_update(engine->ecs, (float)dt);
+    if (result == WPE_RESULT_OK) {
+        WPE_WindSettings wind = engine->look_wind_valid ? engine->look_wind : engine->environment.render.wind;
+        wind.time = engine->environment.render.wind.time;
+        /* What ropes carry moved: their world matrices follow. */
+        wpe_cloth_update(engine->ecs, (float)dt, &wind);
+        if (wpe_rope_update(engine->ecs, (float)dt, &wind, true))
+            result = wpe_scene_update_transforms(engine->ecs);
+    }
     wpe__profiler_lap(profiler, WPE__STAGE_EFFECTS);
     /* This side's entities as they are after the frame's simulation. */
     if (result == WPE_RESULT_OK) wpe_replication_send(engine->replication, engine->session);

@@ -560,6 +560,7 @@ static const char* const* wpe__choices(const char* component, const char* key, u
     static const char* const billboard_modes[] = {"fixed", "axis_aligned", "axis_aligned_y",
                                                   "screen_aligned"};
     static const char* const billboard_blends[] = {"cutout", "alpha", "additive"};
+    static const char* const cloth_pins[] = {"top", "top_corners", "left"};
     static const char* const particle_shapes[] = {"point",     "sphere", "box",   "hemisphere", "disk",
                                                   "disk_edge", "line",   "curve", "sphere_edge"};
     static const char* const skies[] = {"color", "gradient", "panorama"};
@@ -588,6 +589,9 @@ static const char* const* wpe__choices(const char* component, const char* key, u
         {"trail", "blend", billboard_blends, 3},
         {"marks", "blend", billboard_blends, 3},
         {"lightning", "blend", billboard_blends, 3},
+        {"rope", "blend", billboard_blends, 3},
+        {"cloth", "blend", billboard_blends, 3},
+        {"cloth", "pin", cloth_pins, 3},
         {"slash", "blend", billboard_blends, 3},
         {"env_zone", "shape", zone_shapes, 2},
         {"env_zone", "mode", fogs, 3}, /* A zone's sections keep the zone's name (wpe__draw_value). */
@@ -3019,10 +3023,11 @@ static void wpe__ui_inspector(WPE_EditorUi* ui) {
         wpe__ui_entity_command(ui, "fit_collider", entity);
     /* Adding a component: those needing an asset take the path typed here. */
     static const char* const addable[] = {
-        "transform", "mesh",      "camera",    "light",        "billboard",    "particles", "rigidbody",
-        "collider",  "character", "nav_agent", "nav_obstacle", "audio_source", "ui",        "sprite",
-        "text",      "button",    "toggle",    "slider",       "text_input",   "trail",     "marks",
-        "lightning", "slash",     "water",     "blob_shadow",  "env_zone",     "net",       "script"};
+        "transform",  "mesh",     "camera",      "light",     "billboard",    "particles",
+        "rigidbody",  "collider", "character",   "nav_agent", "nav_obstacle", "audio_source",
+        "ui",         "sprite",   "text",        "button",    "toggle",       "slider",
+        "text_input", "trail",    "marks",       "lightning", "rope",         "cloth",
+        "slash",      "water",    "blob_shadow", "env_zone",  "net",          "script"};
     igSetNextItemWidth(-1.0f);
     igInputText("##asset_path", ui->add_path, sizeof ui->add_path, 0, NULL, NULL);
     (void)wpe__asset_drop(WPE__ASSET_ANY, ui->add_path,

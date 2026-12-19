@@ -758,6 +758,9 @@ WPE_Result wpe_editor_frame(WPE_Editor* editor, double dt) {
         wpe_surface_update(wpe_engine_ecs(editor->engine), (float)dt);
         wpe_lightning_update(wpe_engine_ecs(editor->engine), (float)dt);
         WPE_SceneEnvironment* environment = wpe_engine_environment(editor->engine);
+        /* Ropes hang and swing too, but leave what they carry where it was placed (it is saved). */
+        (void)wpe_rope_update(wpe_engine_ecs(editor->engine), (float)dt, &environment->render.wind, false);
+        wpe_cloth_update(wpe_engine_ecs(editor->engine), (float)dt, &environment->render.wind);
         wpe_wind_advance(&environment->render.wind, (float)dt);
         WPE_SkyClouds* clouds = &environment->render.sky.clouds;
         wpe_sky_clouds_advance(clouds, &environment->render.wind, clouds->speed, (float)dt);

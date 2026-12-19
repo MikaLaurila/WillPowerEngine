@@ -886,6 +886,10 @@ static void wpe__set_tree_look(WPE_Ecs* ecs, WPE_Entity entity, bool glow, float
         if (slash) wpe__set_look(&slash->glow, &slash->post_layer, glow, amount, layer);
         WPE_Lightning* lightning = wpe_ecs_get_component(ecs, e, WPE_COMP_LIGHTNING);
         if (lightning) wpe__set_look(&lightning->glow, &lightning->post_layer, glow, amount, layer);
+        WPE_Rope* rope = wpe_ecs_get_component(ecs, e, WPE_COMP_ROPE);
+        if (rope) wpe__set_look(&rope->glow, &rope->post_layer, glow, amount, layer);
+        WPE_Cloth* cloth = wpe_ecs_get_component(ecs, e, WPE_COMP_CLOTH);
+        if (cloth) wpe__set_look(&cloth->glow, &cloth->post_layer, glow, amount, layer);
         const WPE_Hierarchy* node = wpe_ecs_get_component(ecs, e, WPE_COMP_HIERARCHY);
         for (WPE_Entity c = node ? node->first_child : WPE_ENTITY_NULL;
              c != WPE_ENTITY_NULL && top < WPE__LOOK_STACK;) {
@@ -4613,6 +4617,307 @@ static int wpe__api_remove_lightning(lua_State* L) {
     return 0;
 }
 
+/* ---- Ropes ---------------------------------------------------------------------------------------- */
+
+/* An entity field of a rope table: nil keeps it, false clears it. */
+static WPE_Entity wpe__rope_entity(lua_State* L, int table, const char* key, WPE_Entity fallback) {
+    lua_getfield(L, table, key);
+    WPE_Entity value = fallback;
+    if (lua_isboolean(L, -1) && !lua_toboolean(L, -1)) {
+        value = WPE_ENTITY_NULL;
+    } else if (!lua_isnil(L, -1)) {
+        value = wpe__check_entity(L, lua_gettop(L));
+    }
+    lua_pop(L, 1);
+    return value;
+}
+
+static float wpe__rope_number(lua_State* L, int table, const char* key, float fallback, float min,
+                              float max) {
+    const float value = wpe__field_number(L, table, key, fallback);
+    if (!(value >= min && value <= max)) luaL_errorL(L, "%s must be %g..%g", key, (double)min, (double)max);
+    return value;
+}
+
+/* The fields of a rope table over `base` (missing ones keep theirs); an "image" path (or false: none) is
+ * returned through *out_image / *out_clear_image. Raises on bad values. */
+static WPE_Rope wpe__check_rope(lua_State* L, int table, WPE_Rope base, const char** out_image,
+                                bool* out_clear_image) {
+    luaL_checktype(L, table, LUA_TTABLE);
+    lua_getfield(L, table, "image");
+    *out_clear_image = lua_isboolean(L, -1) && !lua_toboolean(L, -1);
+    *out_image = lua_isnil(L, -1) || *out_clear_image ? NULL : luaL_checkstring(L, -1);
+    lua_pop(L, 1); /* The string stays valid: the table holds it. */
+    base.target = wpe__rope_entity(L, table, "target", base.target);
+    base.carry = wpe__rope_entity(L, table, "carry", base.carry);
+    base.collider = wpe__rope_entity(L, table, "collider", base.collider);
+    base.end_weight = wpe__rope_number(L, table, "end_weight", base.end_weight, 1.0f, 1000.0f);
+    base.length = wpe__rope_number(L, table, "length", base.length, 0.0f, 1000.0f);
+    base.segments = wpe__field_count(L, table, "segments", 1, WPE_ROPE_MAX_SEGMENTS, base.segments);
+    base.width = wpe__rope_number(L, table, "width", base.width, 0.0f, 100.0f);
+    base.width_end = wpe__rope_number(L, table, "width_end", base.width_end, 0.0f, 1.0f);
+    lua_getfield(L, table, "color");
+    if (!lua_isnil(L, -1)) base.color = wpe_color_to_vec4(wpe__opt_color(L, -1));
+    lua_pop(L, 1);
+    base.tile = wpe__rope_number(L, table, "tile", base.tile, 0.0f, 1000.0f);
+    base.gravity = wpe__rope_number(L, table, "gravity", base.gravity, -100.0f, 100.0f);
+    base.wind = wpe__rope_number(L, table, "wind", base.wind, -100.0f, 100.0f);
+    base.damping = wpe__rope_number(L, table, "damping", base.damping, 0.0f, 1.0f);
+    base.stiffness = wpe__rope_number(L, table, "stiffness", base.stiffness, 0.0f, 1.0f);
+    base.collider_radius = wpe__rope_number(L, table, "collider_radius", base.collider_radius, 0.0f, 1000.0f);
+    base.blend = (WPE_BillboardBlend)wpe__field_choice(L, table, "blend", wpe__trail_blends, 3, base.blend);
+    base.lit = wpe__field_bool(L, table, "lit", base.lit);
+    base.visible = wpe__field_bool(L, table, "visible", base.visible);
+    return base;
+}
+
+/* Changes (or adds) an entity's rope; a change of image replaces the component (its hooks take the new
+ * reference), which lays the rope out again. */
+static int wpe__api_set_rope(lua_State* L) {
+    const WPE_Entity entity = wpe__check_entity(L, 1);
+    WPE_ScriptHost* host = wpe__script_host_from(L);
+    const WPE_Rope* existing = wpe_ecs_get_component(host->ecs, entity, WPE_COMP_ROPE);
+    const char* image = NULL;
+    bool clear_image = false;
+    WPE_Rope rope = wpe__check_rope(L, 2, existing ? *existing : wpe_rope_default(), &image, &clear_image);
+    if (image && !wpe_vfs_path_is_valid(image))
+        luaL_errorL(L, "wpe.set_rope: '%s' is not an asset path", image);
+    WPE_Rope* live =
+        wpe_ecs_get_component(host->ecs, entity, WPE_COMP_ROPE); /* Re-fetch after raising calls. */
+    if (live && !image && !clear_image) {
+        *live = rope;
+        return 0;
+    }
+    /* A new component: a new rope (no image unless given), or a changed image. */
+    wpe__check_unrestricted(L, "set_rope");
+    WPE_AssetHandle loaded = WPE_ASSET_NONE;
+    if (image)
+        wpe__raise_result(L, "set_rope", wpe_asset_load(host->assets, WPE_ASSET_IMAGE, image, &loaded));
+    rope.image = loaded;
+    rope.texture = NULL;
+    /* Raising is unsafe while `loaded` is held: collect the result, release, then raise. */
+    WPE_Result result = WPE_RESULT_OK;
+    if (live) result = wpe_ecs_remove_component(host->ecs, entity, WPE_COMP_ROPE);
+    if (result == WPE_RESULT_OK)
+        result = wpe_ecs_add_component(host->ecs, entity, WPE_COMP_ROPE, &rope, NULL);
+    wpe_asset_release(host->assets, loaded); /* The component holds its own reference. */
+    wpe__raise_result(L, "set_rope", result);
+    return 0;
+}
+
+static int wpe__api_get_rope(lua_State* L) {
+    const WPE_Entity entity = wpe__check_entity(L, 1);
+    WPE_ScriptHost* host = wpe__script_host_from(L);
+    const WPE_Rope* found = wpe_ecs_get_component(host->ecs, entity, WPE_COMP_ROPE);
+    if (!found) {
+        lua_pushnil(L);
+        return 1;
+    }
+    const WPE_Rope r = *found; /* Copy before pushing. */
+    const char* image = wpe_asset_path(host->assets, r.image);
+    lua_createtable(L, 0, 24);
+    if (image) {
+        lua_pushstring(L, image);
+        lua_setfield(L, -2, "image");
+    }
+    const struct {
+        const char* key;
+        double value;
+    } numbers[] = {{"end_weight", r.end_weight},
+                   {"length", r.length},
+                   {"segments", r.segments},
+                   {"width", r.width},
+                   {"width_end", r.width_end},
+                   {"tile", r.tile},
+                   {"gravity", r.gravity},
+                   {"wind", r.wind},
+                   {"damping", r.damping},
+                   {"stiffness", r.stiffness},
+                   {"collider_radius", r.collider_radius},
+                   {"glow", r.glow},
+                   {"post_layer", r.post_layer},
+                   {"color", wpe_color_from_vec4(r.color)}};
+    for (size_t i = 0; i < sizeof numbers / sizeof numbers[0]; ++i) {
+        lua_pushnumber(L, numbers[i].value);
+        lua_setfield(L, -2, numbers[i].key);
+    }
+    const struct {
+        const char* key;
+        WPE_Entity value;
+    } entities[] = {{"target", r.target}, {"carry", r.carry}, {"collider", r.collider}};
+    for (size_t i = 0; i < sizeof entities / sizeof entities[0]; ++i) {
+        if (entities[i].value == WPE_ENTITY_NULL) continue;
+        lua_pushnumber(L, entities[i].value);
+        lua_setfield(L, -2, entities[i].key);
+    }
+    lua_pushstring(L, wpe__trail_blends[r.blend]);
+    lua_setfield(L, -2, "blend");
+    lua_pushboolean(L, r.lit);
+    lua_setfield(L, -2, "lit");
+    lua_pushboolean(L, r.visible);
+    lua_setfield(L, -2, "visible");
+    /* Where it hangs now, from the entity to its end (none before its first update). */
+    lua_createtable(L, (int)r.point_count, 0);
+    for (uint32_t i = 0; i < r.point_count; ++i) {
+        wpe__push_vec3(L, r.points[i]);
+        lua_rawseti(L, -2, (int)i + 1);
+    }
+    lua_setfield(L, -2, "points");
+    if (r.point_count > 0) {
+        wpe__push_vec3(L, r.points[r.point_count - 1u]);
+        lua_setfield(L, -2, "end_point");
+    }
+    return 1;
+}
+
+static int wpe__api_reset_rope(lua_State* L) {
+    const WPE_Entity entity = wpe__check_entity(L, 1);
+    WPE_Ecs* ecs = wpe__script_host_from(L)->ecs;
+    if (!wpe_ecs_has_component(ecs, entity, WPE_COMP_ROPE))
+        luaL_errorL(L, "entity 0x%08x has no rope", entity);
+    wpe_rope_reset(ecs, entity);
+    return 0;
+}
+
+static int wpe__api_remove_rope(lua_State* L) {
+    WPE_ScriptHost* host = wpe__check_unrestricted(L, "remove_rope");
+    const WPE_Entity entity = wpe__check_entity(L, 1);
+    if (wpe_ecs_has_component(host->ecs, entity, WPE_COMP_ROPE))
+        wpe__raise_result(L, "remove_rope", wpe_ecs_remove_component(host->ecs, entity, WPE_COMP_ROPE));
+    return 0;
+}
+
+/* ---- Cloth ---------------------------------------------------------------------------------------- */
+
+static const char* const wpe__cloth_pins[] = {"top", "top_corners", "left"};
+
+/* The fields of a cloth table over `base`, like a rope's. */
+static WPE_Cloth wpe__check_cloth(lua_State* L, int table, WPE_Cloth base, const char** out_image,
+                                  bool* out_clear_image) {
+    luaL_checktype(L, table, LUA_TTABLE);
+    lua_getfield(L, table, "image");
+    *out_clear_image = lua_isboolean(L, -1) && !lua_toboolean(L, -1);
+    *out_image = lua_isnil(L, -1) || *out_clear_image ? NULL : luaL_checkstring(L, -1);
+    lua_pop(L, 1); /* The string stays valid: the table holds it. */
+    base.collider = wpe__rope_entity(L, table, "collider", base.collider);
+    base.width = wpe__rope_number(L, table, "width", base.width, 0.001f, 1000.0f);
+    base.height = wpe__rope_number(L, table, "height", base.height, 0.001f, 1000.0f);
+    base.columns = wpe__field_count(L, table, "columns", 2, WPE_CLOTH_MAX_SIDE, base.columns);
+    base.rows = wpe__field_count(L, table, "rows", 2, WPE_CLOTH_MAX_SIDE, base.rows);
+    base.pin = (WPE_ClothPin)wpe__field_choice(L, table, "pin", wpe__cloth_pins, 3, base.pin);
+    lua_getfield(L, table, "color");
+    if (!lua_isnil(L, -1)) base.color = wpe_color_to_vec4(wpe__opt_color(L, -1));
+    lua_pop(L, 1);
+    base.gravity = wpe__rope_number(L, table, "gravity", base.gravity, -100.0f, 100.0f);
+    base.wind = wpe__rope_number(L, table, "wind", base.wind, -100.0f, 100.0f);
+    base.damping = wpe__rope_number(L, table, "damping", base.damping, 0.0f, 1.0f);
+    base.stiffness = wpe__rope_number(L, table, "stiffness", base.stiffness, 0.0f, 1.0f);
+    base.collider_radius = wpe__rope_number(L, table, "collider_radius", base.collider_radius, 0.0f, 1000.0f);
+    base.blend = (WPE_BillboardBlend)wpe__field_choice(L, table, "blend", wpe__trail_blends, 3, base.blend);
+    base.lit = wpe__field_bool(L, table, "lit", base.lit);
+    base.visible = wpe__field_bool(L, table, "visible", base.visible);
+    return base;
+}
+
+static int wpe__api_set_cloth(lua_State* L) {
+    const WPE_Entity entity = wpe__check_entity(L, 1);
+    WPE_ScriptHost* host = wpe__script_host_from(L);
+    const WPE_Cloth* existing = wpe_ecs_get_component(host->ecs, entity, WPE_COMP_CLOTH);
+    const char* image = NULL;
+    bool clear_image = false;
+    WPE_Cloth cloth =
+        wpe__check_cloth(L, 2, existing ? *existing : wpe_cloth_default(), &image, &clear_image);
+    if (image && !wpe_vfs_path_is_valid(image))
+        luaL_errorL(L, "wpe.set_cloth: '%s' is not an asset path", image);
+    WPE_Cloth* live = wpe_ecs_get_component(host->ecs, entity, WPE_COMP_CLOTH); /* Re-fetch after raising. */
+    if (live && !image && !clear_image) {
+        *live = cloth;
+        return 0;
+    }
+    /* A new component: a new cloth (no image unless given), or a changed image. */
+    wpe__check_unrestricted(L, "set_cloth");
+    WPE_AssetHandle loaded = WPE_ASSET_NONE;
+    if (image)
+        wpe__raise_result(L, "set_cloth", wpe_asset_load(host->assets, WPE_ASSET_IMAGE, image, &loaded));
+    cloth.image = loaded;
+    cloth.texture = NULL;
+    /* Raising is unsafe while `loaded` is held: collect the result, release, then raise. */
+    WPE_Result result = WPE_RESULT_OK;
+    if (live) result = wpe_ecs_remove_component(host->ecs, entity, WPE_COMP_CLOTH);
+    if (result == WPE_RESULT_OK)
+        result = wpe_ecs_add_component(host->ecs, entity, WPE_COMP_CLOTH, &cloth, NULL);
+    wpe_asset_release(host->assets, loaded); /* The component holds its own reference. */
+    wpe__raise_result(L, "set_cloth", result);
+    return 0;
+}
+
+static int wpe__api_get_cloth(lua_State* L) {
+    const WPE_Entity entity = wpe__check_entity(L, 1);
+    WPE_ScriptHost* host = wpe__script_host_from(L);
+    const WPE_Cloth* found = wpe_ecs_get_component(host->ecs, entity, WPE_COMP_CLOTH);
+    if (!found) {
+        lua_pushnil(L);
+        return 1;
+    }
+    /* (Only what is pushed is copied: the component is large.) */
+    const char* image = wpe_asset_path(host->assets, found->image);
+    const WPE_Cloth c = *found;
+    lua_createtable(L, 0, 20);
+    if (image) {
+        lua_pushstring(L, image);
+        lua_setfield(L, -2, "image");
+    }
+    const struct {
+        const char* key;
+        double value;
+    } numbers[] = {
+        {"width", c.width},     {"height", c.height},         {"columns", c.columns},
+        {"rows", c.rows},       {"gravity", c.gravity},       {"wind", c.wind},
+        {"damping", c.damping}, {"stiffness", c.stiffness},   {"collider_radius", c.collider_radius},
+        {"glow", c.glow},       {"post_layer", c.post_layer}, {"color", wpe_color_from_vec4(c.color)}};
+    for (size_t i = 0; i < sizeof numbers / sizeof numbers[0]; ++i) {
+        lua_pushnumber(L, numbers[i].value);
+        lua_setfield(L, -2, numbers[i].key);
+    }
+    if (c.collider != WPE_ENTITY_NULL) {
+        lua_pushnumber(L, c.collider);
+        lua_setfield(L, -2, "collider");
+    }
+    lua_pushstring(L, wpe__cloth_pins[c.pin]);
+    lua_setfield(L, -2, "pin");
+    lua_pushstring(L, wpe__trail_blends[c.blend]);
+    lua_setfield(L, -2, "blend");
+    lua_pushboolean(L, c.lit);
+    lua_setfield(L, -2, "lit");
+    lua_pushboolean(L, c.visible);
+    lua_setfield(L, -2, "visible");
+    /* Where its points are now, row by row from the top-left (none before its first update). */
+    lua_createtable(L, (int)c.point_count, 0);
+    for (uint32_t i = 0; i < c.point_count; ++i) {
+        wpe__push_vec3(L, c.points[i]);
+        lua_rawseti(L, -2, (int)i + 1);
+    }
+    lua_setfield(L, -2, "points");
+    return 1;
+}
+
+static int wpe__api_reset_cloth(lua_State* L) {
+    const WPE_Entity entity = wpe__check_entity(L, 1);
+    WPE_Ecs* ecs = wpe__script_host_from(L)->ecs;
+    if (!wpe_ecs_has_component(ecs, entity, WPE_COMP_CLOTH))
+        luaL_errorL(L, "entity 0x%08x has no cloth", entity);
+    wpe_cloth_reset(ecs, entity);
+    return 0;
+}
+
+static int wpe__api_remove_cloth(lua_State* L) {
+    WPE_ScriptHost* host = wpe__check_unrestricted(L, "remove_cloth");
+    const WPE_Entity entity = wpe__check_entity(L, 1);
+    if (wpe_ecs_has_component(host->ecs, entity, WPE_COMP_CLOTH))
+        wpe__raise_result(L, "remove_cloth", wpe_ecs_remove_component(host->ecs, entity, WPE_COMP_CLOTH));
+    return 0;
+}
+
 /* ---- Slashes --------------------------------------------------------------------------------------- */
 
 static WPE_Slash wpe__check_slash(lua_State* L, int table, WPE_Slash base) {
@@ -5999,6 +6304,14 @@ static const luaL_Reg wpe__api[] = {
     {"get_lightning", wpe__api_get_lightning},
     {"strike_lightning", wpe__api_strike_lightning},
     {"remove_lightning", wpe__api_remove_lightning},
+    {"set_rope", wpe__api_set_rope},
+    {"get_rope", wpe__api_get_rope},
+    {"reset_rope", wpe__api_reset_rope},
+    {"remove_rope", wpe__api_remove_rope},
+    {"set_cloth", wpe__api_set_cloth},
+    {"get_cloth", wpe__api_get_cloth},
+    {"reset_cloth", wpe__api_reset_cloth},
+    {"remove_cloth", wpe__api_remove_cloth},
     {"set_slash", wpe__api_set_slash},
     {"get_slash", wpe__api_get_slash},
     {"play_slash", wpe__api_play_slash},

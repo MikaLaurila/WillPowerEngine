@@ -151,6 +151,23 @@
     },
     {"id": 58, "name": "tesla terminal", "transform": {"position": [-1, 2.5, -3]}},
     {
+      "id": 59,
+      "name": "bell rope",
+      "transform": {"position": [-4, 3.5, -3]},
+      "rope": {"carry": 60, "end_weight": 8, "length": 1.5, "segments": 10, "width": 0.05, "width_end": 0.6,
+               "image": "ui/panel.png", "tile": 0.5, "damping": 0.4, "stiffness": 0.8, "collider": 58,
+               "collider_radius": 0.3}
+    },
+    {"id": 60, "name": "bell", "transform": {"position": [-4, 2, -3]}},
+    {
+      "id": 61,
+      "name": "banner",
+      "transform": {"position": [-6, 4, -3]},
+      "cloth": {"width": 1.2, "height": 1.6, "columns": 6, "rows": 8, "pin": "top_corners", "image": "ui/panel.png",
+                "color": [0.8, 0.2, 0.2, 1], "stiffness": 0.5, "damping": 0.5, "collider": 60,
+                "collider_radius": 0.25}
+    },
+    {
       "id": 48,
       "name": "slash",
       "transform": {"position": [3, 1, -2]},
