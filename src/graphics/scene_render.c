@@ -41,6 +41,7 @@ typedef struct wpe__MeshInstance {
     uint32_t clip_count;
     bool capped;             /* Clipped with a cap color: back faces drawn too. */
     WPE_Mat4 dissolve_space; /* World to dissolve-noise cells (while dissolving). */
+    WPE_Mat4 coat_space;     /* World to coat-noise cells (while coated). */
 } wpe__MeshInstance;
 
 /* A view's edge at fraction `f` of `size` pixels. */
@@ -307,14 +308,14 @@ static uint32_t wpe__world_clip_planes(const WPE_Ecs* ecs, const WPE_MeshRendere
     return count;
 }
 
-/* World space to a dissolving mesh's noise cells: the inverse of its space entity's pose (rotation and
- * position only, so cells stay `dissolve_scale` meters however the entity is scaled), over the scale. */
-static WPE_Mat4 wpe__dissolve_space(const WPE_Ecs* ecs, const WPE_MeshRenderer* mesh, const WPE_Mat4* own) {
-    const WPE_Transform* space = mesh->dissolve_space != WPE_ENTITY_NULL
-                                     ? wpe_ecs_get_component(ecs, mesh->dissolve_space, WPE_COMP_TRANSFORM)
-                                     : NULL;
+/* World space to a dissolving or coated mesh's noise cells: the inverse of its space entity's pose (rotation
+ * and position only, so cells stay `scale` meters however the entity is scaled), over the scale. */
+static WPE_Mat4 wpe__noise_space(const WPE_Ecs* ecs, WPE_Entity entity, float scale, float fallback,
+                                 const WPE_Mat4* own) {
+    const WPE_Transform* space =
+        entity != WPE_ENTITY_NULL ? wpe_ecs_get_component(ecs, entity, WPE_COMP_TRANSFORM) : NULL;
     const WPE_Mat4* pose = space ? &space->world : own;
-    const float cells = 1.0f / (mesh->dissolve_scale > 1e-4f ? mesh->dissolve_scale : WPE_DISSOLVE_SCALE);
+    const float cells = 1.0f / (scale > 1e-4f ? scale : fallback);
     WPE_Vec3 axes[3];
     for (int c = 0; c < 3; ++c) {
         const WPE_Vec3 axis = wpe_vec3(pose->m[c][0], pose->m[c][1], pose->m[c][2]);
@@ -342,6 +343,23 @@ static void wpe__dissolve_uniforms(const wpe__MeshInstance* inst, WPE_MaterialUn
     uniforms->dissolve_space = inst->dissolve_space;
 }
 
+/* A coated mesh's settings into its uniforms (the color pass: a coat leaves the shape alone). */
+static void wpe__coat_uniforms(const wpe__MeshInstance* inst, WPE_MaterialUniforms* uniforms) {
+    const WPE_MeshRenderer* mesh = inst->mesh;
+    if (!(mesh->coat > 0.0f)) return;
+    const float cells = 1.0f / (mesh->coat_scale > 1e-4f ? mesh->coat_scale : WPE_COAT_SCALE);
+    uniforms->coat = mesh->coat;
+    uniforms->coat_color = mesh->coat_color;
+    uniforms->coat_mottle = mesh->coat_mottle;
+    uniforms->coat_shine = mesh->coat_shine;
+    uniforms->coat_edge = mesh->coat_edge;
+    uniforms->coat_edge_color = mesh->coat_edge_color;
+    uniforms->coat_space = inst->coat_space;
+    uniforms->coat_from = wpe_vec3_scale(mesh->coat_from, cells);
+    uniforms->coat_spread = mesh->coat_spread > 0.0f ? mesh->coat_spread * cells : 0.0f;
+    uniforms->coat_inward = mesh->coat_inward;
+}
+
 /* Collects visible mesh entities with their world matrices, palettes and bounding spheres. */
 static WPE_Result wpe__gather_meshes(WPE_SceneRenderer* sr, const WPE_Ecs* ecs,
                                      const WPE_SceneRenderSettings* settings, wpe__MeshInstance** out,
@@ -363,7 +381,12 @@ static WPE_Result wpe__gather_meshes(WPE_SceneRenderer* sr, const WPE_Ecs* ecs,
         if (mesh->dissolve >= 1.0f) continue; /* All eaten away, its shadow too. */
         wpe__MeshInstance* inst = &instances[count];
         *inst = (wpe__MeshInstance){.entity = it.entity, .mesh = mesh, .world = world};
-        if (mesh->dissolve > 0.0f) inst->dissolve_space = wpe__dissolve_space(ecs, mesh, &world);
+        if (mesh->dissolve > 0.0f)
+            inst->dissolve_space =
+                wpe__noise_space(ecs, mesh->dissolve_space, mesh->dissolve_scale, WPE_DISSOLVE_SCALE, &world);
+        if (mesh->coat > 0.0f)
+            inst->coat_space =
+                wpe__noise_space(ecs, mesh->coat_space, mesh->coat_scale, WPE_COAT_SCALE, &world);
         inst->clip_count = wpe__world_clip_planes(ecs, mesh, inst->clip_planes);
         inst->capped = mesh->cap_color.w > 0.0f && inst->clip_count > 0;
         const WPE_Aabb bounds = mesh->model->meshes[mesh->mesh].bounds;
@@ -1520,6 +1543,7 @@ WPE_Result wpe_scene_render(WPE_SceneRenderer* sr, WPE_Renderer* renderer, const
         };
         memcpy(uniforms.clip_planes, inst->clip_planes, sizeof uniforms.clip_planes);
         wpe__dissolve_uniforms(inst, &uniforms);
+        wpe__coat_uniforms(inst, &uniforms);
         wpe__surface_uniforms(inst, &view_projection, &uniforms);
         uniforms.light_count = wpe__select_lights(lights, light_count, inst->sphere_center,
                                                   inst->sphere_radius, uniforms.lights);

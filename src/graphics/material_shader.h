@@ -219,7 +219,29 @@ typedef struct WPE_MaterialUniforms {
     float dissolve_edge;
     WPE_Vec4 dissolve_color;
     WPE_Mat4 dissolve_space;
+    /* Coat (WPE_MeshRenderer.coat): 0 none .. 1 covered. wpe_coat_at() decides each pixel, from its world
+     * position taken through `coat_space` (world to noise cells); `coat_from` (cells) and `coat_spread`
+     * (cells, 0: no growing from a point) shape the growth. Covered pixels take `coat_color` mottled by
+     * `coat_mottle` and are lit with `coat_shine`; the edge takes `coat_edge_color` (lit, or unlit and
+     * glowing by its w). The color pass only: the depth programs ignore it. */
+    float coat;
+    WPE_Vec4 coat_color;
+    float coat_mottle;
+    float coat_shine;
+    float coat_edge;
+    WPE_Vec4 coat_edge_color;
+    WPE_Mat4 coat_space;
+    WPE_Vec3 coat_from;
+    float coat_spread;
+    bool coat_inward;
 } WPE_MaterialUniforms;
+
+/** What the coat does at a pixel (wpe_coat_at). */
+typedef enum WPE_CoatPart {
+    WPE_COAT_BARE = 0, /* The surface as it is. */
+    WPE_COAT_COVERED,  /* Under the coat. */
+    WPE_COAT_FRONT     /* On the edge along the coat's front. */
+} WPE_CoatPart;
 
 /* The color snow gives the faces it covers (WPE_MeshRenderer.snow): a slightly blue white. */
 #define WPE_SNOW_COLOR wpe_vec3(0.9f, 0.93f, 0.97f)
@@ -241,6 +263,14 @@ float wpe_dissolve_noise(WPE_Vec3 p);
  * @thread_safety Any thread
  */
 bool wpe_dissolve_cut(const WPE_MaterialUniforms* u, WPE_Vec3 p, bool* out_edge);
+
+/**
+ * What the uniforms' coat does at world point `p`: bare, covered, or on its front's edge. *out_shade (may
+ * be NULL) gets the covered surface's mottling, 0..1 (wpe_dissolve_noise of a finer pattern).
+ *
+ * @thread_safety Any thread
+ */
+WPE_CoatPart wpe_coat_at(const WPE_MaterialUniforms* u, WPE_Vec3 p, float* out_shade);
 
 /**
  * How much snow covers a face whose world normal points `normal_y` up (1 flat, 0 a wall), for a mesh's

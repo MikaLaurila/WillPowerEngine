@@ -150,11 +150,12 @@ static void wpe__save_trail(wpe__Saver* s, WPE_Entity e);     /* With the trail'
 static void wpe__save_marks(wpe__Saver* s, WPE_Entity e);     /* Likewise. */
 static void wpe__save_lightning(wpe__Saver* s, WPE_Entity e); /* Likewise. */
 static void wpe__save_dissolve(wpe__Saver* s, const WPE_MeshRenderer* mesh); /* With the look keys. */
-static void wpe__save_slash(wpe__Saver* s, WPE_Entity e);                    /* Likewise. */
-static void wpe__save_water(wpe__Saver* s, WPE_Entity e);                    /* Likewise. */
-static void wpe__save_blob_shadow(wpe__Saver* s, WPE_Entity e);              /* Likewise. */
-static void wpe__save_env_zone(wpe__Saver* s, WPE_Entity e);                 /* Likewise. */
-static void wpe__save_net(wpe__Saver* s, WPE_Entity e);                      /* Likewise. */
+static void wpe__save_coat(wpe__Saver* s, const WPE_MeshRenderer* mesh);
+static void wpe__save_slash(wpe__Saver* s, WPE_Entity e);       /* Likewise. */
+static void wpe__save_water(wpe__Saver* s, WPE_Entity e);       /* Likewise. */
+static void wpe__save_blob_shadow(wpe__Saver* s, WPE_Entity e); /* Likewise. */
+static void wpe__save_env_zone(wpe__Saver* s, WPE_Entity e);    /* Likewise. */
+static void wpe__save_net(wpe__Saver* s, WPE_Entity e);         /* Likewise. */
 
 static void wpe__write_refs(wpe__Saver* s, const char* key, const WPE_Entity* entities, uint32_t count) {
     wpe_json_write_key(s->w, key);
@@ -988,6 +989,32 @@ static void wpe__save_dissolve(wpe__Saver* s, const WPE_MeshRenderer* mesh) {
         wpe__write_color(s->w, "dissolve_color", mesh->dissolve_color);
     if (s->all_keys || mesh->dissolve_scale != WPE_DISSOLVE_SCALE)
         wpe__write_number(s->w, "dissolve_scale", mesh->dissolve_scale);
+    wpe__save_coat(s, mesh);
+}
+
+static bool wpe__same_vec4(WPE_Vec4 a, WPE_Vec4 b) {
+    return a.x == b.x && a.y == b.y && a.z == b.z && a.w == b.w;
+}
+
+/* A mesh's coat keys, each only when set (or for the inspector, all of them). */
+static void wpe__save_coat(wpe__Saver* s, const WPE_MeshRenderer* mesh) {
+    if (s->all_keys || mesh->coat != 0.0f) wpe__write_number(s->w, "coat", mesh->coat);
+    if (s->all_keys || !wpe__same_vec4(mesh->coat_color, WPE_COAT_COLOR))
+        wpe__write_color(s->w, "coat_color", mesh->coat_color);
+    if (s->all_keys || mesh->coat_mottle != WPE_COAT_MOTTLE)
+        wpe__write_number(s->w, "coat_mottle", mesh->coat_mottle);
+    if (s->all_keys || mesh->coat_shine != 0.0f) wpe__write_number(s->w, "coat_shine", mesh->coat_shine);
+    if (s->all_keys || mesh->coat_edge != WPE_COAT_EDGE)
+        wpe__write_number(s->w, "coat_edge", mesh->coat_edge);
+    if (s->all_keys || !wpe__same_vec4(mesh->coat_edge_color, WPE_COAT_EDGE_COLOR))
+        wpe__write_color(s->w, "coat_edge_color", mesh->coat_edge_color);
+    if (s->all_keys || mesh->coat_scale != WPE_COAT_SCALE)
+        wpe__write_number(s->w, "coat_scale", mesh->coat_scale);
+    const WPE_Vec3 from = mesh->coat_from;
+    if (s->all_keys || from.x != 0.0f || from.y != 0.0f || from.z != 0.0f)
+        wpe__write_vec3(s->w, "coat_from", from);
+    if (s->all_keys || mesh->coat_spread != 0.0f) wpe__write_number(s->w, "coat_spread", mesh->coat_spread);
+    if (s->all_keys || mesh->coat_inward) wpe__write_bool(s->w, "coat_inward", mesh->coat_inward);
 }
 
 bool wpe__load_look(wpe__Loader* l, const WPE_JsonValue* v, float* glow, uint32_t* post_layer) {
@@ -1756,8 +1783,9 @@ static bool wpe__load_mesh(wpe__Loader* l, WPE_Entity e, const WPE_JsonValue* v)
     if (!WPE__JSON_CHECK_OBJECT(&l->r, v, "mesh", "model", "mesh", "skin", "joints", "visible", "unlit",
                                 "cast_shadows", "receive_shadows", "double_sided", "uv_scroll",
                                 "texture_offset", "wind", "reflection", "snow", "depth_bias", "glow",
-                                "post_layer", "dissolve", "dissolve_edge", "dissolve_color",
-                                "dissolve_scale"))
+                                "post_layer", "dissolve", "dissolve_edge", "dissolve_color", "dissolve_scale",
+                                "coat", "coat_color", "coat_mottle", "coat_shine", "coat_edge",
+                                "coat_edge_color", "coat_scale", "coat_from", "coat_spread", "coat_inward"))
         return false;
     WPE_MeshRenderer mesh = wpe_mesh_renderer_default(WPE_ASSET_NONE, 0);
     const WPE_JsonValue* uv_scroll = wpe_json_get(v, "uv_scroll");
@@ -1766,6 +1794,8 @@ static bool wpe__load_mesh(wpe__Loader* l, WPE_Entity e, const WPE_JsonValue* v)
     if (texture_offset &&
         !wpe__json_read_floats(&l->r, texture_offset, "texture_offset", 2, mesh.texture_offset.v))
         return false;
+    const WPE_JsonValue* coat_from = wpe_json_get(v, "coat_from");
+    if (coat_from && !wpe__json_read_floats(&l->r, coat_from, "coat_from", 3, mesh.coat_from.v)) return false;
     if (!wpe__json_read_bool(&l->r, v, "visible", &mesh.visible) ||
         !wpe__json_read_bool(&l->r, v, "unlit", &mesh.unlit) ||
         !wpe__json_read_bool(&l->r, v, "cast_shadows", &mesh.cast_shadows) ||
@@ -1780,6 +1810,15 @@ static bool wpe__load_mesh(wpe__Loader* l, WPE_Entity e, const WPE_JsonValue* v)
         !wpe__json_read_float(&l->r, v, "dissolve_edge", 0, 1, &mesh.dissolve_edge) ||
         !wpe__read_color(l, v, "dissolve_color", &mesh.dissolve_color) ||
         !wpe__json_read_float(&l->r, v, "dissolve_scale", 0.001, 1000, &mesh.dissolve_scale) ||
+        !wpe__json_read_float(&l->r, v, "coat", 0, 1, &mesh.coat) ||
+        !wpe__read_color(l, v, "coat_color", &mesh.coat_color) ||
+        !wpe__json_read_float(&l->r, v, "coat_mottle", 0, 1, &mesh.coat_mottle) ||
+        !wpe__json_read_float(&l->r, v, "coat_shine", 0, 1, &mesh.coat_shine) ||
+        !wpe__json_read_float(&l->r, v, "coat_edge", 0, 1, &mesh.coat_edge) ||
+        !wpe__read_color(l, v, "coat_edge_color", &mesh.coat_edge_color) ||
+        !wpe__json_read_float(&l->r, v, "coat_scale", 0.001, 1000, &mesh.coat_scale) ||
+        !wpe__json_read_float(&l->r, v, "coat_spread", 0, 10000, &mesh.coat_spread) ||
+        !wpe__json_read_bool(&l->r, v, "coat_inward", &mesh.coat_inward) ||
         !wpe__read_asset(l, v, "model", WPE_ASSET_MODEL, &mesh.model_asset))
         return false;
     const WPE_Model* model = wpe_asset_model(l->context->assets, mesh.model_asset);

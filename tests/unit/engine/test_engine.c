@@ -301,7 +301,9 @@ static void test_engine_scene_round_trip(void) {
     WPE_TEST_ASSERT(strstr(first, "\"dissolve\": 0.2") &&
                     strstr(first, "\"dissolve_scale\": 0.5"));                           /* The ramp's. */
     WPE_TEST_ASSERT(strstr(first, "\"lightning\"") && strstr(first, "\"spread\": 0.2")); /* The arc's. */
-    WPE_TEST_ASSERT(strstr(first, "\"skip_layers\": 4") != NULL);                        /* Only where set. */
+    WPE_TEST_ASSERT(strstr(first, "\"coat\": 0.4") && strstr(first, "\"coat_from\": [0, 0.5, 0]") &&
+                    strstr(first, "\"coat_inward\": true"));      /* The convex crate's frost. */
+    WPE_TEST_ASSERT(strstr(first, "\"skip_layers\": 4") != NULL); /* Only where set. */
     WPE_TEST_ASSERT(strstr(first, "\"skip_layers\": 0") == NULL &&
                     strstr(first, "\"post_layer\": 0") == NULL);
     const uint32_t entities = wpe_ecs_entity_count(a.ecs);

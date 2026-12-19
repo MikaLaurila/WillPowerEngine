@@ -112,7 +112,13 @@ WPE_MeshRenderer wpe_mesh_renderer_default(WPE_AssetHandle model, uint32_t mesh)
                               .dissolve_edge = WPE_DISSOLVE_EDGE,
                               .dissolve_color = WPE_DISSOLVE_COLOR,
                               .dissolve_scale = WPE_DISSOLVE_SCALE,
-                              .dissolve_space = WPE_ENTITY_NULL};
+                              .dissolve_space = WPE_ENTITY_NULL,
+                              .coat_color = WPE_COAT_COLOR,
+                              .coat_mottle = WPE_COAT_MOTTLE,
+                              .coat_edge = WPE_COAT_EDGE,
+                              .coat_edge_color = WPE_COAT_EDGE_COLOR,
+                              .coat_scale = WPE_COAT_SCALE,
+                              .coat_space = WPE_ENTITY_NULL};
 }
 
 WPE_Camera wpe_camera_default(void) {

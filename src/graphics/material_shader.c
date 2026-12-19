@@ -89,6 +89,33 @@ bool wpe_dissolve_cut(const WPE_MaterialUniforms* u, WPE_Vec3 p, bool* out_edge)
     return false;
 }
 
+/* ---- Coat ------------------------------------------------------------------------------------------- */
+
+WPE_CoatPart wpe_coat_at(const WPE_MaterialUniforms* u, WPE_Vec3 p, float* out_shade) {
+    if (out_shade) *out_shade = 0.5f;
+    if (!(u->coat > 0.0f)) return WPE_COAT_BARE;
+    const WPE_Vec3 c = wpe_mat4_transform_point(&u->coat_space, p);
+    const float edge = fminf(fmaxf(u->coat_edge, 0.0f), 1.0f);
+    float g = wpe_dissolve_noise(c);
+    if (u->coat_spread > 0.0f) {
+        /* Grown from a point: mostly by the distance from it (0 there .. 1 at the spread), the noise
+         * roughening the front. */
+        float d = fminf(wpe_vec3_length(wpe_vec3_sub(c, u->coat_from)) / u->coat_spread, 1.0f);
+        if (u->coat_inward) d = 1.0f - d;
+        g = 0.75f * d + 0.25f * g;
+    }
+    /* As the dissolve: the edge comes in from below 0 and leaves above 1, so 0 shows none and 1 covers all.
+     */
+    const float line = fminf(u->coat, 1.0f) * (1.0f + edge);
+    if (g < line - edge || u->coat >= 1.0f) {
+        if (out_shade)
+            *out_shade =
+                wpe_dissolve_noise(wpe_vec3(c.x * 2.7f + 31.3f, c.y * 2.7f + 7.9f, c.z * 2.7f + 3.1f));
+        return WPE_COAT_COVERED;
+    }
+    return g < line ? WPE_COAT_FRONT : WPE_COAT_BARE;
+}
+
 static bool wpe__clipping(const WPE_MaterialUniforms* u) {
     return u->clip_plane_count > 0;
 }
@@ -647,6 +674,19 @@ static float wpe__fogged_glow(const WPE_MaterialUniforms* u, const float* v, flo
            (1.0f - wpe_height_fog_factor(&u->fog, v[WPE__V_DISTANCE], v[WPE__V_WORLD_Y]));
 }
 
+/* A glowing edge (a dissolve's or a coat's): its own color, unlit, glowing by c.w, under fog and overlay. */
+static bool wpe__hot_edge(const WPE_MaterialUniforms* u, const WPE_FragmentInput* in, WPE_Vec4 c,
+                          WPE_Vec4* out_color) {
+    const float* v = in->varyings;
+    WPE_Vec3 hot = wpe_fog_apply(&u->fog, wpe_vec3(c.x, c.y, c.z), v[WPE__V_DISTANCE], v[WPE__V_WORLD_Y]);
+    if (u->overlay.w > 0.0f)
+        hot =
+            wpe_vec3_lerp(hot, wpe_vec3(u->overlay.x, u->overlay.y, u->overlay.z), fminf(u->overlay.w, 1.0f));
+    *out_color = wpe_vec4(hot.x, hot.y, hot.z, 1.0f - fminf(fmaxf(u->transparency, 0.0f), 1.0f));
+    *in->glow = wpe__fogged_glow(u, v, fminf(c.w, 1.0f));
+    return true;
+}
+
 static bool wpe__material_fs(const void* uniforms, const WPE_FragmentInput* in, WPE_Vec4* out_color) {
     const WPE_MaterialUniforms* u = uniforms;
     const WPE_Material* m = u->material;
@@ -656,19 +696,15 @@ static bool wpe__material_fs(const void* uniforms, const WPE_FragmentInput* in, 
     if (u->dissolve > 0.0f) {
         bool edge;
         if (wpe_dissolve_cut(u, wpe_vec3(v[WPE__V_WORLD], v[WPE__V_WORLD_Y], v[WPE__V_WORLD + 2]), &edge))
-            return false; /* Eaten away. */
-        if (edge) {
-            /* The burning edge: its own color, unlit, glowing, under fog and overlay as usual. */
-            const WPE_Vec4 c = u->dissolve_color;
-            WPE_Vec3 hot =
-                wpe_fog_apply(&u->fog, wpe_vec3(c.x, c.y, c.z), v[WPE__V_DISTANCE], v[WPE__V_WORLD_Y]);
-            if (u->overlay.w > 0.0f)
-                hot = wpe_vec3_lerp(hot, wpe_vec3(u->overlay.x, u->overlay.y, u->overlay.z),
-                                    fminf(u->overlay.w, 1.0f));
-            *out_color = wpe_vec4(hot.x, hot.y, hot.z, 1.0f - fminf(fmaxf(u->transparency, 0.0f), 1.0f));
-            *in->glow = wpe__fogged_glow(u, v, fminf(c.w, 1.0f));
-            return true;
-        }
+            return false;                                                    /* Eaten away. */
+        if (edge) return wpe__hot_edge(u, in, u->dissolve_color, out_color); /* The burning edge. */
+    }
+    WPE_CoatPart coat = WPE_COAT_BARE;
+    float coat_shade = 0.5f;
+    if (u->coat > 0.0f) {
+        coat = wpe_coat_at(u, wpe_vec3(v[WPE__V_WORLD], v[WPE__V_WORLD_Y], v[WPE__V_WORLD + 2]), &coat_shade);
+        if (coat == WPE_COAT_FRONT && u->coat_edge_color.w > 0.0f)
+            return wpe__hot_edge(u, in, u->coat_edge_color, out_color); /* A glowing front. */
     }
     if (u->cap_color.w > 0.0f && in->front_facing == u->mirrored) {
         /* The inside of a cut (a back face): flat, with fog, overlay and transparency as usual. */
@@ -689,6 +725,16 @@ static bool wpe__material_fs(const void* uniforms, const WPE_FragmentInput* in, 
         m->diffuse_factor.x * tex.x * v[WPE__V_COLOR + 0], m->diffuse_factor.y * tex.y * v[WPE__V_COLOR + 1],
         m->diffuse_factor.z * tex.z * v[WPE__V_COLOR + 2], m->diffuse_factor.w * tex.w * vertex_alpha);
     if (!wpe__resolve_alpha(m, &base.w)) return false;
+    if (coat == WPE_COAT_COVERED) {
+        /* The coat over the surface: its color, mottled around it (shade 0.5 leaves it as it is). */
+        const float mottle = 1.0f + fminf(fmaxf(u->coat_mottle, 0.0f), 1.0f) * (coat_shade - 0.5f);
+        const float hide = fminf(fmaxf(u->coat_color.w, 0.0f), 1.0f);
+        for (int i = 0; i < 3; ++i)
+            base.v[i] += (u->coat_color.v[i] * mottle - base.v[i]) * hide;
+    } else if (coat == WPE_COAT_FRONT) {
+        base =
+            wpe_vec4(u->coat_edge_color.x, u->coat_edge_color.y, u->coat_edge_color.z, base.w); /* A crack. */
+    }
 
     WPE_Vec3 color;
     if (m->workflow == WPE_MATERIAL_UNLIT || u->unlit) {
@@ -720,6 +766,13 @@ static bool wpe__material_fs(const void* uniforms, const WPE_FragmentInput* in, 
             specular = wpe_vec3(m->specular_factor.x * sg.x, m->specular_factor.y * sg.y,
                                 m->specular_factor.z * sg.z);
             gloss = m->glossiness_factor * sg.w;
+        }
+        if (coat != WPE_COAT_BARE) {
+            /* The coat is its own surface: not metal, matte, or glossy by its shine (ice). */
+            const float shine = fminf(fmaxf(u->coat_shine, 0.0f), 1.0f);
+            diffuse = wpe_vec3(base.x, base.y, base.z);
+            specular = wpe_vec3(0.04f + 0.36f * shine, 0.04f + 0.36f * shine, 0.04f + 0.36f * shine);
+            gloss = coat == WPE_COAT_COVERED ? shine : 0.0f;
         }
 
         /* Sun: per-vertex terms, replaced by per-pixel normal-mapped terms when available. */

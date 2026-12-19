@@ -110,6 +110,30 @@ typedef struct WPE_MeshRenderer {
     WPE_Vec4 dissolve_color;
     float dissolve_scale;
     WPE_Entity dissolve_space;
+    /* Coat (scripts: wpe.set_coat, to tween it): 0 (default) bare .. 1 covered. A second surface grows over
+     * the mesh in a noise pattern (stone, ice, rust, char): `coat_color` (rgb; w how fully it hides the
+     * surface under it, default 1; default stone grey), mottled by `coat_mottle` (0 flat .. 1, default 0.35)
+     * in a finer noise, lit as a matte surface or, by `coat_shine` (0 matte, default .. 1), a glossy one
+     * (ice). Along its front runs an edge `coat_edge` wide (0..1 of the pattern, default 0.06) in
+     * `coat_edge_color` (rgb; w how much it glows: 0, the default, a lit dark crack; above 0 unlit and
+     * glowing for bloom, a burning or frosty line). The pattern's cells are `coat_scale` meters (default
+     * 0.25) in `coat_space`'s space (an entity, not saved: scripts set the coated entity, so a model is
+     * coated as one; else the mesh's own entity). With `coat_spread` meters (default 0: everywhere at
+     * once), it grows outward from `coat_from` (a point in that space, meters, scale removed), reaching
+     * `coat_spread` from it when covered; `coat_inward` grows it from far away toward the point instead,
+     * so taking a coat away from 1 to 0 then cracks it off from the point outward (a statue coming to
+     * life). It changes the look only: the shape and the shadow stay. */
+    float coat;
+    WPE_Vec4 coat_color;
+    float coat_mottle;
+    float coat_shine;
+    float coat_edge;
+    WPE_Vec4 coat_edge_color;
+    float coat_scale;
+    WPE_Vec3 coat_from;
+    float coat_spread;
+    bool coat_inward;
+    WPE_Entity coat_space;
     /* Set by game code (scripts: wpe.set_overlay / set_transparency), not saved in scene files; zero is off.
      * overlay: a color (rgb, 0..1) laid over the shaded result by its `w` (0 none, 1 the color alone): hit
      * flashes, afterimages. transparency: 0 opaque .. 1 invisible; above 0 the mesh blends like a blended
@@ -737,6 +761,13 @@ WPE_Camera wpe_camera_default(void);
 #define WPE_DISSOLVE_EDGE 0.08f
 #define WPE_DISSOLVE_COLOR wpe_vec4(1.0f, 0.55f, 0.15f, 1.0f)
 #define WPE_DISSOLVE_SCALE 0.25f
+
+/** The defaults of a mesh's coat settings (wpe_mesh_renderer_default() uses them): weathered stone. */
+#define WPE_COAT_COLOR wpe_vec4(0.56f, 0.55f, 0.52f, 1.0f)
+#define WPE_COAT_MOTTLE 0.35f
+#define WPE_COAT_EDGE 0.06f
+#define WPE_COAT_EDGE_COLOR wpe_vec4(0.16f, 0.15f, 0.14f, 0.0f)
+#define WPE_COAT_SCALE 0.25f
 
 /** @return A white light of the given type: intensity 1, range 10, cones 20/30 degrees. @thread_safety Any
  * thread */

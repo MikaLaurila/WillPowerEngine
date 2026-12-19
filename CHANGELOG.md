@@ -5,6 +5,12 @@ All notable changes to WillPowerEngine are recorded here. Backward-incompatible 
 ## [Unreleased]
 
 ### Added
+- Coats (mesh keys `coat`, `coat_color`, `coat_mottle`, `coat_shine`, `coat_edge`, `coat_edge_color`,
+  `coat_scale`, `coat_from`, `coat_spread`, `coat_inward`; `wpe.set/get_coat`): a second surface (stone by
+  default; ice, rust, char) grows over a mesh in the dissolve's noise pattern, mottled and lit as its own matte
+  or glossy surface, with a crack or a glowing line along its front. It can grow from a point outward or
+  toward it (`spread`, `inward`), so taking it away cracks a statue's stone off from its heart. The look only:
+  the shape and the shadow stay.
 - `wpe.draw_image(x, y, image, [color], [scale])` and `wpe.image_size(image, [scale])`: an image in the
   scripts' 2D drawing, in order with the rects and text (a logo over streaks drawn before it).
 - Lightning arcs (`WPE_Lightning`, `WPE_COMP_LIGHTNING` 34, scene key `lightning`,

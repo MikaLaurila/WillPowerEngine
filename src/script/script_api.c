@@ -723,6 +723,124 @@ static int wpe__api_get_dissolve(lua_State* L) {
     return 2;
 }
 
+/* The coat options wpe.set_coat reads, each with whether it was given. */
+typedef struct wpe__CoatOptions {
+    WPE_Vec4 color, edge_color;
+    float mottle, shine, edge, scale, spread;
+    WPE_Vec3 from;
+    bool inward;
+    bool has_color, has_edge_color, has_mottle, has_shine, has_edge, has_scale, has_spread, has_from,
+        has_inward;
+} wpe__CoatOptions;
+
+/* A number field in lo..hi, or `*has` false when absent. Raises on a bad value. */
+static float wpe__coat_number(lua_State* L, int table, const char* key, float lo, float hi, bool* has) {
+    lua_getfield(L, table, key);
+    *has = !lua_isnil(L, -1);
+    const double value = *has ? luaL_checknumber(L, -1) : 0.0;
+    lua_pop(L, 1);
+    if (*has && !(value >= lo && value <= hi))
+        luaL_errorL(L, "wpe.set_coat: %s must be in %g..%g", key, lo, hi);
+    return (float)value;
+}
+
+static wpe__CoatOptions wpe__check_coat_options(lua_State* L, int table) {
+    wpe__CoatOptions o = {0};
+    if (lua_isnoneornil(L, table)) return o;
+    luaL_checktype(L, table, LUA_TTABLE);
+    o.mottle = wpe__coat_number(L, table, "mottle", 0.0f, 1.0f, &o.has_mottle);
+    o.shine = wpe__coat_number(L, table, "shine", 0.0f, 1.0f, &o.has_shine);
+    o.edge = wpe__coat_number(L, table, "edge", 0.0f, 1.0f, &o.has_edge);
+    o.scale = wpe__coat_number(L, table, "scale", 0.001f, 1000.0f, &o.has_scale);
+    o.spread = wpe__coat_number(L, table, "spread", 0.0f, 10000.0f, &o.has_spread);
+    lua_getfield(L, table, "color");
+    o.has_color = !lua_isnil(L, -1);
+    if (o.has_color) o.color = wpe_color_to_vec4(wpe__opt_color(L, -1));
+    lua_pop(L, 1);
+    lua_getfield(L, table, "edge_color");
+    o.has_edge_color = !lua_isnil(L, -1);
+    if (o.has_edge_color) o.edge_color = wpe_color_to_vec4(wpe__opt_color(L, -1));
+    lua_pop(L, 1);
+    lua_getfield(L, table, "from");
+    o.has_from = !lua_isnil(L, -1);
+    if (o.has_from) {
+        if (!lua_isvector(L, -1)) luaL_errorL(L, "wpe.set_coat: from must be a vector");
+        o.from = wpe__check_vec3(L, -1);
+        if (!isfinite(o.from.x) || !isfinite(o.from.y) || !isfinite(o.from.z))
+            luaL_errorL(L, "wpe.set_coat: from must be finite");
+    }
+    lua_pop(L, 1);
+    lua_getfield(L, table, "inward");
+    o.has_inward = !lua_isnil(L, -1);
+    if (o.has_inward) {
+        luaL_checktype(L, -1, LUA_TBOOLEAN);
+        o.inward = lua_toboolean(L, -1);
+    }
+    lua_pop(L, 1);
+    return o;
+}
+
+/* wpe.set_coat(entity, amount [, {color, mottle, shine, edge, edge_color, scale, from, spread, inward}]):
+ * every mesh in the subtree is covered by `amount` (0..1) in one pattern, kept in the entity's space; the
+ * options (kept until changed) set the coat's look and how it grows. */
+static int wpe__api_set_coat(lua_State* L) {
+    const WPE_Entity entity = wpe__check_entity(L, 1);
+    const double amount = luaL_checknumber(L, 2);
+    if (!(amount >= 0.0 && amount <= 1.0)) luaL_errorL(L, "wpe.set_coat: the amount must be in 0..1");
+    const wpe__CoatOptions o = wpe__check_coat_options(L, 3);
+    WPE_MeshRenderer* meshes[WPE__TREE_MESHES];
+    const uint32_t count = wpe__tree_meshes(wpe__script_host_from(L)->ecs, entity, meshes);
+    if (count == 0) luaL_errorL(L, "entity 0x%08x has no mesh (nor any below it)", entity);
+    for (uint32_t i = 0; i < count; ++i) {
+        WPE_MeshRenderer* m = meshes[i];
+        m->coat = (float)amount;
+        m->coat_space = entity;
+        if (o.has_color) m->coat_color = o.color;
+        if (o.has_edge_color) m->coat_edge_color = o.edge_color;
+        if (o.has_mottle) m->coat_mottle = o.mottle;
+        if (o.has_shine) m->coat_shine = o.shine;
+        if (o.has_edge) m->coat_edge = o.edge;
+        if (o.has_scale) m->coat_scale = o.scale;
+        if (o.has_spread) m->coat_spread = o.spread;
+        if (o.has_from) m->coat_from = o.from;
+        if (o.has_inward) m->coat_inward = o.inward;
+    }
+    return 0;
+}
+
+/* wpe.get_coat(entity) -> amount, {color, mottle, shine, edge, edge_color, scale, from, spread, inward}: the
+ * first mesh's in the subtree, or nil. */
+static int wpe__api_get_coat(lua_State* L) {
+    const WPE_Entity entity = wpe__check_entity(L, 1);
+    WPE_MeshRenderer* meshes[WPE__TREE_MESHES];
+    if (wpe__tree_meshes(wpe__script_host_from(L)->ecs, entity, meshes) == 0) {
+        lua_pushnil(L);
+        return 1;
+    }
+    const WPE_MeshRenderer mesh = *meshes[0]; /* Copy before pushing. */
+    lua_pushnumber(L, mesh.coat);
+    lua_createtable(L, 0, 9);
+    lua_pushnumber(L, (double)wpe_color_from_vec4(mesh.coat_color));
+    lua_setfield(L, -2, "color");
+    lua_pushnumber(L, mesh.coat_mottle);
+    lua_setfield(L, -2, "mottle");
+    lua_pushnumber(L, mesh.coat_shine);
+    lua_setfield(L, -2, "shine");
+    lua_pushnumber(L, mesh.coat_edge);
+    lua_setfield(L, -2, "edge");
+    lua_pushnumber(L, (double)wpe_color_from_vec4(mesh.coat_edge_color));
+    lua_setfield(L, -2, "edge_color");
+    lua_pushnumber(L, mesh.coat_scale);
+    lua_setfield(L, -2, "scale");
+    wpe__push_vec3(L, mesh.coat_from);
+    lua_setfield(L, -2, "from");
+    lua_pushnumber(L, mesh.coat_spread);
+    lua_setfield(L, -2, "spread");
+    lua_pushboolean(L, mesh.coat_inward);
+    lua_setfield(L, -2, "inward");
+    return 2;
+}
+
 /* wpe.set_depth_bias(entity, pixels): every mesh in the subtree wins depth ties by `pixels` of its slope. */
 static int wpe__api_set_depth_bias(lua_State* L) {
     const WPE_Entity entity = wpe__check_entity(L, 1);
@@ -5671,6 +5789,8 @@ static const luaL_Reg wpe__api[] = {
     {"set_snow", wpe__api_set_snow},
     {"set_dissolve", wpe__api_set_dissolve},
     {"get_dissolve", wpe__api_get_dissolve},
+    {"set_coat", wpe__api_set_coat},
+    {"get_coat", wpe__api_get_coat},
     {"set_depth_bias", wpe__api_set_depth_bias},
     {"set_glow", wpe__api_set_glow},
     {"set_post_layer", wpe__api_set_post_layer},

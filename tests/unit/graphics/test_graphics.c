@@ -2705,6 +2705,65 @@ static void test_graphics_dissolve_cut(void) {
     }
 }
 
+/* The share of a 64 x 64 grid of points (0.37 m apart, around the origin) that the coat covers. */
+static float coat_share(const WPE_MaterialUniforms* u, uint32_t* out_fronts) {
+    uint32_t covered = 0, fronts = 0;
+    for (int x = 0; x < 64; ++x) {
+        for (int z = 0; z < 64; ++z) {
+            float shade;
+            const WPE_CoatPart part =
+                wpe_coat_at(u, wpe_vec3((float)(x - 32) * 0.37f, 0.5f, (float)(z - 32) * 0.37f), &shade);
+            WPE_TEST_ASSERT(shade >= 0.0f && shade <= 1.0f);
+            covered += part == WPE_COAT_COVERED;
+            fronts += part == WPE_COAT_FRONT;
+        }
+    }
+    if (out_fronts) *out_fronts = fronts;
+    return (float)covered / 4096.0f;
+}
+
+/* A coat covers about the amount's share of a surface, with a front along it; 0 leaves it bare, 1 covers it
+ * all. Grown from a point it covers near the point first (or, inward, far from it first). */
+static void test_graphics_coat_parts(void) {
+    WPE_MaterialUniforms u = {.coat_edge = 0.06f, .coat_space = wpe_mat4_identity()};
+    const float amounts[3] = {0.25f, 0.5f, 0.75f};
+    for (int a = 0; a < 3; ++a) {
+        u.coat = amounts[a];
+        uint32_t fronts;
+        const float share = coat_share(&u, &fronts);
+        const float expected = amounts[a] * 1.06f - 0.06f;
+        WPE_TEST_ASSERT_MSG(fabsf(share - expected) < 0.08f, "coat %g covered %g", (double)amounts[a],
+                            (double)share);
+        WPE_TEST_ASSERT(fronts > 4096 / 80 && fronts < 4096 / 5);
+    }
+    u.coat = 0.0f;
+    WPE_TEST_ASSERT(coat_share(&u, NULL) == 0.0f);
+    WPE_TEST_ASSERT(wpe_coat_at(&u, wpe_vec3(1, 2, 3), NULL) == WPE_COAT_BARE);
+    u.coat = 1.0f;
+    WPE_TEST_ASSERT(coat_share(&u, NULL) == 1.0f);
+    /* From a point: half-way, near it is covered and far from it bare; inward the other way round. */
+    u.coat = 0.5f;
+    u.coat_from = wpe_vec3(0, 0.5f, 0);
+    u.coat_spread = 10.0f;
+    const WPE_Vec3 near = wpe_vec3(0.5f, 0.5f, 0.3f), far = wpe_vec3(9.0f, 0.5f, 3.0f);
+    WPE_TEST_ASSERT(wpe_coat_at(&u, near, NULL) == WPE_COAT_COVERED);
+    WPE_TEST_ASSERT(wpe_coat_at(&u, far, NULL) == WPE_COAT_BARE);
+    u.coat_inward = true;
+    WPE_TEST_ASSERT(wpe_coat_at(&u, near, NULL) == WPE_COAT_BARE);
+    WPE_TEST_ASSERT(wpe_coat_at(&u, far, NULL) == WPE_COAT_COVERED);
+    /* The pattern lives in the coat's space: moved with it, the same parts are covered. */
+    u.coat_inward = false;
+    u.coat_spread = 0.0f;
+    u.coat_space = wpe_mat4_from_trs(wpe_vec3(-5, 0, 0), wpe_quat_identity(), wpe_vec3(1, 1, 1));
+    for (int i = 0; i < 50; ++i) {
+        const WPE_Vec3 p = wpe_vec3((float)i * 0.29f, 0.4f, 1.1f);
+        WPE_MaterialUniforms moved = u;
+        moved.coat_space = wpe_mat4_identity();
+        WPE_TEST_ASSERT(wpe_coat_at(&u, wpe_vec3(p.x + 5.0f, p.y, p.z), NULL) ==
+                        wpe_coat_at(&moved, p, NULL));
+    }
+}
+
 /* The farthest any point of a bolt lies from the straight line between its ends. */
 static float bolt_deviation(const WPE_Vec3* points, const WPE_LightningBolt* bolt) {
     const WPE_Vec3 a = points[bolt->first], b = points[bolt->first + bolt->count - 1];
@@ -3608,8 +3667,9 @@ WPE_TEST_MAIN(
     WPE_TEST_CASE(test_graphics_particles_flutter), WPE_TEST_CASE(test_graphics_particles_leaves),
     WPE_TEST_CASE(test_graphics_particles_attractor), WPE_TEST_CASE(test_graphics_trail_records_and_draws),
     WPE_TEST_CASE(test_graphics_marks_lay_and_draw), WPE_TEST_CASE(test_graphics_lightning_shapes_and_draws),
-    WPE_TEST_CASE(test_graphics_dissolve_cut), WPE_TEST_CASE(test_graphics_slash_sweeps),
-    WPE_TEST_CASE(test_graphics_anim_states), WPE_TEST_CASE(test_graphics_surface_update_wraps),
+    WPE_TEST_CASE(test_graphics_dissolve_cut), WPE_TEST_CASE(test_graphics_coat_parts),
+    WPE_TEST_CASE(test_graphics_slash_sweeps), WPE_TEST_CASE(test_graphics_anim_states),
+    WPE_TEST_CASE(test_graphics_surface_update_wraps),
     WPE_TEST_CASE(test_graphics_water_wave_is_periodic_with_matching_slopes),
     WPE_TEST_CASE(test_graphics_wind_offset_bends_by_height), WPE_TEST_CASE(test_graphics_wind_sways_meshes),
     WPE_TEST_CASE(test_graphics_uv_offset_and_water_render), WPE_TEST_CASE(test_graphics_blob_shadow_amount),
