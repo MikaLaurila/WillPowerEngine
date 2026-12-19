@@ -662,6 +662,67 @@ static int wpe__api_set_snow(lua_State* L) {
     return 0;
 }
 
+/* wpe.set_dissolve(entity, amount [, {edge, color, scale}]): every mesh in the subtree dissolves by `amount`
+ * (0..1) in one pattern, kept in the entity's space; the options change the edge and the pattern. */
+static int wpe__api_set_dissolve(lua_State* L) {
+    const WPE_Entity entity = wpe__check_entity(L, 1);
+    const double amount = luaL_checknumber(L, 2);
+    if (!(amount >= 0.0 && amount <= 1.0)) luaL_errorL(L, "wpe.set_dissolve: the amount must be in 0..1");
+    WPE_MeshRenderer* meshes[WPE__TREE_MESHES];
+    const uint32_t count = wpe__tree_meshes(wpe__script_host_from(L)->ecs, entity, meshes);
+    if (count == 0) luaL_errorL(L, "entity 0x%08x has no mesh (nor any below it)", entity);
+    /* Options are checked against the first mesh's settings before any mesh changes. */
+    float edge = meshes[0]->dissolve_edge, scale = meshes[0]->dissolve_scale;
+    WPE_Vec4 color = meshes[0]->dissolve_color;
+    bool has_edge = false, has_color = false, has_scale = false;
+    if (!lua_isnoneornil(L, 3)) {
+        luaL_checktype(L, 3, LUA_TTABLE);
+        lua_getfield(L, 3, "edge");
+        has_edge = !lua_isnil(L, -1);
+        lua_pop(L, 1);
+        lua_getfield(L, 3, "scale");
+        has_scale = !lua_isnil(L, -1);
+        lua_pop(L, 1);
+        edge = wpe__field_number(L, 3, "edge", edge);
+        scale = wpe__field_number(L, 3, "scale", scale);
+        if (!(edge >= 0.0f && edge <= 1.0f)) luaL_errorL(L, "wpe.set_dissolve: edge must be in 0..1");
+        if (!(scale >= 0.001f && scale <= 1000.0f))
+            luaL_errorL(L, "wpe.set_dissolve: scale must be 0.001..1000 meters");
+        lua_getfield(L, 3, "color");
+        has_color = !lua_isnil(L, -1);
+        if (has_color) color = wpe_color_to_vec4(wpe__opt_color(L, -1));
+        lua_pop(L, 1);
+    }
+    for (uint32_t i = 0; i < count; ++i) {
+        meshes[i]->dissolve = (float)amount;
+        meshes[i]->dissolve_space = entity;
+        if (has_edge) meshes[i]->dissolve_edge = edge;
+        if (has_color) meshes[i]->dissolve_color = color;
+        if (has_scale) meshes[i]->dissolve_scale = scale;
+    }
+    return 0;
+}
+
+/* wpe.get_dissolve(entity) -> amount, {edge, color, scale}: the first mesh's in the subtree, or nil. */
+static int wpe__api_get_dissolve(lua_State* L) {
+    const WPE_Entity entity = wpe__check_entity(L, 1);
+    WPE_MeshRenderer* meshes[WPE__TREE_MESHES];
+    if (wpe__tree_meshes(wpe__script_host_from(L)->ecs, entity, meshes) == 0) {
+        lua_pushnil(L);
+        return 1;
+    }
+    const WPE_MeshRenderer mesh = *meshes[0]; /* Copy before pushing. */
+    lua_pushnumber(L, mesh.dissolve);
+    lua_createtable(L, 0, 3);
+    lua_pushnumber(L, mesh.dissolve_edge);
+    lua_setfield(L, -2, "edge");
+    lua_pushnumber(L, (double)wpe_color_from_vec4(mesh.dissolve_color));
+    lua_setfield(L, -2, "color");
+    lua_pushnumber(L, mesh.dissolve_scale);
+    lua_setfield(L, -2, "scale");
+    return 2;
+}
+
 /* wpe.set_depth_bias(entity, pixels): every mesh in the subtree wins depth ties by `pixels` of its slope. */
 static int wpe__api_set_depth_bias(lua_State* L) {
     const WPE_Entity entity = wpe__check_entity(L, 1);
@@ -705,6 +766,8 @@ static void wpe__set_tree_look(WPE_Ecs* ecs, WPE_Entity entity, bool glow, float
         if (marks) wpe__set_look(&marks->glow, &marks->post_layer, glow, amount, layer);
         WPE_Slash* slash = wpe_ecs_get_component(ecs, e, WPE_COMP_SLASH);
         if (slash) wpe__set_look(&slash->glow, &slash->post_layer, glow, amount, layer);
+        WPE_Lightning* lightning = wpe_ecs_get_component(ecs, e, WPE_COMP_LIGHTNING);
+        if (lightning) wpe__set_look(&lightning->glow, &lightning->post_layer, glow, amount, layer);
         const WPE_Hierarchy* node = wpe_ecs_get_component(ecs, e, WPE_COMP_HIERARCHY);
         for (WPE_Entity c = node ? node->first_child : WPE_ENTITY_NULL;
              c != WPE_ENTITY_NULL && top < WPE__LOOK_STACK;) {
@@ -4254,6 +4317,150 @@ static int wpe__api_remove_marks(lua_State* L) {
     return 0;
 }
 
+/* ---- Lightning ------------------------------------------------------------------------------------- */
+
+/* The fields of a lightning table over `base` (missing ones keep their values); raises on bad values. */
+static WPE_Lightning wpe__check_lightning(lua_State* L, int table, WPE_Lightning base) {
+    luaL_checktype(L, table, LUA_TTABLE);
+    base.visible = wpe__field_bool(L, table, "visible", base.visible);
+    const struct {
+        const char* key;
+        float* value;
+        float min, max;
+    } numbers[] = {{"thickness", &base.thickness, 0.0f, 100.0f},
+                   {"voltage", &base.voltage, 0.0f, 1.0f},
+                   {"flicker", &base.flicker, 0.0f, 60.0f},
+                   {"spread", &base.spread, 0.0f, 1000.0f},
+                   {"duration", &base.duration, 0.0f, 3600.0f}};
+    for (size_t i = 0; i < sizeof numbers / sizeof numbers[0]; ++i) {
+        *numbers[i].value = wpe__field_number(L, table, numbers[i].key, *numbers[i].value);
+        if (!(*numbers[i].value >= numbers[i].min && *numbers[i].value <= numbers[i].max))
+            luaL_errorL(L, "%s must be %g..%g", numbers[i].key, (double)numbers[i].min,
+                        (double)numbers[i].max);
+    }
+    base.branches = wpe__field_count(L, table, "branches", 0, WPE_LIGHTNING_MAX_BRANCHES, base.branches);
+    base.detail = wpe__field_count(L, table, "detail", 1, WPE_LIGHTNING_MAX_DETAIL, base.detail);
+    base.seed = wpe__field_count(L, table, "seed", 0, WPE_LIGHTNING_MAX_SEED, base.seed);
+    base.tip = wpe__field_vec3(L, table, "tip", base.tip);
+    if (!isfinite(base.tip.x) || !isfinite(base.tip.y) || !isfinite(base.tip.z))
+        luaL_errorL(L, "tip must be a finite vector");
+    const char* colors[] = {"color", "core_color"};
+    WPE_Vec4* color_targets[] = {&base.color, &base.core_color};
+    for (int i = 0; i < 2; ++i) {
+        lua_getfield(L, table, colors[i]);
+        if (!lua_isnil(L, -1)) *color_targets[i] = wpe_color_to_vec4(wpe__opt_color(L, -1));
+        lua_pop(L, 1);
+    }
+    lua_getfield(L, table, "target");
+    if (lua_isboolean(L, -1) && !lua_toboolean(L, -1)) {
+        base.target = WPE_ENTITY_NULL; /* target = false: back to `tip`. */
+    } else if (!lua_isnil(L, -1)) {
+        base.target = wpe__check_entity(L, lua_gettop(L));
+    }
+    lua_pop(L, 1);
+    lua_getfield(L, table, "blend");
+    if (!lua_isnil(L, -1)) {
+        const char* blend = luaL_checkstring(L, -1);
+        uint32_t found = UINT32_MAX;
+        for (uint32_t i = 0; i < 3; ++i) {
+            if (strcmp(blend, wpe__trail_blends[i]) == 0) found = i;
+        }
+        if (found == UINT32_MAX) luaL_errorL(L, "blend must be \"additive\", \"alpha\" or \"cutout\"");
+        base.blend = (WPE_BillboardBlend)found;
+    }
+    lua_pop(L, 1);
+    return base;
+}
+
+/* Changes (or adds) an entity's lightning arc; its shape goes on flickering. */
+static int wpe__api_set_lightning(lua_State* L) {
+    const WPE_Entity entity = wpe__check_entity(L, 1);
+    WPE_ScriptHost* host = wpe__script_host_from(L);
+    const WPE_Lightning* existing = wpe_ecs_get_component(host->ecs, entity, WPE_COMP_LIGHTNING);
+    const WPE_Lightning settings = wpe__check_lightning(L, 2, existing ? *existing : wpe_lightning_default());
+    WPE_Lightning* live = wpe_ecs_get_component(host->ecs, entity, WPE_COMP_LIGHTNING); /* Re-fetch. */
+    if (live) {
+        *live = settings;
+        return 0;
+    }
+    wpe__check_unrestricted(L, "set_lightning");
+    wpe__raise_result(L, "set_lightning",
+                      wpe_ecs_add_component(host->ecs, entity, WPE_COMP_LIGHTNING, &settings, NULL));
+    return 0;
+}
+
+static int wpe__api_get_lightning(lua_State* L) {
+    const WPE_Entity entity = wpe__check_entity(L, 1);
+    WPE_Ecs* ecs = wpe__script_host_from(L)->ecs;
+    const WPE_Lightning* found = wpe_ecs_get_component(ecs, entity, WPE_COMP_LIGHTNING);
+    if (!found) {
+        lua_pushnil(L);
+        return 1;
+    }
+    const WPE_Lightning l = *found; /* Copy before pushing. */
+    WPE_Vec3 start = wpe_vec3(0, 0, 0), end = wpe_vec3(0, 0, 0);
+    const bool placed = wpe_lightning_ends(ecs, entity, &start, &end);
+    lua_createtable(L, 0, 20);
+    lua_pushboolean(L, l.visible);
+    lua_setfield(L, -2, "visible");
+    const struct {
+        const char* key;
+        double value;
+    } numbers[] = {{"thickness", l.thickness},
+                   {"branches", l.branches},
+                   {"voltage", l.voltage},
+                   {"flicker", l.flicker},
+                   {"spread", l.spread},
+                   {"detail", l.detail},
+                   {"seed", l.seed},
+                   {"duration", l.duration},
+                   {"remaining", l.remaining},
+                   {"shape", l.shape},
+                   {"glow", l.glow},
+                   {"post_layer", l.post_layer},
+                   {"color", wpe_color_from_vec4(l.color)},
+                   {"core_color", wpe_color_from_vec4(l.core_color)}};
+    for (size_t i = 0; i < sizeof numbers / sizeof numbers[0]; ++i) {
+        lua_pushnumber(L, numbers[i].value);
+        lua_setfield(L, -2, numbers[i].key);
+    }
+    wpe__push_vec3(L, l.tip);
+    lua_setfield(L, -2, "tip");
+    if (placed) {
+        wpe__push_vec3(L, start);
+        lua_setfield(L, -2, "start_point");
+        wpe__push_vec3(L, end);
+        lua_setfield(L, -2, "end_point");
+    }
+    if (l.target == WPE_ENTITY_NULL) {
+        lua_pushnil(L);
+    } else {
+        lua_pushnumber(L, l.target);
+    }
+    lua_setfield(L, -2, "target");
+    lua_pushstring(L, wpe__trail_blends[l.blend]);
+    lua_setfield(L, -2, "blend");
+    return 1;
+}
+
+static int wpe__api_strike_lightning(lua_State* L) {
+    const WPE_Entity entity = wpe__check_entity(L, 1);
+    WPE_Ecs* ecs = wpe__script_host_from(L)->ecs;
+    if (!wpe_ecs_has_component(ecs, entity, WPE_COMP_LIGHTNING))
+        luaL_errorL(L, "entity 0x%08x has no lightning", entity);
+    wpe_lightning_strike(ecs, entity);
+    return 0;
+}
+
+static int wpe__api_remove_lightning(lua_State* L) {
+    WPE_ScriptHost* host = wpe__check_unrestricted(L, "remove_lightning");
+    const WPE_Entity entity = wpe__check_entity(L, 1);
+    if (wpe_ecs_has_component(host->ecs, entity, WPE_COMP_LIGHTNING))
+        wpe__raise_result(L, "remove_lightning",
+                          wpe_ecs_remove_component(host->ecs, entity, WPE_COMP_LIGHTNING));
+    return 0;
+}
+
 /* ---- Slashes --------------------------------------------------------------------------------------- */
 
 static WPE_Slash wpe__check_slash(lua_State* L, int table, WPE_Slash base) {
@@ -5428,6 +5635,8 @@ static const luaL_Reg wpe__api[] = {
     {"set_unlit", wpe__api_set_unlit},
     {"set_reflection", wpe__api_set_reflection},
     {"set_snow", wpe__api_set_snow},
+    {"set_dissolve", wpe__api_set_dissolve},
+    {"get_dissolve", wpe__api_get_dissolve},
     {"set_depth_bias", wpe__api_set_depth_bias},
     {"set_glow", wpe__api_set_glow},
     {"set_post_layer", wpe__api_set_post_layer},
@@ -5630,6 +5839,10 @@ static const luaL_Reg wpe__api[] = {
     {"get_marks", wpe__api_get_marks},
     {"clear_marks", wpe__api_clear_marks},
     {"remove_marks", wpe__api_remove_marks},
+    {"set_lightning", wpe__api_set_lightning},
+    {"get_lightning", wpe__api_get_lightning},
+    {"strike_lightning", wpe__api_strike_lightning},
+    {"remove_lightning", wpe__api_remove_lightning},
     {"set_slash", wpe__api_set_slash},
     {"get_slash", wpe__api_get_slash},
     {"play_slash", wpe__api_play_slash},

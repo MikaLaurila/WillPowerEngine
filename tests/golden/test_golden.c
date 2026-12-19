@@ -274,8 +274,9 @@ static WPE_Entity golden_spawn(WPE_Ecs* ecs, WPE_Vec3 position, WPE_Quat rotatio
     return e;
 }
 
-/* Ground, boxes, a posed skinned figure, a shadow-casting sun, point and spot lights. */
-static void render_lighting_golden(const char* name, bool post) {
+/* Ground, boxes, a posed skinned figure, a shadow-casting sun, point and spot lights; post-processed, or
+ * with `with_effects`: the boxes and the figure dissolving (their shadows too) and a lightning arc. */
+static void render_lighting_golden(const char* name, bool post, bool with_effects) {
     WPE_TestAssets assets = wpe_test_assets_create(WPE_GOLDEN_ASSETS_DIR, 0);
     WPE_Ecs* ecs = NULL;
     WPE_TEST_ASSERT_OK(wpe_ecs_create(&ecs));
@@ -305,6 +306,36 @@ static void render_lighting_golden(const char* name, bool post) {
     WPE_Animator* animator = wpe_ecs_get_component(ecs, root, WPE_COMP_ANIMATOR);
     animator->time = 0.6f;
     wpe_animation_apply(ecs, animator);
+    if (with_effects) {
+        /* Every mesh dissolving in its own entity's pattern (the boxes by their place, the figure as one,
+         * kept in its root's space), a cyan edge on the figure. */
+        const float amounts[3] = {0.25f, 0.55f, 0.8f};
+        uint32_t box_index = 0;
+        WPE_EcsIter it = wpe_ecs_query(ecs, (WPE_EcsQuery){.all = WPE_ECS_MASK(WPE_COMP_MESH)});
+        while (wpe_ecs_iter_next(&it)) {
+            WPE_MeshRenderer* mesh = wpe_ecs_iter_get(&it, WPE_COMP_MESH);
+            if (mesh->model_asset == ground) continue;
+            if (mesh->model_asset == box) {
+                mesh->dissolve = amounts[box_index++ % 3];
+                mesh->dissolve_scale = 0.15f;
+            } else {
+                mesh->dissolve = 0.45f;
+                mesh->dissolve_edge = 0.12f;
+                mesh->dissolve_color = wpe_vec4(0.3f, 0.85f, 1.0f, 1.0f);
+                mesh->dissolve_scale = 0.08f;
+                mesh->dissolve_space = root;
+            }
+        }
+        const WPE_Entity coil = golden_spawn(ecs, wpe_vec3(-2.2f, 1.6f, -1.6f), wpe_quat_identity());
+        const WPE_Entity terminal = golden_spawn(ecs, wpe_vec3(1.8f, 1.8f, -1.6f), wpe_quat_identity());
+        WPE_Lightning arc = wpe_lightning_default();
+        arc.target = terminal;
+        arc.thickness = 0.05f;
+        arc.branches = 4;
+        arc.voltage = 0.7f;
+        arc.seed = 3;
+        WPE_TEST_ASSERT_OK(wpe_ecs_add_component(ecs, coil, WPE_COMP_LIGHTNING, &arc, NULL));
+    }
 
     WPE_Light sun = wpe_light_default(WPE_LIGHT_DIRECTIONAL);
     sun.intensity = 0.8f;
@@ -380,13 +411,17 @@ static void render_lighting_golden(const char* name, bool post) {
 }
 
 static void test_golden_lights_and_shadows(void) {
-    render_lighting_golden("lighting", false);
+    render_lighting_golden("lighting", false, false);
 }
 
 static void test_golden_post_processing(void) {
-    render_lighting_golden("postfx", true);
+    render_lighting_golden("postfx", true, false);
+}
+
+static void test_golden_dissolve_and_lightning(void) {
+    render_lighting_golden("dissolve_lightning", false, true);
 }
 
 WPE_TEST_MAIN(WPE_TEST_CASE(test_golden_cubes_scene), WPE_TEST_CASE(test_golden_textured_helmet_with_text),
               WPE_TEST_CASE(test_golden_skinned_figure_posed), WPE_TEST_CASE(test_golden_lights_and_shadows),
-              WPE_TEST_CASE(test_golden_post_processing))
+              WPE_TEST_CASE(test_golden_post_processing), WPE_TEST_CASE(test_golden_dissolve_and_lightning))

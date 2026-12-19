@@ -23,6 +23,9 @@
  * - WPE_COMP_MARKS (WPE_Marks): marks the entity leaves on the ground where it goes (skid marks, tracks in
  *   snow), lasting and then fading (wpe_marks_update()); drawn by wpe_scene_render() through the billboard
  *   shader, one draw per component. Its samples are owned by the component (freed by its remove hook).
+ * - WPE_COMP_LIGHTNING (WPE_Lightning): a branching, flickering lightning arc from the entity to a point or
+ *   another entity (wpe_lightning_update() changes its shape), drawn by wpe_scene_render() as camera-facing
+ *   ribbons through the billboard shader, one draw per component.
  * - WPE_COMP_SLASH (WPE_Slash): a slash sweeping along a Bezier curve (wpe_slash_update()), drawn by
  *   wpe_scene_render() as a camera-facing ribbon, thin at both ends.
  * - WPE_COMP_BLOB_SHADOW (WPE_BlobShadow): a round shadow on whatever is below the entity.
@@ -96,6 +99,17 @@ typedef struct WPE_MeshRenderer {
      */
     float glow;
     uint32_t post_layer;
+    /* Dissolve (scripts: wpe.set_dissolve, to tween it): 0 (default) whole .. 1 gone. A noise pattern eats
+     * the mesh away, its shadow too, with a glowing edge `dissolve_edge` wide (0..1 of the pattern, default
+     * 0.08) in `dissolve_color` (rgb; w how much it glows for bloom, 0 a bare cut; default orange) along the
+     * cut. The pattern's cells are `dissolve_scale` meters (default 0.25) in `dissolve_space`'s space (an
+     * entity, not saved: scripts set the entity they dissolve, so a whole model dissolves as one; else the
+     * mesh's own entity), so it moves and turns with it. Deaths, spawning in (1 down to 0), teleports. */
+    float dissolve;
+    float dissolve_edge;
+    WPE_Vec4 dissolve_color;
+    float dissolve_scale;
+    WPE_Entity dissolve_space;
     /* Set by game code (scripts: wpe.set_overlay / set_transparency), not saved in scene files; zero is off.
      * overlay: a color (rgb, 0..1) laid over the shaded result by its `w` (0 none, 1 the color alone): hit
      * flashes, afterimages. transparency: 0 opaque .. 1 invisible; above 0 the mesh blends like a blended
@@ -510,6 +524,96 @@ WPE_Result wpe_marks_update(WPE_Ecs* ecs, float dt);
 
 /** Removes every mark the entity's component has laid. @thread_safety Thread owning the world */
 void wpe_marks_clear(WPE_Ecs* ecs, WPE_Entity entity);
+
+/** The most subdivision steps of a lightning bolt (its `detail`: 2^detail pieces). */
+#define WPE_LIGHTNING_MAX_DETAIL 7u
+/** The most forks a lightning arc has (its `branches`). */
+#define WPE_LIGHTNING_MAX_BRANCHES 16u
+/** The largest lightning seed (scripts and scene files keep seeds exact as numbers). */
+#define WPE_LIGHTNING_MAX_SEED 16777215u
+/** Points wpe_lightning_build() may write: every bolt at the most detail. */
+#define WPE_LIGHTNING_MAX_POINTS (((1u << WPE_LIGHTNING_MAX_DETAIL) + 1u) * (WPE_LIGHTNING_MAX_BRANCHES + 1u))
+
+/**
+ * A lightning arc: a jagged bolt from the entity's origin to `target`'s (or, without one, to `tip` in the
+ * entity's space), with `branches` forks splitting off it. The shape comes from splitting the line in two
+ * and pushing the middle aside at random, again and again (`detail` times), and changes every `flicker`
+ * seconds. Each bolt is a white-hot `core_color` line `thickness` wide inside a soft `color` glow; `voltage`
+ * makes it more jagged, brighter and its glow wider. Drawn facing the camera, additive by default, with
+ * `glow` 1 so a bloom effect lights it up. Tesla coils (two terminals, or `spread` to reach out at random),
+ * chain lightning (`duration` and wpe_lightning_strike()), sparking machines.
+ */
+typedef struct WPE_Lightning {
+    WPE_Entity target;   /* Where the bolt ends: this entity's origin (WPE_ENTITY_NULL: at `tip`). */
+    WPE_Vec3 tip;        /* Where it ends without a target, in the entity's space. */
+    float thickness;     /* Meters across the core; the glow around it is 2.5..6 times wider by voltage. */
+    uint32_t branches;   /* Forks (0..WPE_LIGHTNING_MAX_BRANCHES), thinner and dimmer than the bolt. */
+    float voltage;       /* 0..1: how jagged, how bright and how wide its glow. */
+    float flicker;       /* Seconds each shape lasts (0: one shape, until struck again). */
+    float spread;        /* Meters the end wanders from where it is, a new place every shape (0: none). */
+    uint32_t detail;     /* 1..WPE_LIGHTNING_MAX_DETAIL: 2^detail pieces along the bolt. */
+    WPE_Vec4 color;      /* The glow (RGBA 0..1). */
+    WPE_Vec4 core_color; /* The core (RGBA 0..1). */
+    uint32_t seed;  /* 0..WPE_LIGHTNING_MAX_SEED: shapes come from it, the entity and the shape's number. */
+    float duration; /* Seconds it shows after wpe_lightning_strike(), then hides (0: until hidden). */
+    WPE_BillboardBlend blend;
+    bool visible;
+    /* Post-processing looks (also scripts: wpe.set_glow / set_post_layer): glow 0 .. 1 (default 1), how much
+     * it shines for a bloom effect; post_layer 0 (default) .. WPE_MAX_POST_LAYER. */
+    float glow;
+    uint32_t post_layer;
+    /* Runtime state (not saved): seconds into the current shape, its number, seconds left to show. */
+    float time;
+    uint32_t shape;
+    float remaining;
+} WPE_Lightning;
+
+/** One bolt of a lightning arc: `count` points from `first` in the points wpe_lightning_build() wrote. */
+typedef struct WPE_LightningBolt {
+    uint32_t first, count;
+    float width;      /* Share of the arc's thickness (1 for the main bolt). */
+    float brightness; /* Share of its colors' alpha (flickering with each shape). */
+    bool tapers;      /* Narrows to nothing at its far end (forks do). */
+} WPE_LightningBolt;
+
+/** @return A visible bolt 2 m up the entity's Y axis: 0.04 m core, 3 forks, voltage 0.5, a new shape every
+ * 0.05 s, detail 5, blue-white glow around a white core, additive, glow 1. @thread_safety Any thread */
+WPE_Lightning wpe_lightning_default(void);
+
+/**
+ * Advances every lightning arc: a new shape once `flicker` seconds have passed, and hides struck arcs whose
+ * `duration` ran out.
+ *
+ * @thread_safety Thread owning the world
+ */
+void wpe_lightning_update(WPE_Ecs* ecs, float dt);
+
+/** Gives the entity's arc a new shape now and shows it (for `duration` seconds, if set): a strike.
+ * @thread_safety Thread owning the world */
+void wpe_lightning_strike(WPE_Ecs* ecs, WPE_Entity entity);
+
+/**
+ * Builds the current shape of an arc running from `start` to `end` (world space; the spread is added to the
+ * end here). The main bolt comes first and runs exactly from `start` to the (spread) end; forks follow.
+ * Deterministic: the same settings, salt and shape number give the same points.
+ *
+ * @param salt Mixed into the seed so arcs with the same settings differ (the scene renderer passes the
+ *        entity's index).
+ * @param points Receives up to WPE_LIGHTNING_MAX_POINTS points.
+ * @param bolts Receives up to 1 + WPE_LIGHTNING_MAX_BRANCHES bolts.
+ * @return The number of bolts written (1 + branches).
+ * @thread_safety Any thread
+ */
+uint32_t wpe_lightning_build(const WPE_Lightning* lightning, uint32_t salt, WPE_Vec3 start, WPE_Vec3 end,
+                             WPE_Vec3* points, WPE_LightningBolt* bolts);
+
+/**
+ * Where an entity's arc starts and ends in the world (from its transform and its target's, or `tip`).
+ *
+ * @return false when the entity has no arc or no transform.
+ * @thread_safety Thread owning the world
+ */
+bool wpe_lightning_ends(const WPE_Ecs* ecs, WPE_Entity entity, WPE_Vec3* out_start, WPE_Vec3* out_end);
 /**
  * A slash: a cubic Bezier curve (four control points in the entity's space) along which a glowing ribbon
  * sweeps when played. The visible piece is `length` of the curve long: its head runs from the start to the
@@ -629,15 +733,20 @@ WPE_MeshRenderer wpe_mesh_renderer_default(WPE_AssetHandle model, uint32_t mesh)
  */
 WPE_Camera wpe_camera_default(void);
 
+/** The defaults of a mesh's dissolve settings (wpe_mesh_renderer_default() uses them). */
+#define WPE_DISSOLVE_EDGE 0.08f
+#define WPE_DISSOLVE_COLOR wpe_vec4(1.0f, 0.55f, 0.15f, 1.0f)
+#define WPE_DISSOLVE_SCALE 0.25f
+
 /** @return A white light of the given type: intensity 1, range 10, cones 20/30 degrees. @thread_safety Any
  * thread */
 WPE_Light wpe_light_default(WPE_LightType type);
 
 /**
  * Registers WPE_COMP_MESH, WPE_COMP_CAMERA, WPE_COMP_LIGHT, WPE_COMP_ANIMATOR, WPE_COMP_BILLBOARD and
- * WPE_COMP_PARTICLES, WPE_COMP_TRAIL, WPE_COMP_MARKS, WPE_COMP_SLASH, WPE_COMP_WATER, WPE_COMP_BLOB_SHADOW,
- * WPE_COMP_ANIM_STATES and WPE_COMP_ENV_ZONE (graphics/env_zone.h). Scene components must be registered too
- * (wpe_scene_register_components()).
+ * WPE_COMP_PARTICLES, WPE_COMP_TRAIL, WPE_COMP_MARKS, WPE_COMP_LIGHTNING, WPE_COMP_SLASH, WPE_COMP_WATER,
+ * WPE_COMP_BLOB_SHADOW, WPE_COMP_ANIM_STATES and WPE_COMP_ENV_ZONE (graphics/env_zone.h). Scene components
+ * must be registered too (wpe_scene_register_components()).
  *
  * @param assets Borrowed; must outlive the world (component hooks release model references).
  * @return WPE_RESULT_OK, WPE_RESULT_ERROR_NULL_ARG or a registration error.

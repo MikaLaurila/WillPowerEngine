@@ -15,6 +15,7 @@ add_library(wpe_graphics STATIC
     anim_states.c
     trail.c
     marks.c
+    lightning.c
     transition.c
     water.c)
 add_library(wpe::graphics ALIAS wpe_graphics)

@@ -39,7 +39,8 @@ typedef struct wpe__MeshInstance {
     /* The mesh's clip planes in world space (WPE_MaterialUniforms.clip_planes), the first clip_count. */
     WPE_Vec4 clip_planes[WPE_MAX_CLIP_PLANES];
     uint32_t clip_count;
-    bool capped; /* Clipped with a cap color: back faces drawn too. */
+    bool capped;             /* Clipped with a cap color: back faces drawn too. */
+    WPE_Mat4 dissolve_space; /* World to dissolve-noise cells (while dissolving). */
 } wpe__MeshInstance;
 
 /* A view's edge at fraction `f` of `size` pixels. */
@@ -306,6 +307,41 @@ static uint32_t wpe__world_clip_planes(const WPE_Ecs* ecs, const WPE_MeshRendere
     return count;
 }
 
+/* World space to a dissolving mesh's noise cells: the inverse of its space entity's pose (rotation and
+ * position only, so cells stay `dissolve_scale` meters however the entity is scaled), over the scale. */
+static WPE_Mat4 wpe__dissolve_space(const WPE_Ecs* ecs, const WPE_MeshRenderer* mesh, const WPE_Mat4* own) {
+    const WPE_Transform* space = mesh->dissolve_space != WPE_ENTITY_NULL
+                                     ? wpe_ecs_get_component(ecs, mesh->dissolve_space, WPE_COMP_TRANSFORM)
+                                     : NULL;
+    const WPE_Mat4* pose = space ? &space->world : own;
+    const float cells = 1.0f / (mesh->dissolve_scale > 1e-4f ? mesh->dissolve_scale : WPE_DISSOLVE_SCALE);
+    WPE_Vec3 axes[3];
+    for (int c = 0; c < 3; ++c) {
+        const WPE_Vec3 axis = wpe_vec3(pose->m[c][0], pose->m[c][1], pose->m[c][2]);
+        const float length = wpe_vec3_length(axis);
+        axes[c] = length > 1e-9f ? wpe_vec3_scale(axis, 1.0f / length)
+                                 : wpe_vec3(c == 0 ? 1.0f : 0.0f, c == 1 ? 1.0f : 0.0f, c == 2 ? 1.0f : 0.0f);
+    }
+    const WPE_Vec3 origin = wpe_vec3(pose->m[3][0], pose->m[3][1], pose->m[3][2]);
+    /* The rows of the inverse rotation are the axes (not orthogonalized: sheared poses are rare). */
+    WPE_Mat4 m = wpe_mat4_identity();
+    for (int r = 0; r < 3; ++r) {
+        for (int c = 0; c < 3; ++c)
+            m.m[c][r] = axes[r].v[c] * cells;
+        m.m[3][r] = -wpe_vec3_dot(axes[r], origin) * cells;
+    }
+    return m;
+}
+
+/* A dissolving mesh's settings into its uniforms (both passes). */
+static void wpe__dissolve_uniforms(const wpe__MeshInstance* inst, WPE_MaterialUniforms* uniforms) {
+    if (!(inst->mesh->dissolve > 0.0f)) return;
+    uniforms->dissolve = inst->mesh->dissolve;
+    uniforms->dissolve_edge = inst->mesh->dissolve_edge;
+    uniforms->dissolve_color = inst->mesh->dissolve_color;
+    uniforms->dissolve_space = inst->dissolve_space;
+}
+
 /* Collects visible mesh entities with their world matrices, palettes and bounding spheres. */
 static WPE_Result wpe__gather_meshes(WPE_SceneRenderer* sr, const WPE_Ecs* ecs,
                                      const WPE_SceneRenderSettings* settings, wpe__MeshInstance** out,
@@ -324,8 +360,10 @@ static WPE_Result wpe__gather_meshes(WPE_SceneRenderer* sr, const WPE_Ecs* ecs,
         const WPE_Transform* transform = wpe_ecs_get_component(ecs, it.entity, WPE_COMP_TRANSFORM);
         const WPE_Mat4 world = transform ? transform->world : wpe_mat4_identity();
         if (!mesh->visible || !mesh->model || mesh->mesh >= mesh->model->mesh_count) continue;
+        if (mesh->dissolve >= 1.0f) continue; /* All eaten away, its shadow too. */
         wpe__MeshInstance* inst = &instances[count];
         *inst = (wpe__MeshInstance){.entity = it.entity, .mesh = mesh, .world = world};
+        if (mesh->dissolve > 0.0f) inst->dissolve_space = wpe__dissolve_space(ecs, mesh, &world);
         inst->clip_count = wpe__world_clip_planes(ecs, mesh, inst->clip_planes);
         inst->capped = mesh->cap_color.w > 0.0f && inst->clip_count > 0;
         const WPE_Aabb bounds = mesh->model->meshes[mesh->mesh].bounds;
@@ -673,7 +711,8 @@ static WPE_Result wpe__render_shadow_map(WPE_SceneRenderer* sr, WPE_JobSystem* j
             state.cull = material->double_sided || inst->mesh->double_sided ? WPE_CULL_NONE
                          : mirrored                                         ? WPE_CULL_BACK
                                                                             : WPE_CULL_FRONT;
-            const bool masked = material->alpha_mode != WPE_ALPHA_OPAQUE || inst->clip_count > 0;
+            const bool masked = material->alpha_mode != WPE_ALPHA_OPAQUE || inst->clip_count > 0 ||
+                                inst->mesh->dissolve > 0.0f;
             if (inst->capped) state.cull = WPE_CULL_NONE; /* The cap's inside casts as well. */
             WPE_MaterialUniforms uniforms = {.mvp = mvp,
                                              .world = inst->world,
@@ -684,6 +723,7 @@ static WPE_Result wpe__render_shadow_map(WPE_SceneRenderer* sr, WPE_JobSystem* j
                                              .joint_palette = inst->palette,
                                              .joint_count = inst->palette ? inst->mesh->joint_count : 0};
             memcpy(uniforms.clip_planes, inst->clip_planes, sizeof uniforms.clip_planes);
+            wpe__dissolve_uniforms(inst, &uniforms);
             wpe__surface_uniforms(inst, light_view_projection, &uniforms);
             result =
                 wpe_renderer_submit(sr->shadow_pass, &(WPE_DrawDesc){
@@ -1176,6 +1216,103 @@ static WPE_Result wpe__render_marks(WPE_SceneRenderer* sr, WPE_Renderer* rendere
     return result;
 }
 
+/* ---- Lightning ------------------------------------------------------------------------------------ */
+
+/* One draw per visible arc: every bolt a camera-facing ribbon, a soft glow (two quads across, fading to
+ * nothing at its edges) under a solid core; forks narrow to nothing at their tips. */
+static WPE_Result wpe__render_lightning(WPE_SceneRenderer* sr, WPE_Renderer* renderer, const WPE_Ecs* ecs,
+                                        const wpe__BillboardPass* pass) {
+    const wpe__Frustum frustum = wpe__frustum_from_matrix(pass->view_projection);
+    WPE_Result result = WPE_RESULT_OK;
+    WPE_EcsIter it = wpe_ecs_query((WPE_Ecs*)ecs, (WPE_EcsQuery){.all = WPE_ECS_MASK(WPE_COMP_LIGHTNING) |
+                                                                        WPE_ECS_MASK(WPE_COMP_TRANSFORM)});
+    while (wpe_ecs_iter_next(&it) && result == WPE_RESULT_OK) {
+        const WPE_Lightning* l = wpe_ecs_iter_get(&it, WPE_COMP_LIGHTNING);
+        WPE_Vec3 start, end;
+        if (!l->visible || !(l->thickness > 0.0f) || !wpe_lightning_ends(ecs, it.entity, &start, &end))
+            continue;
+        WPE_Vec3* points = wpe_arena_alloc(&sr->frame, (size_t)WPE_LIGHTNING_MAX_POINTS * sizeof *points, 0);
+        WPE_Vec3* sides = wpe_arena_alloc(&sr->frame, (size_t)WPE_LIGHTNING_MAX_POINTS * sizeof *sides, 0);
+        WPE_LightningBolt bolts[1 + WPE_LIGHTNING_MAX_BRANCHES];
+        if (!points || !sides) return WPE_RESULT_ERROR_OUT_OF_MEMORY;
+        const uint32_t bolt_count =
+            wpe_lightning_build(l, it.entity & (WPE_ECS_MAX_ENTITIES - 1u), start, end, points, bolts);
+        const float voltage = fminf(fmaxf(l->voltage, 0.0f), 1.0f);
+        const float glow_scale = 2.5f + 3.5f * voltage;
+        /* Each point's half width of the glow, across the bolt and facing the camera (the core is
+         * 1/glow_scale of it). */
+        uint32_t segments = 0;
+        WPE_Aabb box = {.min = start, .max = start};
+        for (uint32_t b = 0; b < bolt_count; ++b) {
+            const WPE_LightningBolt* bolt = &bolts[b];
+            segments += bolt->count - 1;
+            for (uint32_t k = 0; k < bolt->count; ++k) {
+                const WPE_Vec3* p = &points[bolt->first];
+                const WPE_Vec3 tangent =
+                    wpe_vec3_sub(p[k + 1 < bolt->count ? k + 1 : k], p[k > 0 ? k - 1 : k]);
+                WPE_Vec3 side = wpe_vec3_cross(tangent, wpe_vec3_sub(pass->camera_position, p[k]));
+                const float length = wpe_vec3_length(side);
+                const float taper = bolt->tapers ? 1.0f - (float)k / (float)(bolt->count - 1) : 1.0f;
+                const float half = 0.5f * l->thickness * bolt->width * taper * glow_scale;
+                side = length > 1e-9f ? wpe_vec3_scale(side, half / length) : wpe_vec3(0, 0, 0);
+                sides[bolt->first + k] = side;
+                wpe__grow_box(&box, wpe_vec3_add(p[k], wpe_vec3(half, half, half)));
+                wpe__grow_box(&box, wpe_vec3_sub(p[k], wpe_vec3(half, half, half)));
+            }
+        }
+        if (segments == 0) continue;
+        if (pass->settings->frustum_culling && !wpe__aabb_visible(&frustum, &box)) continue;
+        const uint32_t quads = segments * 3;
+        wpe__BillboardVertex* vertices = wpe_arena_alloc(&sr->frame, (size_t)quads * 4 * sizeof *vertices, 0);
+        uint32_t* indices = wpe_arena_alloc(&sr->frame, (size_t)quads * 6 * sizeof *indices, 0);
+        if (!vertices || !indices) return WPE_RESULT_ERROR_OUT_OF_MEMORY;
+        uint32_t q = 0;
+        /* Glows first, then the cores over them. */
+        for (int layer = 0; layer < 2; ++layer) {
+            for (uint32_t b = 0; b < bolt_count; ++b) {
+                const WPE_LightningBolt* bolt = &bolts[b];
+                const WPE_Vec4 color = layer == 0 ? l->color : l->core_color;
+                const float alpha = color.w * fminf(bolt->brightness, 1.0f);
+                for (uint32_t k = 0; k + 1 < bolt->count; ++k) {
+                    const uint32_t at[2] = {bolt->first + k, bolt->first + k + 1};
+                    const WPE_Vec3 normal =
+                        wpe_vec3_normalize(wpe_vec3_sub(pass->camera_position, points[at[0]]));
+                    /* Across the ribbon from -1 to 1: the glow's two halves fade out to their edges; the
+                     * core is one solid quad 1/glow_scale as wide. */
+                    const int halves = layer == 0 ? 2 : 1;
+                    for (int h = 0; h < halves; ++h) {
+                        const float inner = layer == 0 ? 0.0f : -1.0f / glow_scale;
+                        const float outer = layer == 0 ? (h == 0 ? -1.0f : 1.0f) : 1.0f / glow_scale;
+                        const float across[4] = {inner, outer, outer, inner};
+                        const uint32_t point[4] = {at[0], at[0], at[1], at[1]};
+                        for (int v = 0; v < 4; ++v) {
+                            wpe__BillboardVertex* out = &vertices[(size_t)q * 4 + (size_t)v];
+                            const WPE_Vec3 p = points[point[v]];
+                            *out = (wpe__BillboardVertex){
+                                .position = wpe_vec3_add(p, wpe_vec3_scale(sides[point[v]], across[v])),
+                                .normal = normal,
+                                .u = v >= 2 ? 1.0f : 0.0f,
+                                .v = 0.5f + 0.5f * across[v]};
+                            for (int c = 0; c < 3; ++c)
+                                out->color[c] = color.v[c];
+                            const bool edge = layer == 0 && across[v] != 0.0f;
+                            out->color[3] = edge ? 0.0f : alpha;
+                        }
+                        const uint32_t first = q * 4;
+                        const uint32_t quad_indices[6] = {first, first + 1, first + 2,
+                                                          first, first + 2, first + 3};
+                        memcpy(&indices[(size_t)q * 6], quad_indices, sizeof quad_indices);
+                        ++q;
+                    }
+                }
+            }
+        }
+        result = wpe__submit_quads(sr, renderer, pass, NULL, l->blend, false, box, vertices, indices, q,
+                                   l->glow, l->post_layer);
+    }
+    return result;
+}
+
 /* ---- Slashes -------------------------------------------------------------------------------------- */
 
 /* One draw per playing slash: its visible piece of the curve as a camera-facing ribbon, thin at both ends
@@ -1382,6 +1519,7 @@ WPE_Result wpe_scene_render(WPE_SceneRenderer* sr, WPE_Renderer* renderer, const
             .glow = inst->mesh->glow,
         };
         memcpy(uniforms.clip_planes, inst->clip_planes, sizeof uniforms.clip_planes);
+        wpe__dissolve_uniforms(inst, &uniforms);
         wpe__surface_uniforms(inst, &view_projection, &uniforms);
         uniforms.light_count = wpe__select_lights(lights, light_count, inst->sphere_center,
                                                   inst->sphere_radius, uniforms.lights);
@@ -1451,6 +1589,7 @@ WPE_Result wpe_scene_render(WPE_SceneRenderer* sr, WPE_Renderer* renderer, const
                                     wpe_ecs_component_count(ecs, WPE_COMP_PARTICLES) > 0 ||
                                     wpe_ecs_component_count(ecs, WPE_COMP_TRAIL) > 0 ||
                                     wpe_ecs_component_count(ecs, WPE_COMP_MARKS) > 0 ||
+                                    wpe_ecs_component_count(ecs, WPE_COMP_LIGHTNING) > 0 ||
                                     wpe_ecs_component_count(ecs, WPE_COMP_SLASH) > 0)) {
         wpe__BillboardPass pass = {.view = &view,
                                    .view_projection = &view_projection,
@@ -1467,6 +1606,7 @@ WPE_Result wpe_scene_render(WPE_SceneRenderer* sr, WPE_Renderer* renderer, const
             if (result == WPE_RESULT_OK) result = wpe__render_particles(sr, renderer, ecs, &pass, &stats);
             if (result == WPE_RESULT_OK) result = wpe__render_trails(sr, renderer, ecs, &pass, &stats);
             if (result == WPE_RESULT_OK) result = wpe__render_slashes(sr, renderer, ecs, &pass);
+            if (result == WPE_RESULT_OK) result = wpe__render_lightning(sr, renderer, ecs, &pass);
         }
     }
     if (out_stats) *out_stats = stats;

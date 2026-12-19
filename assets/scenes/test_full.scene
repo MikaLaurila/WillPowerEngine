@@ -143,6 +143,14 @@
                 "capacity": 128}
     },
     {
+      "id": 57,
+      "name": "tesla arc",
+      "transform": {"position": [-4, 2.5, -3]},
+      "lightning": {"target": 58, "thickness": 0.06, "branches": 4, "voltage": 0.7, "flicker": 0.08, "spread": 0.2,
+                    "detail": 6, "color": [0.5, 0.7, 1, 0.5], "seed": 12}
+    },
+    {"id": 58, "name": "tesla terminal", "transform": {"position": [-1, 2.5, -3]}},
+    {
       "id": 48,
       "name": "slash",
       "transform": {"position": [3, 1, -2]},
@@ -178,7 +186,8 @@
       "id": 15,
       "name": "ramp",
       "transform": {"position": [10, 0.6, -10], "euler": [-10, 0, 0]},
-      "mesh": {"model": "meshes/ramp.prim"},
+      "mesh": {"model": "meshes/ramp.prim", "dissolve": 0.2, "dissolve_edge": 0.1, "dissolve_color": [0.4, 1, 0.6, 0.8],
+               "dissolve_scale": 0.5},
       "collider": {"shape": "mesh", "model": "meshes/ramp.prim", "mesh": 0}
     },
     {

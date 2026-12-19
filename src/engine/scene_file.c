@@ -146,13 +146,15 @@ static void wpe__write_ref(wpe__Saver* s, const char* key, WPE_Entity entity) {
     }
 }
 
-static void wpe__save_trail(wpe__Saver* s, WPE_Entity e);       /* With the trail's loader, below. */
-static void wpe__save_marks(wpe__Saver* s, WPE_Entity e);       /* Likewise. */
-static void wpe__save_slash(wpe__Saver* s, WPE_Entity e);       /* Likewise. */
-static void wpe__save_water(wpe__Saver* s, WPE_Entity e);       /* Likewise. */
-static void wpe__save_blob_shadow(wpe__Saver* s, WPE_Entity e); /* Likewise. */
-static void wpe__save_env_zone(wpe__Saver* s, WPE_Entity e);    /* Likewise. */
-static void wpe__save_net(wpe__Saver* s, WPE_Entity e);         /* Likewise. */
+static void wpe__save_trail(wpe__Saver* s, WPE_Entity e);     /* With the trail's loader, below. */
+static void wpe__save_marks(wpe__Saver* s, WPE_Entity e);     /* Likewise. */
+static void wpe__save_lightning(wpe__Saver* s, WPE_Entity e); /* Likewise. */
+static void wpe__save_dissolve(wpe__Saver* s, const WPE_MeshRenderer* mesh); /* With the look keys. */
+static void wpe__save_slash(wpe__Saver* s, WPE_Entity e);                    /* Likewise. */
+static void wpe__save_water(wpe__Saver* s, WPE_Entity e);                    /* Likewise. */
+static void wpe__save_blob_shadow(wpe__Saver* s, WPE_Entity e);              /* Likewise. */
+static void wpe__save_env_zone(wpe__Saver* s, WPE_Entity e);                 /* Likewise. */
+static void wpe__save_net(wpe__Saver* s, WPE_Entity e);                      /* Likewise. */
 
 static void wpe__write_refs(wpe__Saver* s, const char* key, const WPE_Entity* entities, uint32_t count) {
     wpe_json_write_key(s->w, key);
@@ -461,6 +463,7 @@ void wpe__save_entity(wpe__Saver* s, WPE_Entity e) {
         wpe__write_number(w, "snow", mesh->snow);
         wpe__write_number(w, "depth_bias", mesh->depth_bias);
         wpe__save_look(s, mesh->glow, mesh->post_layer);
+        wpe__save_dissolve(s, mesh);
         wpe_json_write_object_end(w);
     }
     const WPE_Camera* camera = wpe_ecs_get_component(ecs, e, WPE_COMP_CAMERA);
@@ -491,6 +494,7 @@ void wpe__save_entity(wpe__Saver* s, WPE_Entity e) {
     wpe__save_particles(s, e);
     wpe__save_trail(s, e);
     wpe__save_marks(s, e);
+    wpe__save_lightning(s, e);
     wpe__save_slash(s, e);
     wpe__save_water(s, e);
     wpe__save_blob_shadow(s, e);
@@ -973,6 +977,19 @@ void wpe__save_look(wpe__Saver* s, float glow, uint32_t post_layer) {
     if (s->all_keys || post_layer != 0) wpe__write_integer(s->w, "post_layer", post_layer);
 }
 
+/* A mesh's dissolve keys, each only when set (or for the inspector, all of them). */
+static void wpe__save_dissolve(wpe__Saver* s, const WPE_MeshRenderer* mesh) {
+    const WPE_Vec4 color = WPE_DISSOLVE_COLOR;
+    if (s->all_keys || mesh->dissolve != 0.0f) wpe__write_number(s->w, "dissolve", mesh->dissolve);
+    if (s->all_keys || mesh->dissolve_edge != WPE_DISSOLVE_EDGE)
+        wpe__write_number(s->w, "dissolve_edge", mesh->dissolve_edge);
+    const WPE_Vec4 c = mesh->dissolve_color;
+    if (s->all_keys || c.x != color.x || c.y != color.y || c.z != color.z || c.w != color.w)
+        wpe__write_color(s->w, "dissolve_color", mesh->dissolve_color);
+    if (s->all_keys || mesh->dissolve_scale != WPE_DISSOLVE_SCALE)
+        wpe__write_number(s->w, "dissolve_scale", mesh->dissolve_scale);
+}
+
 bool wpe__load_look(wpe__Loader* l, const WPE_JsonValue* v, float* glow, uint32_t* post_layer) {
     return wpe__json_read_float(&l->r, v, "glow", 0.0, 1.0, glow) &&
            wpe__json_read_uint(&l->r, v, "post_layer", 0, WPE_MAX_POST_LAYER, post_layer);
@@ -1078,6 +1095,61 @@ static bool wpe__load_marks(wpe__Loader* l, WPE_Entity e, const WPE_JsonValue* v
         return false;
     marks.blend = (WPE_BillboardBlend)blend;
     return wpe__add(l, v, e, WPE_COMP_MARKS, &marks, "marks");
+}
+
+/* ---- Lightning ------------------------------------------------------------------------------------ */
+
+static void wpe__save_lightning(wpe__Saver* s, WPE_Entity e) {
+    const WPE_Lightning* l = wpe_ecs_get_component(s->context->ecs, e, WPE_COMP_LIGHTNING);
+    if (!l) return;
+    WPE_JsonWriter* w = s->w;
+    wpe_json_write_key(w, "lightning");
+    wpe_json_write_object_begin(w);
+    wpe__write_ref(s, "target", l->target);
+    wpe__write_vec3(w, "tip", l->tip);
+    wpe__write_number(w, "thickness", l->thickness);
+    wpe__write_integer(w, "branches", l->branches);
+    wpe__write_number(w, "voltage", l->voltage);
+    wpe__write_number(w, "flicker", l->flicker);
+    wpe__write_number(w, "spread", l->spread);
+    wpe__write_integer(w, "detail", l->detail);
+    wpe__write_color(w, "color", l->color);
+    wpe__write_color(w, "core_color", l->core_color);
+    wpe__write_integer(w, "seed", l->seed);
+    wpe__write_number(w, "duration", l->duration);
+    wpe__write_string(w, "blend", wpe__trail_blends[l->blend]);
+    wpe__write_bool(w, "visible", l->visible);
+    wpe__write_number(w, "glow",
+                      l->glow); /* (Always: its default is 1, not the 0 wpe__save_look leaves out.) */
+    if (s->all_keys || l->post_layer != 0) wpe__write_integer(w, "post_layer", l->post_layer);
+    wpe_json_write_object_end(w);
+}
+
+static bool wpe__load_lightning(wpe__Loader* l, WPE_Entity e, const WPE_JsonValue* v) {
+    WPE_Lightning bolt = wpe_lightning_default();
+    uint32_t blend = bolt.blend;
+    if (!WPE__JSON_CHECK_OBJECT(&l->r, v, "lightning", "target", "tip", "thickness", "branches", "voltage",
+                                "flicker", "spread", "detail", "color", "core_color", "seed", "duration",
+                                "blend", "visible", "glow", "post_layer") ||
+        !wpe__load_look(l, v, &bolt.glow, &bolt.post_layer) ||
+        !wpe__read_ref_value(l, wpe_json_get(v, "target"), "target", &bolt.target) ||
+        (wpe_json_get(v, "tip") &&
+         !wpe__json_read_floats(&l->r, wpe_json_get(v, "tip"), "tip", 3, bolt.tip.v)) ||
+        !wpe__json_read_float(&l->r, v, "thickness", 0.0, 100.0, &bolt.thickness) ||
+        !wpe__json_read_uint(&l->r, v, "branches", 0, WPE_LIGHTNING_MAX_BRANCHES, &bolt.branches) ||
+        !wpe__json_read_float(&l->r, v, "voltage", 0.0, 1.0, &bolt.voltage) ||
+        !wpe__json_read_float(&l->r, v, "flicker", 0.0, 60.0, &bolt.flicker) ||
+        !wpe__json_read_float(&l->r, v, "spread", 0.0, 1e3, &bolt.spread) ||
+        !wpe__json_read_uint(&l->r, v, "detail", 1, WPE_LIGHTNING_MAX_DETAIL, &bolt.detail) ||
+        !wpe__read_color(l, v, "color", &bolt.color) ||
+        !wpe__read_color(l, v, "core_color", &bolt.core_color) ||
+        !wpe__json_read_uint(&l->r, v, "seed", 0, WPE_LIGHTNING_MAX_SEED, &bolt.seed) ||
+        !wpe__json_read_float(&l->r, v, "duration", 0.0, 3600.0, &bolt.duration) ||
+        !wpe__json_read_enum(&l->r, v, "blend", wpe__trail_blends, WPE__COUNT(wpe__trail_blends), &blend) ||
+        !wpe__json_read_bool(&l->r, v, "visible", &bolt.visible))
+        return false;
+    bolt.blend = (WPE_BillboardBlend)blend;
+    return wpe__add(l, v, e, WPE_COMP_LIGHTNING, &bolt, "lightning");
 }
 static void wpe__save_slash(wpe__Saver* s, WPE_Entity e) {
     const WPE_Slash* slash = wpe_ecs_get_component(s->context->ecs, e, WPE_COMP_SLASH);
@@ -1684,7 +1756,8 @@ static bool wpe__load_mesh(wpe__Loader* l, WPE_Entity e, const WPE_JsonValue* v)
     if (!WPE__JSON_CHECK_OBJECT(&l->r, v, "mesh", "model", "mesh", "skin", "joints", "visible", "unlit",
                                 "cast_shadows", "receive_shadows", "double_sided", "uv_scroll",
                                 "texture_offset", "wind", "reflection", "snow", "depth_bias", "glow",
-                                "post_layer"))
+                                "post_layer", "dissolve", "dissolve_edge", "dissolve_color",
+                                "dissolve_scale"))
         return false;
     WPE_MeshRenderer mesh = wpe_mesh_renderer_default(WPE_ASSET_NONE, 0);
     const WPE_JsonValue* uv_scroll = wpe_json_get(v, "uv_scroll");
@@ -1703,6 +1776,10 @@ static bool wpe__load_mesh(wpe__Loader* l, WPE_Entity e, const WPE_JsonValue* v)
         !wpe__json_read_float(&l->r, v, "snow", 0, 1, &mesh.snow) ||
         !wpe__json_read_float(&l->r, v, "depth_bias", 0, 16, &mesh.depth_bias) ||
         !wpe__load_look(l, v, &mesh.glow, &mesh.post_layer) ||
+        !wpe__json_read_float(&l->r, v, "dissolve", 0, 1, &mesh.dissolve) ||
+        !wpe__json_read_float(&l->r, v, "dissolve_edge", 0, 1, &mesh.dissolve_edge) ||
+        !wpe__read_color(l, v, "dissolve_color", &mesh.dissolve_color) ||
+        !wpe__json_read_float(&l->r, v, "dissolve_scale", 0.001, 1000, &mesh.dissolve_scale) ||
         !wpe__read_asset(l, v, "model", WPE_ASSET_MODEL, &mesh.model_asset))
         return false;
     const WPE_Model* model = wpe_asset_model(l->context->assets, mesh.model_asset);
@@ -2196,10 +2273,10 @@ bool wpe__load_entities(wpe__Loader* l, const WPE_JsonValue* entities, WPE_Entit
         const WPE_JsonValue* v = wpe_json_at(entities, i);
         if (!WPE__JSON_CHECK_OBJECT(&l->r, v, "entity", "id", "name", "parent", "transform", "instance",
                                     "mesh", "camera", "light", "billboard", "particles", "trail", "marks",
-                                    "slash", "water", "blob_shadow", "env_zone", "net", "animator",
-                                    "rigidbody", "collider", "character", "nav_agent", "nav_obstacle",
-                                    "audio_source", "ui", "sprite", "text", "button", "toggle", "slider",
-                                    "text_input", "script", "components", "prefab"))
+                                    "lightning", "slash", "water", "blob_shadow", "env_zone", "net",
+                                    "animator", "rigidbody", "collider", "character", "nav_agent",
+                                    "nav_obstacle", "audio_source", "ui", "sprite", "text", "button",
+                                    "toggle", "slider", "text_input", "script", "components", "prefab"))
             return false;
         uint32_t id = 0;
         if (!wpe__read_file_id(l, wpe_json_get(v, "id"), v, &id))
@@ -2265,6 +2342,7 @@ bool wpe__load_entities(wpe__Loader* l, const WPE_JsonValue* entities, WPE_Entit
         {"particles", wpe__load_particles},
         {"trail", wpe__load_trail},
         {"marks", wpe__load_marks},
+        {"lightning", wpe__load_lightning},
         {"slash", wpe__load_slash},
         {"water", wpe__load_water},
         {"blob_shadow", wpe__load_blob_shadow},
@@ -2434,6 +2512,7 @@ static const struct {
     {"particles", WPE_COMP_PARTICLES, wpe__load_particles},
     {"trail", WPE_COMP_TRAIL, wpe__load_trail},
     {"marks", WPE_COMP_MARKS, wpe__load_marks},
+    {"lightning", WPE_COMP_LIGHTNING, wpe__load_lightning},
     {"slash", WPE_COMP_SLASH, wpe__load_slash},
     {"water", WPE_COMP_WATER, wpe__load_water},
     {"blob_shadow", WPE_COMP_BLOB_SHADOW, wpe__load_blob_shadow},
@@ -2564,10 +2643,10 @@ WPE_Result wpe_scene_create_entity(const WPE_SceneContext* context, const WPE_Js
     /* "id" is accepted and ignored, so a saved entity (wpe_scene_save_entity) can be fed back as a copy. */
     if (!WPE__JSON_CHECK_OBJECT(&l.r, description, "entity", "id", "name", "parent", "transform", "instance",
                                 "mesh", "camera", "light", "billboard", "particles", "trail", "marks",
-                                "slash", "water", "blob_shadow", "env_zone", "net", "animator", "rigidbody",
-                                "collider", "character", "nav_agent", "nav_obstacle", "audio_source", "ui",
-                                "sprite", "text", "button", "toggle", "slider", "text_input", "script",
-                                "components", "prefab"))
+                                "lightning", "slash", "water", "blob_shadow", "env_zone", "net", "animator",
+                                "rigidbody", "collider", "character", "nav_agent", "nav_obstacle",
+                                "audio_source", "ui", "sprite", "text", "button", "toggle", "slider",
+                                "text_input", "script", "components", "prefab"))
         return l.r.result;
     /* A prefab instance starts from its prefab; the description's parts then replace the root's. */
     const WPE_JsonValue* prefab = wpe_json_get(description, "prefab");
@@ -2581,11 +2660,11 @@ WPE_Result wpe_scene_create_entity(const WPE_SceneContext* context, const WPE_Js
     }
     /* The scene-file order: identity first, then components, scripts last. */
     static const char* const order[] = {
-        "name",     "transform",   "parent",    "instance",     "mesh",         "camera",
-        "light",    "billboard",   "particles", "trail",        "marks",        "slash",
-        "water",    "blob_shadow", "env_zone",  "net",          "animator",     "rigidbody",
-        "collider", "character",   "nav_agent", "nav_obstacle", "audio_source", "ui",
-        "sprite",   "text",        "button",    "toggle",       "slider",       "text_input"};
+        "name",        "transform",    "parent",       "instance", "mesh",      "camera",   "light",
+        "billboard",   "particles",    "trail",        "marks",    "lightning", "slash",    "water",
+        "blob_shadow", "env_zone",     "net",          "animator", "rigidbody", "collider", "character",
+        "nav_agent",   "nav_obstacle", "audio_source", "ui",       "sprite",    "text",     "button",
+        "toggle",      "slider",       "text_input"};
     bool ok = true;
     for (size_t i = 0; ok && i < sizeof order / sizeof order[0]; ++i) {
         const WPE_JsonValue* value = wpe_json_get(description, order[i]);

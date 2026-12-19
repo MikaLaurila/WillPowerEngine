@@ -108,7 +108,11 @@ WPE_MeshRenderer wpe_mesh_renderer_default(WPE_AssetHandle model, uint32_t mesh)
                               .skin = WPE_MODEL_NONE,
                               .visible = true,
                               .cast_shadows = true,
-                              .receive_shadows = true};
+                              .receive_shadows = true,
+                              .dissolve_edge = WPE_DISSOLVE_EDGE,
+                              .dissolve_color = WPE_DISSOLVE_COLOR,
+                              .dissolve_scale = WPE_DISSOLVE_SCALE,
+                              .dissolve_space = WPE_ENTITY_NULL};
 }
 
 WPE_Camera wpe_camera_default(void) {
@@ -171,6 +175,8 @@ WPE_Result wpe_graphics_register_components(WPE_Ecs* ecs, WPE_AssetManager* asse
           .alignment = alignof(WPE_Marks),
           .on_add = wpe__marks_on_add,
           .on_remove = wpe__marks_on_remove}},
+        {WPE_COMP_LIGHTNING,
+         {.name = "Lightning", .size = sizeof(WPE_Lightning), .alignment = alignof(WPE_Lightning)}},
         {WPE_COMP_SLASH, {.name = "Slash", .size = sizeof(WPE_Slash), .alignment = alignof(WPE_Slash)}},
         {WPE_COMP_WATER, {.name = "Water", .size = sizeof(WPE_Water), .alignment = alignof(WPE_Water)}},
         {WPE_COMP_BLOB_SHADOW,

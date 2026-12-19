@@ -278,6 +278,7 @@ static void test_engine_scene_round_trip(void) {
                                      WPE_COMP_SLIDER,
                                      WPE_COMP_TRAIL,
                                      WPE_COMP_MARKS,
+                                     WPE_COMP_LIGHTNING,
                                      WPE_COMP_SLASH,
                                      WPE_COMP_WATER,
                                      WPE_COMP_BLOB_SHADOW,
@@ -296,8 +297,11 @@ static void test_engine_scene_round_trip(void) {
     WPE_TEST_ASSERT(strstr(first, "\"texture_offset\": [0.25, 0.5]") != NULL); /* The convex crate's. */
     WPE_TEST_ASSERT(strstr(first, "\"lut\": \"luts/crypt.png\"") != NULL);     /* The mist zone's grade. */
     WPE_TEST_ASSERT(strstr(first, "\"glow\": 0.25") &&
-                    strstr(first, "\"post_layer\": 1"));          /* The pillar's. */
-    WPE_TEST_ASSERT(strstr(first, "\"skip_layers\": 4") != NULL); /* Only where set. */
+                    strstr(first, "\"post_layer\": 1")); /* The pillar's. */
+    WPE_TEST_ASSERT(strstr(first, "\"dissolve\": 0.2") &&
+                    strstr(first, "\"dissolve_scale\": 0.5"));                           /* The ramp's. */
+    WPE_TEST_ASSERT(strstr(first, "\"lightning\"") && strstr(first, "\"spread\": 0.2")); /* The arc's. */
+    WPE_TEST_ASSERT(strstr(first, "\"skip_layers\": 4") != NULL);                        /* Only where set. */
     WPE_TEST_ASSERT(strstr(first, "\"skip_layers\": 0") == NULL &&
                     strstr(first, "\"post_layer\": 0") == NULL);
     const uint32_t entities = wpe_ecs_entity_count(a.ecs);

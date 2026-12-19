@@ -2666,6 +2666,163 @@ static void test_graphics_marks_lay_and_draw(void) {
     wpe_test_assets_destroy(&t);
 }
 
+/* Dissolving eats about the amount's share of a surface; 0 eats nothing, 1 everything; kept pixels within
+ * the edge above the cut are marked, and none without an edge color. */
+static void test_graphics_dissolve_cut(void) {
+    WPE_MaterialUniforms u = {.dissolve_edge = 0.1f, .dissolve_color = wpe_vec4(1, 0.5f, 0, 1)};
+    u.dissolve_space = wpe_mat4_identity();
+    const float amounts[3] = {0.25f, 0.5f, 0.75f};
+    for (int a = 0; a < 3; ++a) {
+        u.dissolve = amounts[a];
+        uint32_t cut = 0, edges = 0, total = 0;
+        for (int x = 0; x < 64; ++x) {
+            for (int z = 0; z < 64; ++z) {
+                bool edge;
+                const WPE_Vec3 p = wpe_vec3((float)x * 0.37f, 0.5f, (float)z * 0.37f);
+                const float n = wpe_dissolve_noise(p);
+                WPE_TEST_ASSERT(n >= 0.0f && n <= 1.0f);
+                cut += wpe_dissolve_cut(&u, p, &edge);
+                edges += edge;
+                ++total;
+            }
+        }
+        /* The threshold is amount * 1.1 - 0.1 of an even pattern. */
+        const float expected = amounts[a] * 1.1f - 0.1f;
+        WPE_TEST_ASSERT_MSG(fabsf((float)cut / (float)total - expected) < 0.08f, "dissolve %g ate %g",
+                            (double)amounts[a], (double)cut / (double)total);
+        WPE_TEST_ASSERT(edges > total / 40 && edges < total / 4);
+    }
+    bool edge = true;
+    u.dissolve = 0.0f;
+    WPE_TEST_ASSERT(!wpe_dissolve_cut(&u, wpe_vec3(1, 2, 3), &edge) && !edge);
+    u.dissolve = 1.0f;
+    WPE_TEST_ASSERT(wpe_dissolve_cut(&u, wpe_vec3(1, 2, 3), &edge));
+    u.dissolve = 0.5f;
+    u.dissolve_color.w = 0.0f;
+    for (int i = 0; i < 200; ++i) {
+        (void)wpe_dissolve_cut(&u, wpe_vec3((float)i * 0.13f, 0, 0), &edge);
+        WPE_TEST_ASSERT(!edge);
+    }
+}
+
+/* The farthest any point of a bolt lies from the straight line between its ends. */
+static float bolt_deviation(const WPE_Vec3* points, const WPE_LightningBolt* bolt) {
+    const WPE_Vec3 a = points[bolt->first], b = points[bolt->first + bolt->count - 1];
+    const WPE_Vec3 d = wpe_vec3_normalize(wpe_vec3_sub(b, a));
+    float most = 0.0f;
+    for (uint32_t k = 0; k < bolt->count; ++k) {
+        const WPE_Vec3 r = wpe_vec3_sub(points[bolt->first + k], a);
+        most = fmaxf(most, wpe_vec3_length(wpe_vec3_sub(r, wpe_vec3_scale(d, wpe_vec3_dot(r, d)))));
+    }
+    return most;
+}
+
+/* A lightning arc: its main bolt runs exactly between its ends, forks start on bolts before them, the shape
+ * replays for the same settings and changes with every flicker; voltage makes it more jagged; a strike shows
+ * it for its duration; drawn as one draw between the ends. */
+static void test_graphics_lightning_shapes_and_draws(void) {
+    static WPE_Vec3 points[WPE_LIGHTNING_MAX_POINTS], again[WPE_LIGHTNING_MAX_POINTS];
+    WPE_LightningBolt bolts[1 + WPE_LIGHTNING_MAX_BRANCHES], bolts_again[1 + WPE_LIGHTNING_MAX_BRANCHES];
+    WPE_Lightning arc = wpe_lightning_default();
+    const WPE_Vec3 a = wpe_vec3(-1.5f, 0, 0), b = wpe_vec3(1.5f, 0, 0);
+    WPE_TEST_ASSERT_EQ_UINT(4, wpe_lightning_build(&arc, 7, a, b, points, bolts));
+    WPE_TEST_ASSERT_EQ_UINT(33, bolts[0].count);
+    WPE_TEST_ASSERT(wpe_vec3_length(wpe_vec3_sub(points[0], a)) < 1e-6f);
+    WPE_TEST_ASSERT(wpe_vec3_length(wpe_vec3_sub(points[32], b)) < 1e-6f);
+    for (uint32_t f = 1; f < 4; ++f) {
+        WPE_TEST_ASSERT(bolts[f].tapers && bolts[f].width < bolts[0].width && bolts[f].count >= 3);
+        bool on_earlier = false;
+        for (uint32_t k = 0; k < bolts[f].first; ++k)
+            on_earlier |= wpe_vec3_length(wpe_vec3_sub(points[k], points[bolts[f].first])) < 1e-6f;
+        WPE_TEST_ASSERT_MSG(on_earlier, "fork %u starts nowhere on the arc", f);
+    }
+    /* Replays; another shape, salt or seed differs. */
+    WPE_TEST_ASSERT_EQ_UINT(4, wpe_lightning_build(&arc, 7, a, b, again, bolts_again));
+    WPE_TEST_ASSERT(memcmp(points, again, (size_t)(bolts[3].first + bolts[3].count) * sizeof *points) == 0);
+    arc.shape += 1;
+    (void)wpe_lightning_build(&arc, 7, a, b, again, bolts_again);
+    WPE_TEST_ASSERT(memcmp(&points[1], &again[1], 31 * sizeof *points) != 0);
+    arc.shape -= 1;
+    (void)wpe_lightning_build(&arc, 8, a, b, again, bolts_again);
+    WPE_TEST_ASSERT(memcmp(&points[1], &again[1], 31 * sizeof *points) != 0);
+    /* More voltage, more jagged (on average over shapes); no forks, one bolt; spread moves the end. */
+    arc.branches = 0;
+    float calm = 0.0f, wild = 0.0f;
+    for (uint32_t shape = 0; shape < 16; ++shape) {
+        arc.shape = shape;
+        arc.voltage = 0.0f;
+        WPE_TEST_ASSERT_EQ_UINT(1, wpe_lightning_build(&arc, 7, a, b, points, bolts));
+        calm += bolt_deviation(points, &bolts[0]);
+        arc.voltage = 1.0f;
+        (void)wpe_lightning_build(&arc, 7, a, b, points, bolts);
+        wild += bolt_deviation(points, &bolts[0]);
+    }
+    WPE_TEST_ASSERT_MSG(wild > calm * 1.5f, "jaggedness %g at voltage 1, %g at 0", (double)wild,
+                        (double)calm);
+    arc.spread = 0.5f;
+    (void)wpe_lightning_build(&arc, 7, a, b, points, bolts);
+    const float moved = wpe_vec3_length(wpe_vec3_sub(points[32], b));
+    WPE_TEST_ASSERT(moved > 1e-4f && moved <= 0.5f + 1e-4f);
+
+    /* In a world: a new shape every flicker; a strike shows it for its duration. */
+    WPE_TestAssets t = wpe_test_assets_create(NULL, 0);
+    WPE_Ecs* ecs = make_world(t.assets);
+    const WPE_Entity camera = spawn_camera(ecs, wpe_vec3(0, 0, 5), wpe_quat_identity());
+    const WPE_Entity coil = spawn_point(ecs, a);
+    const WPE_Entity terminal = spawn_point(ecs, b);
+    WPE_Lightning settings = wpe_lightning_default();
+    settings.target = terminal;
+    settings.thickness = 0.2f;
+    settings.flicker = 0.05f;
+    settings.color = settings.core_color = wpe_vec4(0, 1, 0, 1);
+    settings.blend = WPE_BILLBOARD_CUTOUT;
+    WPE_TEST_ASSERT_OK(wpe_ecs_add_component(ecs, coil, WPE_COMP_LIGHTNING, &settings, NULL));
+    WPE_Lightning* live = wpe_ecs_get_component(ecs, coil, WPE_COMP_LIGHTNING);
+    wpe_lightning_update(ecs, 0.03f);
+    WPE_TEST_ASSERT_EQ_UINT(0, live->shape);
+    wpe_lightning_update(ecs, 0.09f); /* 0.12 s: two shapes on. */
+    WPE_TEST_ASSERT_EQ_UINT(2, live->shape);
+    WPE_TEST_ASSERT_NEAR(0.02, live->time, 1e-4);
+    live->duration = 0.2f;
+    live->visible = false;
+    wpe_lightning_strike(ecs, coil);
+    WPE_TEST_ASSERT(live->visible && live->shape == 3);
+    wpe_lightning_update(ecs, 0.15f);
+    WPE_TEST_ASSERT(live->visible);
+    wpe_lightning_update(ecs, 0.1f);
+    WPE_TEST_ASSERT(!live->visible);
+    WPE_TEST_ASSERT_OK(wpe_scene_update_transforms(ecs));
+    WPE_Vec3 start, end;
+    WPE_TEST_ASSERT(wpe_lightning_ends(ecs, coil, &start, &end));
+    WPE_TEST_ASSERT_NEAR(1.5, end.x, 1e-5);
+
+    /* Hidden: nothing drawn. Shown: one draw, green between the ends and nothing beyond them. */
+    WPE_Renderer* renderer = NULL;
+    WPE_TEST_ASSERT_OK(wpe_renderer_create(&(WPE_RendererDesc){.width = 96, .height = 64}, &renderer));
+    WPE_SceneRenderer* sr = NULL;
+    WPE_TEST_ASSERT_OK(wpe_scene_renderer_create(&sr));
+    WPE_SceneRenderStats stats;
+    const WPE_Framebuffer* fb = render_scene(renderer, sr, ecs, camera, &stats);
+    WPE_TEST_ASSERT_EQ_UINT(0, wpe_renderer_stats(renderer).draws);
+    live->visible = true;
+    fb = render_scene(renderer, sr, ecs, camera, &stats);
+    WPE_TEST_ASSERT_EQ_UINT(1, wpe_renderer_stats(renderer).draws);
+    WPE_TEST_ASSERT(count_color(fb, 0xFF00FF00u) > 60);
+    uint32_t middle = 0, outside = 0;
+    for (uint32_t y = 0; y < fb->height; ++y) {
+        middle += fb->color[y * fb->width + fb->width / 2] == 0xFF00FF00u;
+        for (uint32_t x = 0; x < 4; ++x)
+            outside += fb->color[y * fb->width + x] == 0xFF00FF00u;
+    }
+    WPE_TEST_ASSERT(middle > 0);
+    WPE_TEST_ASSERT_EQ_UINT(0, outside);
+
+    wpe_scene_renderer_destroy(sr);
+    wpe_renderer_destroy(renderer);
+    wpe_ecs_destroy(ecs);
+    wpe_test_assets_destroy(&t);
+}
+
 /* A slash sweeps along its curve when played: drawn while playing (a ribbon, thin at both ends), its head
  * entity following the head, and gone at the end. */
 static void test_graphics_slash_sweeps(void) {
@@ -3450,7 +3607,8 @@ WPE_TEST_MAIN(
     WPE_TEST_CASE(test_graphics_particles_spawn_shapes), WPE_TEST_CASE(test_graphics_particles_burst_outward),
     WPE_TEST_CASE(test_graphics_particles_flutter), WPE_TEST_CASE(test_graphics_particles_leaves),
     WPE_TEST_CASE(test_graphics_particles_attractor), WPE_TEST_CASE(test_graphics_trail_records_and_draws),
-    WPE_TEST_CASE(test_graphics_marks_lay_and_draw), WPE_TEST_CASE(test_graphics_slash_sweeps),
+    WPE_TEST_CASE(test_graphics_marks_lay_and_draw), WPE_TEST_CASE(test_graphics_lightning_shapes_and_draws),
+    WPE_TEST_CASE(test_graphics_dissolve_cut), WPE_TEST_CASE(test_graphics_slash_sweeps),
     WPE_TEST_CASE(test_graphics_anim_states), WPE_TEST_CASE(test_graphics_surface_update_wraps),
     WPE_TEST_CASE(test_graphics_water_wave_is_periodic_with_matching_slopes),
     WPE_TEST_CASE(test_graphics_wind_offset_bends_by_height), WPE_TEST_CASE(test_graphics_wind_sways_meshes),

@@ -23,12 +23,71 @@ enum {
     WPE__V_WORLD_Y = WPE__V_WORLD + 1,
     WPE__V_CLIP = 29, /* 3: signed distances to the clip planes (scaled; only their signs matter) */
     WPE__V_COUNT = WPE__V_CLIP + WPE_MAX_CLIP_PLANES,
-    /* The depth programs use UV0..COLOR, then the clip distances. */
+    /* The depth programs use UV0..COLOR, then the clip distances; the masked one also the world position
+     * (dissolving). */
     WPE__V_DEPTH_CLIP = WPE__V_COLOR + 4,
     WPE__V_DEPTH_COUNT = WPE__V_DEPTH_CLIP + WPE_MAX_CLIP_PLANES,
+    WPE__V_DEPTH_WORLD = WPE__V_DEPTH_COUNT,
+    WPE__V_DEPTH_MASKED_COUNT = WPE__V_DEPTH_WORLD + 3,
 };
 
 static_assert(WPE__V_COUNT <= WPE_MAX_VARYINGS, "material varyings exceed the renderer limit");
+static_assert(WPE__V_DEPTH_MASKED_COUNT <= WPE_MAX_VARYINGS, "depth varyings exceed the renderer limit");
+
+/* ---- Dissolve --------------------------------------------------------------------------------------- */
+
+/* A lattice point's value in [0, 1). */
+static float wpe__lattice(int32_t x, int32_t y, int32_t z) {
+    uint32_t h = (uint32_t)x * 0x8DA6B343u ^ (uint32_t)y * 0xD8163841u ^ (uint32_t)z * 0xCB1AB31Fu;
+    h ^= h >> 15;
+    h *= 0x2C1B3C6Du;
+    h ^= h >> 12;
+    h *= 0x297A2D39u;
+    h ^= h >> 15;
+    return (float)(h >> 8) * (1.0f / 16777216.0f);
+}
+
+static float wpe__value_noise(WPE_Vec3 p) {
+    const float fx = floorf(p.x), fy = floorf(p.y), fz = floorf(p.z);
+    /* (Far out the cells wrap; nothing dissolves a million cells from its space's origin.) */
+    const int32_t ix = (int32_t)fmodf(fx, 1048576.0f), iy = (int32_t)fmodf(fy, 1048576.0f),
+                  iz = (int32_t)fmodf(fz, 1048576.0f);
+    float tx = p.x - fx, ty = p.y - fy, tz = p.z - fz;
+    tx = tx * tx * (3.0f - 2.0f * tx);
+    ty = ty * ty * (3.0f - 2.0f * ty);
+    tz = tz * tz * (3.0f - 2.0f * tz);
+    float c[2][2];
+    for (int a = 0; a < 2; ++a) {
+        for (int b = 0; b < 2; ++b) {
+            const float v0 = wpe__lattice(ix, iy + a, iz + b), v1 = wpe__lattice(ix + 1, iy + a, iz + b);
+            c[a][b] = v0 + (v1 - v0) * tx;
+        }
+    }
+    const float y0 = c[0][0] + (c[1][0] - c[0][0]) * ty, y1 = c[0][1] + (c[1][1] - c[0][1]) * ty;
+    return y0 + (y1 - y0) * tz;
+}
+
+float wpe_dissolve_noise(WPE_Vec3 p) {
+    if (!isfinite(p.x) || !isfinite(p.y) || !isfinite(p.z)) return 0.0f;
+    const float n =
+        0.65f * wpe__value_noise(p) +
+        0.35f * wpe__value_noise(wpe_vec3(p.x * 2.03f + 17.1f, p.y * 2.03f + 5.3f, p.z * 2.03f + 11.7f));
+    /* The sum is bell-shaped around 0.5 (sigma about 0.14): a logistic evens it out. */
+    return 1.0f / (1.0f + expf(-13.0f * (n - 0.5f)));
+}
+
+bool wpe_dissolve_cut(const WPE_MaterialUniforms* u, WPE_Vec3 p, bool* out_edge) {
+    *out_edge = false;
+    if (!(u->dissolve > 0.0f)) return false;
+    if (u->dissolve >= 1.0f) return true;
+    const float edge = fmaxf(u->dissolve_edge, 0.0f);
+    const float n = wpe_dissolve_noise(wpe_mat4_transform_point(&u->dissolve_space, p));
+    /* The edge comes in from below 0 and leaves above 1, so 0 shows no edge and 1 leaves nothing. */
+    const float line = u->dissolve * (1.0f + edge);
+    if (n < line - edge) return true;
+    *out_edge = n < line && u->dissolve_color.w > 0.0f;
+    return false;
+}
 
 static bool wpe__clipping(const WPE_MaterialUniforms* u) {
     return u->clip_plane_count > 0;
@@ -594,6 +653,23 @@ static bool wpe__material_fs(const void* uniforms, const WPE_FragmentInput* in, 
     const float* v = in->varyings;
     const WPE_Vec4 one = wpe_vec4(1, 1, 1, 1);
     if (wpe__clipping(u) && wpe__clipped(u, &v[WPE__V_CLIP])) return false; /* Cut away. */
+    if (u->dissolve > 0.0f) {
+        bool edge;
+        if (wpe_dissolve_cut(u, wpe_vec3(v[WPE__V_WORLD], v[WPE__V_WORLD_Y], v[WPE__V_WORLD + 2]), &edge))
+            return false; /* Eaten away. */
+        if (edge) {
+            /* The burning edge: its own color, unlit, glowing, under fog and overlay as usual. */
+            const WPE_Vec4 c = u->dissolve_color;
+            WPE_Vec3 hot =
+                wpe_fog_apply(&u->fog, wpe_vec3(c.x, c.y, c.z), v[WPE__V_DISTANCE], v[WPE__V_WORLD_Y]);
+            if (u->overlay.w > 0.0f)
+                hot = wpe_vec3_lerp(hot, wpe_vec3(u->overlay.x, u->overlay.y, u->overlay.z),
+                                    fminf(u->overlay.w, 1.0f));
+            *out_color = wpe_vec4(hot.x, hot.y, hot.z, 1.0f - fminf(fmaxf(u->transparency, 0.0f), 1.0f));
+            *in->glow = wpe__fogged_glow(u, v, fminf(c.w, 1.0f));
+            return true;
+        }
+    }
     if (u->cap_color.w > 0.0f && in->front_facing == u->mirrored) {
         /* The inside of a cut (a back face): flat, with fog, overlay and transparency as usual. */
         WPE_Vec3 cap = wpe_vec3(u->cap_color.x, u->cap_color.y, u->cap_color.z);
@@ -718,7 +794,9 @@ static bool wpe__material_fs(const void* uniforms, const WPE_FragmentInput* in, 
 
 /* ---- Depth-only (shadow casters) ------------------------------------------------------------------ */
 
-static void wpe__depth_vs(const void* uniforms, const void* vertex, WPE_Vec4* out_position, float* out) {
+/* Writes the depth programs' varyings; returns the vertex's world position. */
+static WPE_Vec3 wpe__depth_vertex(const void* uniforms, const void* vertex, WPE_Vec4* out_position,
+                                  float* out) {
     const WPE_MaterialUniforms* u = uniforms;
     const WPE_MeshVertex* v = vertex;
     WPE_Vec3 position = v->position, normal = v->normal, tangent = wpe_vec3(0, 0, 0);
@@ -743,6 +821,20 @@ static void wpe__depth_vs(const void* uniforms, const void* vertex, WPE_Vec4* ou
     for (int i = 0; i < 4; ++i)
         out[WPE__V_COLOR + i] = v->color[i];
     wpe__clip_distances(u, world_position, &out[WPE__V_DEPTH_CLIP]);
+    return world_position;
+}
+
+static void wpe__depth_vs(const void* uniforms, const void* vertex, WPE_Vec4* out_position, float* out) {
+    (void)wpe__depth_vertex(uniforms, vertex, out_position, out);
+}
+
+/* The masked casters' vertices also carry the world position (where dissolving eats them away). */
+static void wpe__depth_masked_vs(const void* uniforms, const void* vertex, WPE_Vec4* out_position,
+                                 float* out) {
+    const WPE_Vec3 world_position = wpe__depth_vertex(uniforms, vertex, out_position, out);
+    out[WPE__V_DEPTH_WORLD + 0] = world_position.x;
+    out[WPE__V_DEPTH_WORLD + 1] = world_position.y;
+    out[WPE__V_DEPTH_WORLD + 2] = world_position.z;
 }
 
 /* Alpha-tested or clipped casters: discard where the material would be cut out, or the clip plane cuts. */
@@ -750,6 +842,11 @@ static bool wpe__depth_mask_fs(const void* uniforms, const WPE_FragmentInput* in
     const WPE_MaterialUniforms* u = uniforms;
     const WPE_Material* m = u->material;
     if (wpe__clipping(u) && wpe__clipped(u, &in->varyings[WPE__V_DEPTH_CLIP])) return false; /* Cut away. */
+    if (u->dissolve > 0.0f) {
+        const float* w = &in->varyings[WPE__V_DEPTH_WORLD];
+        bool edge;
+        if (wpe_dissolve_cut(u, wpe_vec3(w[0], w[1], w[2]), &edge)) return false; /* Eaten away. */
+    }
     if (m->alpha_mode == WPE_ALPHA_OPAQUE) {
         *out_color = wpe_vec4(0, 0, 0, 1);
         return true;
@@ -778,9 +875,9 @@ static const WPE_ShaderProgram wpe__depth_program = {
 };
 
 static const WPE_ShaderProgram wpe__depth_masked_program = {
-    .vertex = wpe__depth_vs,
+    .vertex = wpe__depth_masked_vs,
     .fragment = wpe__depth_mask_fs,
-    .varying_count = WPE__V_DEPTH_COUNT,
+    .varying_count = WPE__V_DEPTH_MASKED_COUNT,
     .uv_derivatives = true,
     .uv_varying = WPE__V_UV0,
     .vertex_lerp = wpe__material_lerp,

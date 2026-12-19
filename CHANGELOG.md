@@ -5,6 +5,20 @@ All notable changes to WillPowerEngine are recorded here. Backward-incompatible 
 ## [Unreleased]
 
 ### Added
+- Lightning arcs (`WPE_Lightning`, `WPE_COMP_LIGHTNING` 34, scene key `lightning`,
+  `wpe.set/get/strike/remove_lightning`): a jagged bolt from an entity to a `target` entity or a `tip` point,
+  made by splitting the line and pushing the middle aside again and again (`detail`), with `branches` forks
+  (some off forks), a new shape every `flicker` seconds, `voltage` for how jagged, bright and wide-glowing,
+  `spread` for an end that wanders (sparks reaching out), and `duration` + a strike for chain lightning.
+  Drawn as camera-facing ribbons (a white core in a soft glow) through the billboard shader, additive, with
+  glow 1 so bloom lights it up; shapes replay from `seed`. C: `wpe_lightning_update` (engine simulation and
+  the editor's edit frames), `wpe_lightning_strike`, `wpe_lightning_build`, `wpe_lightning_ends`.
+- Dissolve (mesh keys `dissolve`, `dissolve_edge`, `dissolve_color`, `dissolve_scale`;
+  `wpe.set_dissolve(entity, amount, {edge, color, scale})`, `wpe.get_dissolve`): a noise pattern eats a mesh
+  away, its shadow too, with a glowing (bloom) edge along the cut. The pattern is evened out so the amount is
+  about the share eaten, and kept in the space of the entity a script dissolved, so a whole model dissolves
+  as one and the holes travel with it. In the material shader (the world-position varying already there) and
+  the masked depth program (which now carries the world position). Golden test `dissolve_lightning`.
 - Sharing saves: `wpe.list_data(prefix?)` lists the saves there are (sorted), files a player put in the save
   directory included, and `wpe.open_data_folder()` shows that directory in the file manager (false headless), so
   games can let players swap files (ghost laps, levels). `wpe_platform_open_folder` in platform.

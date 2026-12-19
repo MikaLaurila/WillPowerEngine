@@ -211,10 +211,36 @@ typedef struct WPE_MaterialUniforms {
     WPE_ReflectionUniforms environment;
     /* Snow cover (WPE_MeshRenderer.snow): 0 none .. 1 the faces turned up colored WPE_SNOW_COLOR. */
     float snow;
+    /* Dissolve (WPE_MeshRenderer.dissolve): 0 none .. 1 all gone. A pixel whose wpe_dissolve_noise() at its
+     * world position taken through `dissolve_space` (world to noise cells) is below the amount is
+     * discarded, and up to `dissolve_edge` above it glows in `dissolve_color` (by its w; 0: a bare cut). The
+     * depth programs discard the same pixels (wpe_shader_material_depth with alpha_masked true). */
+    float dissolve;
+    float dissolve_edge;
+    WPE_Vec4 dissolve_color;
+    WPE_Mat4 dissolve_space;
 } WPE_MaterialUniforms;
 
 /* The color snow gives the faces it covers (WPE_MeshRenderer.snow): a slightly blue white. */
 #define WPE_SNOW_COLOR wpe_vec3(0.9f, 0.93f, 0.97f)
+
+/**
+ * The dissolve pattern at a point (in noise cells): smooth value noise of two octaves, evened out so that
+ * every share of 0..1 covers about that share of a surface (dissolve 0.5 eats about half of it).
+ *
+ * @return 0..1.
+ * @thread_safety Any thread
+ */
+float wpe_dissolve_noise(WPE_Vec3 p);
+
+/**
+ * Whether dissolving discards a pixel at world point `p`, for the uniforms' dissolve settings; *out_edge
+ * says whether a kept pixel lies on the glowing edge.
+ *
+ * @return true when the pixel is eaten away.
+ * @thread_safety Any thread
+ */
+bool wpe_dissolve_cut(const WPE_MaterialUniforms* u, WPE_Vec3 p, bool* out_edge);
 
 /**
  * How much snow covers a face whose world normal points `normal_y` up (1 flat, 0 a wall), for a mesh's
