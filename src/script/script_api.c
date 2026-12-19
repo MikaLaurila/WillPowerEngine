@@ -4918,6 +4918,91 @@ static int wpe__api_remove_cloth(lua_State* L) {
     return 0;
 }
 
+/* ---- Spring bones --------------------------------------------------------------------------------- */
+
+/* Changes (or adds) an entity's spring: a bone that swings around its pose. Its swing goes on. */
+static int wpe__api_set_spring_bone(lua_State* L) {
+    const WPE_Entity entity = wpe__check_entity(L, 1);
+    WPE_ScriptHost* host = wpe__script_host_from(L);
+    const int table = 2;
+    luaL_checktype(L, table, LUA_TTABLE);
+    const WPE_SpringBone* existing = wpe_ecs_get_component(host->ecs, entity, WPE_COMP_SPRING_BONE);
+    WPE_SpringBone b = existing ? *existing : wpe_spring_bone_default();
+    lua_getfield(L, table, "tip");
+    if (!lua_isnil(L, -1)) b.tip = wpe__check_vec3(L, -1);
+    lua_pop(L, 1);
+    b.stiffness = wpe__rope_number(L, table, "stiffness", b.stiffness, 0.0f, 1.0f);
+    b.damping = wpe__rope_number(L, table, "damping", b.damping, 0.0f, 1.0f);
+    b.drag = wpe__rope_number(L, table, "drag", b.drag, 0.0f, 100.0f);
+    b.gravity = wpe__rope_number(L, table, "gravity", b.gravity, -100.0f, 100.0f);
+    b.wind = wpe__rope_number(L, table, "wind", b.wind, -100.0f, 100.0f);
+    b.max_angle = wpe__rope_number(L, table, "max_angle", b.max_angle, 0.0f, 3.1415927f);
+    if (!(wpe_vec3_length(b.tip) > 1e-6f)) luaL_errorL(L, "tip must not be zero");
+    if (!wpe_ecs_has_component(host->ecs, entity, WPE_COMP_TRANSFORM))
+        luaL_errorL(L, "entity 0x%08x has no transform", entity);
+    WPE_SpringBone* live = wpe_ecs_get_component(host->ecs, entity, WPE_COMP_SPRING_BONE); /* Re-fetch. */
+    if (live) {
+        *live = b;
+        return 0;
+    }
+    wpe__check_unrestricted(L, "set_spring_bone");
+    wpe__raise_result(L, "set_spring_bone",
+                      wpe_ecs_add_component(host->ecs, entity, WPE_COMP_SPRING_BONE, &b, NULL));
+    return 0;
+}
+
+static int wpe__api_get_spring_bone(lua_State* L) {
+    const WPE_Entity entity = wpe__check_entity(L, 1);
+    const WPE_SpringBone* found =
+        wpe_ecs_get_component(wpe__script_host_from(L)->ecs, entity, WPE_COMP_SPRING_BONE);
+    if (!found) {
+        lua_pushnil(L);
+        return 1;
+    }
+    const WPE_SpringBone b = *found;
+    lua_createtable(L, 0, 8);
+    wpe__push_vec3(L, b.tip);
+    lua_setfield(L, -2, "tip");
+    const struct {
+        const char* key;
+        double value;
+    } numbers[] = {{"stiffness", b.stiffness}, {"damping", b.damping}, {"drag", b.drag},
+                   {"gravity", b.gravity},     {"wind", b.wind},       {"max_angle", b.max_angle}};
+    for (size_t i = 0; i < sizeof numbers / sizeof numbers[0]; ++i) {
+        lua_pushnumber(L, numbers[i].value);
+        lua_setfield(L, -2, numbers[i].key);
+    }
+    if (b.started) {
+        wpe__push_vec3(L, b.point);
+        lua_setfield(L, -2, "tip_point");
+        lua_pushnumber(L, b.swing);
+        lua_setfield(L, -2, "swing");
+    }
+    return 1;
+}
+
+static int wpe__api_reset_spring_bone(lua_State* L) {
+    const WPE_Entity entity = wpe__check_entity(L, 1);
+    WPE_Ecs* ecs = wpe__script_host_from(L)->ecs;
+    if (!wpe_ecs_has_component(ecs, entity, WPE_COMP_SPRING_BONE))
+        luaL_errorL(L, "entity 0x%08x has no spring bone", entity);
+    wpe_spring_bone_reset(ecs, entity);
+    return 0;
+}
+
+static int wpe__api_remove_spring_bone(lua_State* L) {
+    WPE_ScriptHost* host = wpe__check_unrestricted(L, "remove_spring_bone");
+    const WPE_Entity entity = wpe__check_entity(L, 1);
+    WPE_SpringBone* spring = wpe_ecs_get_component(host->ecs, entity, WPE_COMP_SPRING_BONE);
+    if (!spring) return 0;
+    /* Back to its pose (the animation would put it there next frame anyway). */
+    WPE_Transform* t = wpe_ecs_get_component(host->ecs, entity, WPE_COMP_TRANSFORM);
+    if (t && spring->started) t->rotation = spring->base;
+    wpe__raise_result(L, "remove_spring_bone",
+                      wpe_ecs_remove_component(host->ecs, entity, WPE_COMP_SPRING_BONE));
+    return 0;
+}
+
 /* ---- Slashes --------------------------------------------------------------------------------------- */
 
 static WPE_Slash wpe__check_slash(lua_State* L, int table, WPE_Slash base) {
@@ -6312,6 +6397,10 @@ static const luaL_Reg wpe__api[] = {
     {"get_cloth", wpe__api_get_cloth},
     {"reset_cloth", wpe__api_reset_cloth},
     {"remove_cloth", wpe__api_remove_cloth},
+    {"set_spring_bone", wpe__api_set_spring_bone},
+    {"get_spring_bone", wpe__api_get_spring_bone},
+    {"reset_spring_bone", wpe__api_reset_spring_bone},
+    {"remove_spring_bone", wpe__api_remove_spring_bone},
     {"set_slash", wpe__api_set_slash},
     {"get_slash", wpe__api_get_slash},
     {"play_slash", wpe__api_play_slash},

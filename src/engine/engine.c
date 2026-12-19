@@ -1558,6 +1558,13 @@ static WPE_Result wpe__simulate(WPE_Engine* engine, double real_dt) {
     if (result == WPE_RESULT_OK) wpe_game_feel_apply_shakes(&engine->feel, engine->ecs, (float)real_dt);
     wpe__profiler_lap(profiler, WPE__STAGE_EFFECTS);
     if (result == WPE_RESULT_OK) result = wpe_scene_update_transforms(engine->ecs);
+    if (result == WPE_RESULT_OK) {
+        /* Spring bones swing around the poses just computed; what hangs under them follows. */
+        WPE_WindSettings wind = engine->look_wind_valid ? engine->look_wind : engine->environment.render.wind;
+        wind.time = engine->environment.render.wind.time;
+        if (wpe_spring_bones_update(engine->ecs, (float)dt, &wind))
+            result = wpe_scene_update_transforms(engine->ecs);
+    }
     wpe__profiler_lap(profiler, WPE__STAGE_TRANSFORMS);
     /* After transforms, so emitters spawn where they are this frame. */
     if (result == WPE_RESULT_OK) {

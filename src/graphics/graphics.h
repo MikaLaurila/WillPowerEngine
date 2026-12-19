@@ -34,6 +34,8 @@
  *   curtain, a cape), moving under gravity and wind (wpe_cloth_update(), a grid of verlet points); drawn by
  *   wpe_scene_render() as a lit, two-sided sheet through the billboard shader. Its image is referenced from
  *   its add hook to its remove hook.
+ * - WPE_COMP_SPRING_BONE (WPE_SpringBone): a bone (or any entity) that swings, trails and settles on top of
+ *   the pose its animation gives it (wpe_spring_bones_update()): coat tails, hair, ears, tails, antennae.
  * - WPE_COMP_SLASH (WPE_Slash): a slash sweeping along a Bezier curve (wpe_slash_update()), drawn by
  *   wpe_scene_render() as a camera-facing ribbon, thin at both ends.
  * - WPE_COMP_BLOB_SHADOW (WPE_BlobShadow): a round shadow on whatever is below the entity.
@@ -784,6 +786,49 @@ void wpe_cloth_reset(WPE_Ecs* ecs, WPE_Entity entity);
 
 /** Whether point (column, row) of a cloth is pinned. @thread_safety Any thread */
 bool wpe_cloth_pinned(const WPE_Cloth* cloth, uint32_t column, uint32_t row);
+
+/**
+ * A spring bone: the entity (a bone of a skinned model, or any child entity) swings around the pose it has
+ * each frame (its animation's, or the one it was left in), as if its `tip` were a weight on a spring: when
+ * its parent moves it trails behind, overshoots and settles back, gravity and the scene's wind pull on it,
+ * and it never turns more than `max_angle` from the pose. Only its rotation changes. Coat tails, capes
+ * made of bones, hair, ears, tails, antennae, a hanging sign.
+ */
+typedef struct WPE_SpringBone {
+    WPE_Vec3 tip;    /* The swinging end, in the entity's own space (glTF bones point along +Y: 0.5 m up). */
+    float stiffness; /* 0..1: how quickly it springs back to its pose (0 floppy, 1 nearly rigid). */
+    float damping;   /* 0..1: 0 wobbles on and on, 1 settles back without overshooting (a damping ratio). */
+    float drag;      /* How much moving through the air pushes the tip back (0: none; coat tails 1). */
+    float gravity;   /* m/s^2 pulling the tip down beyond the pose (0: the pose already hangs). */
+    float wind;      /* How much the scene's wind pushes the tip (0: not at all). */
+    float max_angle; /* Radians it may turn from its pose, 0..pi. */
+    /* Runtime state (read-only; reset by the add hook). */
+    WPE_Vec3 point, previous;          /* The tip's simulated world position, now and a step ago. */
+    WPE_Vec3 last_origin, last_target; /* The entity's origin and posed tip at the last update. */
+    WPE_Quat base;                     /* The local rotation its pose had (what it swings around). */
+    WPE_Quat written; /* The local rotation it was last given (unchanged: the pose wasn't redone). */
+    float swing;      /* Radians it is turned from its pose now. */
+    bool started;     /* False until its first update. */
+    float pending;    /* Seconds not stepped yet (under one step). */
+} WPE_SpringBone;
+
+/** @return A spring bone with its tip 0.5 m along +Y, stiffness 0.4, damping 0.3, drag 0.5, no gravity,
+ * wind 0.5, max angle 70 degrees. @thread_safety Any thread */
+WPE_SpringBone wpe_spring_bone_default(void);
+
+/**
+ * Swings every spring bone by `dt` seconds of game time (steps of WPE_ROPE_STEP, at most 8 a call) and
+ * turns it to where its tip is. Call it after the animation and wpe_scene_update_transforms(): it reads the
+ * posed world matrices. `wind` may be NULL.
+ *
+ * @return true when it turned any: update the transforms again for them (and their children) to show it.
+ * @thread_safety Thread owning the world
+ */
+bool wpe_spring_bones_update(WPE_Ecs* ecs, float dt, const struct WPE_WindSettings* wind);
+
+/** Drops a spring bone's swing: it starts from its pose again at its next update. @thread_safety Thread
+ * owning the world */
+void wpe_spring_bone_reset(WPE_Ecs* ecs, WPE_Entity entity);
 /**
  * A slash: a cubic Bezier curve (four control points in the entity's space) along which a glowing ribbon
  * sweeps when played. The visible piece is `length` of the curve long: its head runs from the start to the
@@ -922,8 +967,9 @@ WPE_Light wpe_light_default(WPE_LightType type);
 /**
  * Registers WPE_COMP_MESH, WPE_COMP_CAMERA, WPE_COMP_LIGHT, WPE_COMP_ANIMATOR, WPE_COMP_BILLBOARD and
  * WPE_COMP_PARTICLES, WPE_COMP_TRAIL, WPE_COMP_MARKS, WPE_COMP_LIGHTNING, WPE_COMP_ROPE, WPE_COMP_CLOTH,
- * WPE_COMP_SLASH, WPE_COMP_WATER, WPE_COMP_BLOB_SHADOW, WPE_COMP_ANIM_STATES and WPE_COMP_ENV_ZONE
- * (graphics/env_zone.h). Scene components must be registered too (wpe_scene_register_components()).
+ * WPE_COMP_SPRING_BONE, WPE_COMP_SLASH, WPE_COMP_WATER, WPE_COMP_BLOB_SHADOW, WPE_COMP_ANIM_STATES and
+ * WPE_COMP_ENV_ZONE (graphics/env_zone.h). Scene components must be registered too
+ * (wpe_scene_register_components()).
  *
  * @param assets Borrowed; must outlive the world (component hooks release model references).
  * @return WPE_RESULT_OK, WPE_RESULT_ERROR_NULL_ARG or a registration error.

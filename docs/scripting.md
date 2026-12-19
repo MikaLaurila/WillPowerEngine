@@ -782,6 +782,19 @@ A cloth ([scenes.md](scenes.md): `cloth`) is a sheet `width` by `height` meters 
 | `wpe.reset_cloth(entity)` | Lays the cloth out flat at rest again on its next frame: after a teleport or a respawn. |
 | `wpe.remove_cloth(entity)` | Removes the cloth. |
 
+### Spring bones
+
+A spring bone ([scenes.md](scenes.md): `spring_bone`) makes an entity, usually a bone of a skinned model (found with `wpe.children` by its name), swing around the pose it has each frame, as if its `tip` were a weight on a spring: when the character runs, turns, jumps or lands, coat tails, a cape made of bones, hair, ears or a tail trail behind, overshoot and settle back into what the animation says, and the wind ruffles them. The animation stays the target, so a keyed pose (a sword stance) still shows as keyed; the spring only adds the follow-through on top. Only the bone's rotation changes, and never more than `max_angle` from its pose, which keeps a flap out of the legs. A bone left unanimated swings around the last pose it was given. Each bone swings on its own: in a chain of spring bones the children follow their parent a frame late. It steps on game time in 1/120 s steps like ropes, and a far jump of the entity starts it again from its pose.
+
+`tip` is where the swinging end is in the bone's own space: glTF bones (Blender's, Blockbench's) point along +Y, so a flap 0.4 m long is `vector.create(0, 0.4, 0)`; only its direction matters for how it hangs, but a longer one swings more slowly. Coat tails: `stiffness` 0.2..0.3, `damping` 0.3..0.4, `drag` 1. Hair: stiffer and better damped. A dog's ears: `stiffness` 0.5, `damping` 0.2 for a bouncy flop.
+
+| Function | Description |
+|---|---|
+| `wpe.set_spring_bone(entity, table)` | Changes the fields given, adding a spring (with the defaults) if the entity has none: `tip` (vector in the entity's space, `(0, 0.5, 0)`), `stiffness` (0..1: how quickly it springs back to its pose, 0.4; 0 floppy, 1 nearly rigid), `damping` (0..1: 0 wobbles on and on, 1 settles without overshooting, 0.3), `drag` (how much moving through the air pushes the tip back, 0.5), `gravity` (m/s^2 pulling the tip down past its pose, 0: the pose already hangs), `wind` (how much the scene's wind pushes it, 0.5), `max_angle` (radians from its pose, 0..pi, 70 degrees). Its swing goes on. The entity needs a transform. |
+| `wpe.get_spring_bone(entity) -> table?` | The settings above plus, once it has swung, `tip_point` (the tip's world position) and `swing` (radians it is turned from its pose now); `nil` without a spring. |
+| `wpe.reset_spring_bone(entity)` | Drops its swing: it starts from its pose on its next frame (after a teleport or a respawn). |
+| `wpe.remove_spring_bone(entity)` | Removes the spring and puts the bone back in its pose. |
+
 ### Slashes
 
 A slash ([scenes.md](scenes.md): `slash`) is a cubic Bezier curve along which a glowing ribbon sweeps when played: thin at both ends, full in the middle, facing the camera. Use it for sword waves, magic cuts and claw marks; move its entity while it plays to make it fly. A `head` entity (a child of the slash's entity) is moved to the sweep's head, so a particle emitter there leaves sparks along the curve. Its `distortion` warps the screen around the visible piece (a heat-haze wake with a color fringe); whole-screen effects come from post effects (`radial_blur`, `shockwave`, `grayscale` with a tint) driven alongside.

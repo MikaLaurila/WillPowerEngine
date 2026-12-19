@@ -160,6 +160,13 @@
     },
     {"id": 60, "name": "bell", "transform": {"position": [-4, 2, -3]}},
     {
+      "id": 62,
+      "name": "bell clapper",
+      "parent": 60,
+      "transform": {"position": [0, -0.2, 0]},
+      "spring_bone": {"tip": [0, -0.3, 0], "stiffness": 0.5, "damping": 0.2, "drag": 0.8, "max_angle": 45}
+    },
+    {
       "id": 61,
       "name": "banner",
       "transform": {"position": [-6, 4, -3]},

@@ -3170,6 +3170,95 @@ static void test_graphics_cloth_hangs_blows_and_draws(void) {
     wpe_test_assets_destroy(&t);
 }
 
+/* Updates transforms, swings the springs and updates transforms again, `frames` times. */
+static void step_springs(WPE_Ecs* ecs, uint32_t frames, float dt) {
+    for (uint32_t f = 0; f < frames; ++f) {
+        WPE_TEST_ASSERT_OK(wpe_scene_update_transforms(ecs));
+        if (wpe_spring_bones_update(ecs, dt, NULL)) WPE_TEST_ASSERT_OK(wpe_scene_update_transforms(ecs));
+    }
+}
+
+/* A spring bone keeps its pose while its parent is still, trails behind when the parent moves (its tip
+ * lagging), settles back, follows a new pose the animation gives it, never turns past max_angle, and only
+ * ever changes its rotation. */
+static void test_graphics_spring_bone_trails_and_settles(void) {
+    WPE_TestAssets t = wpe_test_assets_create(NULL, 0);
+    WPE_Ecs* ecs = make_world(t.assets);
+    const WPE_Entity body = spawn_point(ecs, wpe_vec3(0, 2, 0));
+    const WPE_Entity tail = spawn_point(ecs, wpe_vec3(0, 0, 0));
+    WPE_TEST_ASSERT_OK(wpe_scene_set_parent(ecs, tail, body, false));
+    WPE_Transform* tail_t = wpe_ecs_get_component(ecs, tail, WPE_COMP_TRANSFORM);
+    /* Posed hanging down: +Y turned to -Y. */
+    const WPE_Quat down = wpe_quat_from_axis_angle(wpe_vec3(1, 0, 0), 3.14159265f);
+    tail_t->rotation = down;
+    WPE_SpringBone settings = wpe_spring_bone_default();
+    settings.tip = wpe_vec3(0, 1, 0);
+    settings.wind = 0.0f;
+    WPE_TEST_ASSERT_OK(wpe_ecs_add_component(ecs, tail, WPE_COMP_SPRING_BONE, &settings, NULL));
+    WPE_SpringBone* spring = wpe_ecs_get_component(ecs, tail, WPE_COMP_SPRING_BONE);
+
+    /* Still: it stays in its pose. */
+    step_springs(ecs, 60, 1.0f / 60.0f);
+    WPE_TEST_ASSERT(spring->started && spring->swing < 1e-3f);
+    WPE_TEST_ASSERT_NEAR(1.0, wpe_vec3_length(wpe_vec3_sub(spring->point, wpe_vec3(0, 2, 0))), 1e-4);
+    WPE_TEST_ASSERT_NEAR(1.0, spring->point.y, 1e-3);
+
+    /* The body runs along +X: the tail trails behind it (its tip toward -X of the body). */
+    WPE_Transform* body_t = wpe_ecs_get_component(ecs, body, WPE_COMP_TRANSFORM);
+    float most = 0.0f, behind = 0.0f;
+    for (int f = 0; f < 30; ++f) {
+        body_t->position.x += 0.1f; /* 6 m/s. */
+        step_springs(ecs, 1, 1.0f / 60.0f);
+        most = fmaxf(most, spring->swing);
+        behind = fminf(behind, spring->point.x - body_t->position.x);
+        WPE_TEST_ASSERT(spring->swing <= settings.max_angle + 1e-3f);
+    }
+    WPE_TEST_ASSERT(behind < -0.1f);
+    WPE_TEST_ASSERT_MSG(most > 0.15f, "most %f", (double)most);
+    const WPE_Transform* tail_world = wpe_ecs_get_component(ecs, tail, WPE_COMP_TRANSFORM);
+    const WPE_Vec3 tip_now = wpe_mat4_transform_point(&tail_world->world, settings.tip);
+    WPE_TEST_ASSERT(wpe_vec3_length(wpe_vec3_sub(tip_now, spring->point)) < 1e-3f); /* (Drawn where it is.) */
+    WPE_TEST_ASSERT(wpe_vec3_length(tail_t->position) < 1e-6f);                     /* (Only its rotation.) */
+
+    /* It stops: the tail settles back into its pose. */
+    step_springs(ecs, 240, 1.0f / 60.0f);
+    WPE_TEST_ASSERT_MSG(spring->swing < 0.01f, "swing %f", (double)spring->swing);
+
+    /* With a small max_angle the same run turns it no further than that, and right up to it. */
+    spring->max_angle = 0.1f;
+    most = 0.0f;
+    for (int f = 0; f < 30; ++f) {
+        body_t->position.x += 0.1f;
+        step_springs(ecs, 1, 1.0f / 60.0f);
+        most = fmaxf(most, spring->swing);
+    }
+    WPE_TEST_ASSERT_MSG(most <= 0.1f + 1e-3f && most > 0.09f, "most %f", (double)most);
+    spring->max_angle = settings.max_angle;
+    step_springs(ecs, 240, 1.0f / 60.0f);
+
+    /* A new pose (the animation turning it to point along +Z): it swings over to it and settles there. */
+    tail_t = wpe_ecs_get_component(ecs, tail, WPE_COMP_TRANSFORM);
+    tail_t->rotation = wpe_quat_from_axis_angle(wpe_vec3(1, 0, 0), 1.5707963f);
+    step_springs(ecs, 1, 1.0f / 60.0f);
+    WPE_TEST_ASSERT(spring->swing > 0.5f); /* (Still near where it was.) */
+    for (int f = 0; f < 240; ++f) {
+        tail_t->rotation = wpe_quat_from_axis_angle(wpe_vec3(1, 0, 0), 1.5707963f); /* (Posed every frame.) */
+        step_springs(ecs, 1, 1.0f / 60.0f);
+    }
+    WPE_TEST_ASSERT(spring->swing < 0.01f);
+    WPE_TEST_ASSERT_NEAR(1.0, spring->point.z, 1e-2);
+
+    /* Left in the pose it was written (no animation): it keeps swinging around that pose, not its own swing.
+     */
+    body_t->position.x += 0.5f;
+    step_springs(ecs, 300, 1.0f / 60.0f);
+    WPE_TEST_ASSERT(spring->swing < 0.01f);
+    WPE_TEST_ASSERT_NEAR(1.0, spring->point.z, 1e-2);
+
+    wpe_ecs_destroy(ecs);
+    wpe_test_assets_destroy(&t);
+}
+
 /* A slash sweeps along its curve when played: drawn while playing (a ribbon, thin at both ends), its head
  * entity following the head, and gone at the end. */
 static void test_graphics_slash_sweeps(void) {
@@ -3956,7 +4045,8 @@ WPE_TEST_MAIN(
     WPE_TEST_CASE(test_graphics_particles_attractor), WPE_TEST_CASE(test_graphics_trail_records_and_draws),
     WPE_TEST_CASE(test_graphics_marks_lay_and_draw), WPE_TEST_CASE(test_graphics_lightning_shapes_and_draws),
     WPE_TEST_CASE(test_graphics_rope_hangs_swings_and_draws),
-    WPE_TEST_CASE(test_graphics_cloth_hangs_blows_and_draws), WPE_TEST_CASE(test_graphics_dissolve_cut),
+    WPE_TEST_CASE(test_graphics_cloth_hangs_blows_and_draws),
+    WPE_TEST_CASE(test_graphics_spring_bone_trails_and_settles), WPE_TEST_CASE(test_graphics_dissolve_cut),
     WPE_TEST_CASE(test_graphics_coat_parts), WPE_TEST_CASE(test_graphics_slash_sweeps),
     WPE_TEST_CASE(test_graphics_anim_states), WPE_TEST_CASE(test_graphics_surface_update_wraps),
     WPE_TEST_CASE(test_graphics_water_wave_is_periodic_with_matching_slopes),

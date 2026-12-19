@@ -11,6 +11,11 @@ All notable changes to WillPowerEngine are recorded here. Backward-incompatible 
   an entity on its free end (a lantern on a chain, with an `end_weight`); a `collider` sphere keeps hair off
   a body. Drawn as a lit, camera-facing ribbon shaded round like a tube, narrowing to `width_end`, with an
   optional image tiled along it. Ropes hang and swing in the editor's edit mode too.
+- Spring bones (`WPE_SpringBone`, `WPE_COMP_SPRING_BONE` 37, scene key `spring_bone`,
+  `wpe.set/get/reset/remove_spring_bone`): a bone (or any entity) swings around the pose its animation gives
+  it each frame, like a weight on a spring, so coat tails, hair, ears and tails trail behind runs, flop on
+  landings and ruffle in the wind on top of hand-made animation. A damping ratio, air `drag`, gravity, wind
+  and a `max_angle` from the pose; only the rotation changes.
 - Cloth (`WPE_Cloth`, `WPE_COMP_CLOTH` 36, scene key `cloth`, `wpe.set/get/reset/remove_cloth`): a sheet of
   up to 16 x 16 verlet points pinned to an entity along its top, at its two top corners or along its left
   edge (a flag on a pole), following the entity as it moves and turns (a cape on a bone). Gravity, bending

@@ -140,6 +140,15 @@ static void wpe__cloth_on_remove(WPE_Ecs* ecs, WPE_Entity entity, void* componen
     cloth->texture = NULL;
 }
 
+static void wpe__spring_bone_on_add(WPE_Ecs* ecs, WPE_Entity entity, void* component, void* user_data) {
+    (void)ecs;
+    (void)entity;
+    (void)user_data;
+    WPE_SpringBone* spring = component;
+    spring->started = false; /* (A copy starts from its pose.) */
+    spring->pending = 0.0f;
+}
+
 static void wpe__billboard_on_remove(WPE_Ecs* ecs, WPE_Entity entity, void* component, void* user_data) {
     (void)ecs;
     (void)entity;
@@ -243,6 +252,11 @@ WPE_Result wpe_graphics_register_components(WPE_Ecs* ecs, WPE_AssetManager* asse
           .on_add = wpe__cloth_on_add,
           .on_remove = wpe__cloth_on_remove,
           .hook_user_data = assets}},
+        {WPE_COMP_SPRING_BONE,
+         {.name = "SpringBone",
+          .size = sizeof(WPE_SpringBone),
+          .alignment = alignof(WPE_SpringBone),
+          .on_add = wpe__spring_bone_on_add}},
         {WPE_COMP_SLASH, {.name = "Slash", .size = sizeof(WPE_Slash), .alignment = alignof(WPE_Slash)}},
         {WPE_COMP_WATER, {.name = "Water", .size = sizeof(WPE_Water), .alignment = alignof(WPE_Water)}},
         {WPE_COMP_BLOB_SHADOW,

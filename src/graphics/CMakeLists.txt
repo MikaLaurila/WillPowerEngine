@@ -18,6 +18,7 @@ add_library(wpe_graphics STATIC
     lightning.c
     rope.c
     cloth.c
+    spring_bone.c
     transition.c
     water.c)
 add_library(wpe::graphics ALIAS wpe_graphics)
