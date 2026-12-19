@@ -696,6 +696,8 @@ Drawn on top of the 3D scene after post-processing (HUDs, menus), in call order,
 | `wpe.draw_rect(x, y, width, height, [color = white])` | A filled rectangle (alpha-blended). |
 | `wpe.draw_text(x, y, text, [color = white], [scale = 1], [font])` | Bitmap text in the project's font, or in `font`, the asset path of another font's glyph sheet (`"fonts/big.png"`: loaded once, kept while the game runs) (`"\n"` starts a line). A colored font keeps its colors under the default white. |
 | `wpe.text_size(text, [scale = 1], [font]) -> width, height` | The size `draw_text` would cover (in `font`, as there). |
+| `wpe.draw_image(x, y, image, [color = white], [scale = 1])` | An image (asset path, `"textures/logo.png"`: loaded once, kept while the game runs) with its top-left corner at (x, y), `scale` times its pixel size, nearest-sampled and alpha-blended; `color` tints it (its alpha fades it). Drawn in order with the rects and text, so streaks drawn before a logo go behind it. |
+| `wpe.image_size(image, [scale = 1]) -> width, height` | The size `draw_image` would cover. |
 
 ### Billboards
 

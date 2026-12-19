@@ -5,6 +5,8 @@ All notable changes to WillPowerEngine are recorded here. Backward-incompatible 
 ## [Unreleased]
 
 ### Added
+- `wpe.draw_image(x, y, image, [color], [scale])` and `wpe.image_size(image, [scale])`: an image in the
+  scripts' 2D drawing, in order with the rects and text (a logo over streaks drawn before it).
 - Lightning arcs (`WPE_Lightning`, `WPE_COMP_LIGHTNING` 34, scene key `lightning`,
   `wpe.set/get/strike/remove_lightning`): a jagged bolt from an entity to a `target` entity or a `tip` point,
   made by splitting the line and pushing the middle aside again and again (`detail`), with `branches` forks

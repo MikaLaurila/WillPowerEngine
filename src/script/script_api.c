@@ -3653,6 +3653,40 @@ static int wpe__api_draw_rect(lua_State* L) {
     return 0;
 }
 
+/* The image at argument `index` (an asset path, loaded once and kept like a font). */
+static const WPE_Texture* wpe__check_image(lua_State* L, int index) {
+    WPE_ScriptHost* host = wpe__script_host_from(L);
+    const char* path = luaL_checkstring(L, index);
+    const WPE_Texture* texture =
+        wpe_asset_image(host->assets, wpe__script_find_asset(host, WPE_ASSET_IMAGE, path));
+    if (!texture || texture->level_count == 0)
+        luaL_errorL(L, "argument #%d: '%s' is not an image (see the log)", index, path);
+    return texture;
+}
+
+static int wpe__api_draw_image(lua_State* L) {
+    WPE_Draw2D* draw2d = wpe__draw2d(L);
+    const float x = (float)luaL_checknumber(L, 1);
+    const float y = (float)luaL_checknumber(L, 2);
+    const WPE_Texture* texture = wpe__check_image(L, 3);
+    const WPE_Color color = wpe__opt_color(L, 4);
+    const float scale = wpe__opt_scale(L, 5);
+    const float width = (float)texture->levels[0].width;
+    const float height = (float)texture->levels[0].height;
+    const WPE_Rect source = {0.0f, 0.0f, width, height};
+    const WPE_Rect dest = {x, y, width * scale, height * scale};
+    wpe_draw2d_image(draw2d, texture, source, dest, color);
+    return 0;
+}
+
+static int wpe__api_image_size(lua_State* L) {
+    const WPE_Texture* texture = wpe__check_image(L, 1);
+    const float scale = wpe__opt_scale(L, 2);
+    lua_pushnumber(L, (double)texture->levels[0].width * scale);
+    lua_pushnumber(L, (double)texture->levels[0].height * scale);
+    return 2;
+}
+
 static int wpe__api_text_size(lua_State* L) {
     const char* text = luaL_checkstring(L, 1);
     const float scale = wpe__opt_scale(L, 2);
@@ -5820,6 +5854,8 @@ static const luaL_Reg wpe__api[] = {
     {"color", wpe__api_color},
     {"draw_text", wpe__api_draw_text},
     {"draw_rect", wpe__api_draw_rect},
+    {"draw_image", wpe__api_draw_image},
+    {"image_size", wpe__api_image_size},
     {"text_size", wpe__api_text_size},
     {"set_billboard", wpe__api_set_billboard},
     {"get_billboard", wpe__api_get_billboard},

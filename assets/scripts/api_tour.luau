@@ -813,6 +813,8 @@ function Tour:on_start()
 	local fw, fh = wpe.text_size("tour", 1, "fonts/large.png") -- (another font, by its path)
 	assert(fw > tw / 2 and fh > th / 2)
 	assert(wpe.color(1, 0, 0) == 0xFFFF0000)
+	local iw, ih = wpe.image_size("sprites/coin.png", 2)
+	assert(iw > 0 and ih > 0 and iw % 2 == 0)
 
 	-- Billboards (3D sprites): read, change, add, swap the image, remove.
 	local coin = wpe.find("coin")
@@ -1087,6 +1089,7 @@ function Tour:on_update(dt)
 	wpe.draw_rect(256, 0, 64, 10, wpe.color(0.1, 0.2, 0.4, 0.7))
 	wpe.draw_text(258, 2, "tour " .. self.updates, wpe.color(1, 1, 1), 1)
 	wpe.draw_text(258, 12, "big", wpe.color(1, 1, 1), 1, "fonts/large.png")
+	wpe.draw_image(300, 24, "sprites/coin.png", wpe.color(1, 1, 1, 0.8), 0.25)
 end
 
 -- Called by wpe.send and wpe.broadcast in on_start.
