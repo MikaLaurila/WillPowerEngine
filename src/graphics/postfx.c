@@ -1838,6 +1838,128 @@ WPE_PostEffect wpe_postfx_bloom(const WPE_BloomParams* params) {
                             .enabled = true};
 }
 
+/* ---- Speed lines -------------------------------------------------------------------------------------- */
+
+static const WPE_SpeedLinesParams wpe__speed_lines_defaults = {.center_x = 0.5f,
+                                                               .center_y = 0.5f,
+                                                               .strength = 0.7f,
+                                                               .color_r = 1.0f,
+                                                               .color_g = 1.0f,
+                                                               .color_b = 1.0f,
+                                                               .lines = 72,
+                                                               .clear = 0.6f,
+                                                               .length = 0.8f,
+                                                               .width_pixels = 4.0f,
+                                                               .speed = 3.0f,
+                                                               .seed = 1,
+                                                               .left = 0.0f,
+                                                               .top = 0.0f,
+                                                               .right = 1.0f,
+                                                               .bottom = 1.0f};
+
+WPE_SpeedLinesParams wpe_speed_lines_default(void) {
+    return wpe__speed_lines_defaults;
+}
+
+#define WPE__SPEED_LINES_PERIOD 4096.0f /* Passes its clock wraps at (whole, so no line jumps). */
+#define WPE__SPEED_LINES_FADE 0.12f     /* Lines fade in over this much beyond the clear middle. */
+
+/* One line slot as it is this frame: where across its slot it lies, the stretch it covers (in the ellipse's
+ * measure), its thickness (a share of the full width) and how solid it is. */
+typedef struct wpe__SpeedLine {
+    float across, inner, outer, thick, solid;
+} wpe__SpeedLine;
+
+static wpe__SpeedLine wpe__speed_line(const WPE_SpeedLinesParams* p, uint32_t slot, float farthest) {
+    const float pass = p->phase + wpe__beam_hash(slot, p->seed, 11u);
+    const float whole = floorf(pass);
+    const uint32_t salt = 16u + 8u * ((uint32_t)whole % (uint32_t)WPE__SPEED_LINES_PERIOD);
+    const float length = fmaxf(p->length, 1e-3f) * (0.5f + 0.5f * wpe__beam_hash(slot, p->seed, salt));
+    wpe__SpeedLine line;
+    /* It enters at the clear middle and is gone once its inner end has left the area's corners. */
+    line.inner = p->clear - length + (pass - whole) * (farthest - p->clear + length);
+    line.outer = line.inner + length;
+    line.across = 0.25f + 0.5f * wpe__beam_hash(slot, p->seed, salt + 1u);
+    line.thick = 0.35f + 0.65f * wpe__beam_hash(slot, p->seed, salt + 2u);
+    line.solid = 0.45f + 0.55f * wpe__beam_hash(slot, p->seed, salt + 3u);
+    return line;
+}
+
+static void wpe__speed_lines_pass(const WPE_PostContext* c, const void* params_ptr, uint32_t pass,
+                                  uint32_t row_begin, uint32_t row_end) {
+    (void)pass;
+    const WPE_SpeedLinesParams* p = params_ptr;
+    const float w = (float)c->width, h = (float)c->height;
+    const float cx = p->center_x * w, cy = p->center_y * h;
+    const float left = p->left * w, right = p->right * w, top = p->top * h, bottom = p->bottom * h;
+    const float half_w = 0.5f * (right - left), half_h = 0.5f * (bottom - top);
+    const float strength = wpe__clamp01(p->strength);
+    const size_t row_bytes = (size_t)c->width * sizeof(WPE_Color);
+    if (!(strength > 0.0f) || !(half_w > 0.0f) || !(half_h > 0.0f)) {
+        memcpy(c->dst + (size_t)row_begin * c->width, c->src + (size_t)row_begin * c->width,
+               row_bytes * (row_end - row_begin));
+        return;
+    }
+    const uint32_t slots = p->lines < 4u                           ? 4u
+                           : p->lines > WPE_POSTFX_MAX_SPEED_LINES ? WPE_POSTFX_MAX_SPEED_LINES
+                                                                   : p->lines;
+    const float far_x = fmaxf(fabsf(left - cx), fabsf(right - cx)) / half_w;
+    const float far_y = fmaxf(fabsf(top - cy), fabsf(bottom - cy)) / half_h;
+    const float farthest = fmaxf(sqrtf(far_x * far_x + far_y * far_y), p->clear);
+    wpe__SpeedLine lines[WPE_POSTFX_MAX_SPEED_LINES];
+    for (uint32_t k = 0; k < slots; ++k)
+        lines[k] = wpe__speed_line(p, k, farthest);
+    const float color[3] = {wpe__clamp01(p->color_r), wpe__clamp01(p->color_g), wpe__clamp01(p->color_b)};
+    for (uint32_t y = row_begin; y < row_end; ++y) {
+        const size_t row = (size_t)y * c->width;
+        memcpy(c->dst + row, c->src + row, row_bytes);
+        const float fy = (float)y + 0.5f;
+        if (fy < top || fy >= bottom) continue;
+        for (uint32_t x = 0; x < c->width; ++x) {
+            const float fx = (float)x + 0.5f;
+            if (fx < left || fx >= right) continue;
+            const float dx = fx - cx, dy = fy - cy;
+            const float ex = dx / half_w, ey = dy / half_h;
+            const float q2 = ex * ex + ey * ey;
+            if (q2 <= p->clear * p->clear) continue;
+            const float q = sqrtf(q2);
+            float turn = atan2f(dy, dx) / 6.2831853f;
+            turn -= floorf(turn);
+            const float at = turn * (float)slots;
+            const uint32_t slot = (uint32_t)at % slots;
+            const wpe__SpeedLine* line = &lines[slot];
+            if (q <= line->inner || q >= line->outer) continue;
+            /* A wedge: a point at the inner end, full thickness at the outer one, cut off slanting there. */
+            const float along = (q - line->inner) / (line->outer - line->inner);
+            const float pixels = 6.2831853f * sqrtf(dx * dx + dy * dy) / (float)slots; /* across the slot */
+            const float off = fabsf(at - floorf(at) - line->across) * pixels;
+            const float taper = along < 0.92f ? along / 0.92f : (1.0f - along) / 0.08f;
+            const float half = 0.5f * fmaxf(p->width_pixels, 0.0f) * line->thick * taper;
+            /* Crisp: solid inside, one pixel of antialiasing (thinner than a pixel, it fades). */
+            const float cover = fminf(wpe__clamp01(half + 0.5f - off), wpe__clamp01(2.0f * half));
+            if (!(cover > 0.0f)) continue;
+            const float mix =
+                strength * line->solid * cover * wpe__clamp01((q - p->clear) / WPE__SPEED_LINES_FADE);
+            const WPE_Color s = c->src[row + x];
+            uint32_t out = s & 0xFF000000u;
+            for (int k = 0; k < 3; ++k) {
+                const float base = (float)((s >> (16 - 8 * k)) & 0xFFu) / 255.0f;
+                out |= (uint32_t)lroundf(wpe__clamp01(base + (color[k] - base) * mix) * 255.0f)
+                       << (16 - 8 * k);
+            }
+            c->dst[row + x] = out;
+        }
+    }
+}
+
+WPE_PostEffect wpe_postfx_speed_lines(const WPE_SpeedLinesParams* params) {
+    return (WPE_PostEffect){.name = "speed_lines",
+                            .pass = wpe__speed_lines_pass,
+                            .pass_count = 1,
+                            .params = params ? params : &wpe__speed_lines_defaults,
+                            .enabled = true};
+}
+
 void wpe_postfx_advance(WPE_PostFxConfig* configs, uint32_t count, float dt) {
     if (!configs || !(dt > 0.0f)) return;
     for (uint32_t i = 0; i < count; ++i) {
@@ -1847,15 +1969,19 @@ void wpe_postfx_advance(WPE_PostFxConfig* configs, uint32_t count, float dt) {
             configs[i].heat_haze.time = fmodf(configs[i].heat_haze.time + dt, WPE__HAZE_PERIOD);
         else if (configs[i].kind == WPE_POSTFX_SUN_RAYS)
             configs[i].sun_rays.time = fmodf(configs[i].sun_rays.time + dt, WPE__SUN_RAYS_PERIOD);
+        else if (configs[i].kind == WPE_POSTFX_SPEED_LINES) /* (by its speed, so changing it never jumps) */
+            configs[i].speed_lines.phase = fmodf(
+                configs[i].speed_lines.phase + dt * configs[i].speed_lines.speed, WPE__SPEED_LINES_PERIOD);
     }
 }
 
 /* ---- Configured effects ----------------------------------------------------------------------------- */
 
 static const char* const wpe__kind_names[] = {
-    "ssao",      "chromatic_aberration", "ps1",       "vignette", "color_adjust", "depth_of_field",
-    "shockwave", "radial_blur",          "grayscale", "cracks",   "shatter",      "black_hole",
-    "acrylic",   "underwater",           "heat_haze", "sun_rays", "lens_flare",   "bloom"};
+    "ssao",       "chromatic_aberration", "ps1",       "vignette", "color_adjust", "depth_of_field",
+    "shockwave",  "radial_blur",          "grayscale", "cracks",   "shatter",      "black_hole",
+    "acrylic",    "underwater",           "heat_haze", "sun_rays", "lens_flare",   "bloom",
+    "speed_lines"};
 static_assert(sizeof wpe__kind_names / sizeof wpe__kind_names[0] == WPE_POSTFX_KIND_COUNT,
               "a name for every effect kind");
 
@@ -1987,6 +2113,23 @@ static const WPE_PostFxParam wpe__lens_flare_params[] = {
     {"wash", offsetof(WPE_PostFxConfig, lens_flare.wash), 0, 1, false},
     {"occlusion", offsetof(WPE_PostFxConfig, lens_flare.occlusion), 0, 1, false},
     {"sun_radius", offsetof(WPE_PostFxConfig, lens_flare.sun_radius), 0, 1, false}};
+static const WPE_PostFxParam wpe__speed_lines_params[] = {
+    {"center_x", offsetof(WPE_PostFxConfig, speed_lines.center_x), -1, 2, false},
+    {"center_y", offsetof(WPE_PostFxConfig, speed_lines.center_y), -1, 2, false},
+    {"strength", offsetof(WPE_PostFxConfig, speed_lines.strength), 0, 1, false},
+    {"color_r", offsetof(WPE_PostFxConfig, speed_lines.color_r), 0, 1, false},
+    {"color_g", offsetof(WPE_PostFxConfig, speed_lines.color_g), 0, 1, false},
+    {"color_b", offsetof(WPE_PostFxConfig, speed_lines.color_b), 0, 1, false},
+    {"lines", offsetof(WPE_PostFxConfig, speed_lines.lines), 4, WPE_POSTFX_MAX_SPEED_LINES, true},
+    {"clear", offsetof(WPE_PostFxConfig, speed_lines.clear), 0, 4, false},
+    {"length", offsetof(WPE_PostFxConfig, speed_lines.length), 0.01, 4, false},
+    {"width_pixels", offsetof(WPE_PostFxConfig, speed_lines.width_pixels), 0, 64, false},
+    {"speed", offsetof(WPE_PostFxConfig, speed_lines.speed), 0, 60, false},
+    {"seed", offsetof(WPE_PostFxConfig, speed_lines.seed), 0, 1e6, true},
+    {"left", offsetof(WPE_PostFxConfig, speed_lines.left), 0, 1, false},
+    {"top", offsetof(WPE_PostFxConfig, speed_lines.top), 0, 1, false},
+    {"right", offsetof(WPE_PostFxConfig, speed_lines.right), 0, 1, false},
+    {"bottom", offsetof(WPE_PostFxConfig, speed_lines.bottom), 0, 1, false}};
 static const WPE_PostFxParam wpe__grayscale_params[] = {
     {"strength", offsetof(WPE_PostFxConfig, grayscale.strength), 0, 1, false},
     {"tint_r", offsetof(WPE_PostFxConfig, grayscale.tint_r), 0, 2, false},
@@ -2056,6 +2199,7 @@ static const struct {
     WPE__TABLE(wpe__acrylic_params),      WPE__TABLE(wpe__underwater_params),
     WPE__TABLE(wpe__heat_haze_params),    WPE__TABLE(wpe__sun_rays_params),
     WPE__TABLE(wpe__lens_flare_params),   WPE__TABLE(wpe__bloom_params),
+    WPE__TABLE(wpe__speed_lines_params),
 #undef WPE__TABLE
 };
 
@@ -2128,7 +2272,8 @@ WPE_PostFxConfig wpe_postfx_config_default(WPE_PostFxKind kind) {
                               .heat_haze = wpe__heat_haze_defaults,
                               .sun_rays = wpe__sun_rays_defaults,
                               .lens_flare = wpe__lens_flare_defaults,
-                              .bloom = wpe__bloom_defaults};
+                              .bloom = wpe__bloom_defaults,
+                              .speed_lines = wpe__speed_lines_defaults};
 }
 
 WPE_PostEffect wpe_postfx_from_config(const WPE_PostFxConfig* c) {
@@ -2187,6 +2332,9 @@ WPE_PostEffect wpe_postfx_from_config(const WPE_PostFxConfig* c) {
         break;
     case WPE_POSTFX_BLOOM:
         effect = wpe_postfx_bloom(&c->bloom);
+        break;
+    case WPE_POSTFX_SPEED_LINES:
+        effect = wpe_postfx_speed_lines(&c->speed_lines);
         break;
     }
     effect.enabled = c->enabled;

@@ -412,6 +412,34 @@ typedef struct WPE_BloomParams {
 /** @return The bloom effect (the defaults when `params` is NULL). @thread_safety Any thread */
 WPE_PostEffect wpe_postfx_bloom(const WPE_BloomParams* params);
 
+/* Speed lines, as comics and anime draw them: crisp streaks around the screen's edges rushing out from a
+ * point (a car in a slipstream, a dash), leaving the middle clear. Each streak is a thin wedge pointing at
+ * the center, with its own angle, length and strength, new ones every time it has passed. They are laid over
+ * the image in their color (white by day; black works too). The effect can be kept to a part of the screen
+ * (one view of a split screen); positions are fractions of the whole screen, `clear` and `length` are
+ * measured so that 1 is from the center to the middle of the area's sides (an ellipse as wide as the area).
+ */
+#define WPE_POSTFX_MAX_SPEED_LINES 256u
+typedef struct WPE_SpeedLinesParams {
+    float center_x, center_y;
+    float strength;                  /* 0..1: how solid the lines are (0: none). */
+    float color_r, color_g, color_b; /* The lines' color (0..1). */
+    uint32_t lines;                  /* Slots around the full circle, 4..256, each with one line. */
+    float clear;                     /* How far around the center stays clear. */
+    float length;                    /* How long the lines are (each: half to all of it). */
+    float width_pixels;              /* How thick the thickest lines are at their outer end. */
+    float speed;   /* How many times per second each line rushes past (0: they stand still). */
+    uint32_t seed; /* Picks the lines. */
+    float left, top, right, bottom; /* The part of the screen they are drawn in (fractions). */
+    float phase; /* Not a parameter: passes so far, advanced by wpe_postfx_advance() (wraps). */
+} WPE_SpeedLinesParams;
+
+/** @return The speed lines effect (the defaults when `params` is NULL). @thread_safety Any thread */
+WPE_PostEffect wpe_postfx_speed_lines(const WPE_SpeedLinesParams* params);
+
+/** @return The speed lines' default parameters. @thread_safety Any thread */
+WPE_SpeedLinesParams wpe_speed_lines_default(void);
+
 /* ---- Configured effects (scene files, scripts) ---------------------------------------------------- */
 
 #define WPE_POSTFX_MAX_EFFECTS 8u /* Effects a scene can have. */
@@ -436,8 +464,9 @@ typedef enum WPE_PostFxKind {
     WPE_POSTFX_SUN_RAYS,
     WPE_POSTFX_LENS_FLARE,
     WPE_POSTFX_BLOOM,
+    WPE_POSTFX_SPEED_LINES,
 } WPE_PostFxKind;
-#define WPE_POSTFX_KIND_COUNT 18u
+#define WPE_POSTFX_KIND_COUNT 19u
 
 /** One configured built-in effect; only the parameters matching `kind` are used. */
 typedef struct WPE_PostFxConfig {
@@ -461,6 +490,7 @@ typedef struct WPE_PostFxConfig {
     WPE_SunRaysParams sun_rays;
     WPE_LensFlareParams lens_flare;
     WPE_BloomParams bloom;
+    WPE_SpeedLinesParams speed_lines;
     uint32_t skip_layers; /* WPE_PostEffect::skip_layers (0..255), a parameter every kind has. */
     uint32_t script_id;   /* Scripts' handle for it (wpe.add_postfx), given when they first see it; 0 = none
                              yet. Not saved. */
@@ -476,8 +506,7 @@ typedef struct WPE_PostFxParam {
 } WPE_PostFxParam;
 
 /** Moves the clocks of animated configured effects (the underwater wobble and waves, the heat haze, the
- * sun rays' shimmer) on by
- * `dt` seconds.
+ * sun rays' shimmer, the speed lines' rush) on by `dt` seconds.
  * @thread_safety Thread owning the configs */
 void wpe_postfx_advance(WPE_PostFxConfig* configs, uint32_t count, float dt);
 

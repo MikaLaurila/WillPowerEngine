@@ -351,6 +351,10 @@ function Tour:on_start()
 	wpe.set_postfx(bloom, { skip_layers = 300 }) -- clamped (bits for layers 0..7)
 	assert(the(bloom).skip_layers == 255)
 	wpe.remove_postfx(bloom)
+	-- Speed lines: streaks rushing out from a point round the screen's edges.
+	local rush = wpe.add_postfx({ effect = "speed_lines", strength = 0.8, lines = 60, center_y = 0.4 })
+	assert(near(the(rush).strength, 0.8) and the(rush).lines == 60 and the(rush).right == 1)
+	wpe.remove_postfx(rush)
 	-- Trails: a ribbon between two moving entities through where they were lately.
 	local trail_base, trail_tip = wpe.spawn("tour trail base"), wpe.spawn("tour trail tip")
 	wpe.set_position(trail_tip, vector.create(0, 1, 0))

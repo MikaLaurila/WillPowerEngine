@@ -10,6 +10,9 @@ All notable changes to WillPowerEngine are recorded here. Backward-incompatible 
   longer visit triggers.
 
 ### Added
+- Speed lines: a `speed_lines` post effect draws crisp anime streaks rushing out from a point round the screen's
+  edges, the middle left clear (`strength`, color, `lines`, `clear`, `length`, `width_pixels`, `speed`, `seed`),
+  over the whole screen or one part of it (`left`, `top`, `right`, `bottom`: a view of a split screen).
 - Ropes (`WPE_Rope`, `WPE_COMP_ROPE` 35, scene key `rope`, `wpe.set/get/reset/remove_rope`): a rope, chain
   or lock of hair hanging from an entity, swinging under gravity and the scene's wind (verlet points in
   fixed 1/120 s steps, so frame rates don't change it). Tie its other end to a `target`, or let it `carry`

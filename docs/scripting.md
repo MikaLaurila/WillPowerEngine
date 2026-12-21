@@ -645,6 +645,8 @@ A `black_hole` (`center_x`, `center_y`, `radius`, `reach`, `pull_pixels`, `swirl
 
 `lens_flare` ([scenes.md](scenes.md)) needs nothing from scripts: it follows the scene's sun by itself; fade its `strength` for a cutscene, or set `follow_sun` to 0 and move `center_x`, `center_y` for another bright light. `sun_rays` ([scenes.md](scenes.md): beams fanning out from `center_x`, `center_y`, their `strength`, color, `length`, `beams`, `angle`, `shimmer`, `glow`, `occlusion`) is for a sunrise, a holy light or a divine strike: put its point where the light comes from (`wpe.world_to_screen`, divided by the screen's size; it may lie off the screen), raise `strength` over a moment and turn `angle` slowly so the beams sweep. With `occlusion` (and `occlusion_distance` a bit beyond the player), the player stands as a silhouette casting shafts.
 
+`speed_lines` ([scenes.md](scenes.md)) draws anime streaks rushing out from `center_x`, `center_y` round the screen's edges: add it once with `strength = 0` and raise the strength with the speed, in a slipstream or for the length of a dash (`speed` may change at any time, the lines never jump). Aim the center where the motion goes (`wpe.world_to_screen`, divided by the screen's size), put the hero on a post layer in `skip_layers` to keep them in front of the lines, and in split screen add one per view, kept to it with `top` and `bottom`.
+
 Two effects are made for scripts to animate: `shockwave` (a ring warping the image outward from `center_x`, `center_y` (fractions of the screen), at `radius` (fractions of its height), `width` thick, pushing `strength_pixels`) and `radial_blur` (smearing toward `center_x`, `center_y` by `strength`, 0..1). A hit that ripples out from the player:
 
 ```lua

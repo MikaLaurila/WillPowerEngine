@@ -265,6 +265,81 @@ static void test_environment_heat_haze(void) {
     wpe_renderer_destroy(r);
 }
 
+/* ---- Speed lines -------------------------------------------------------------------------------------- */
+
+static void test_environment_speed_lines(void) {
+    /* Streaks over a black frame around the edges: the middle stays clear, both sides get some, the lines are
+     * wedges (thicker further out), and nothing is drawn outside the part of the screen they are kept to. */
+    enum { W = 128, H = 72 };
+    WPE_Renderer* r = NULL;
+    WPE_TEST_ASSERT_OK(wpe_renderer_create(&(WPE_RendererDesc){.width = W, .height = H}, &r));
+    WPE_PostChain* chain = NULL;
+    WPE_TEST_ASSERT_OK(wpe_postfx_create(&chain));
+    const WPE_PostCamera camera = {.near_z = 0.1f, .far_z = 100.0f};
+    const WPE_Color black = wpe_color_rgba8(0, 0, 0, 255);
+    const WPE_ClearDesc clear = {.clear_color = true, .color = black, .clear_depth = true, .depth = 1};
+    WPE_PostFxConfig config = wpe_postfx_config_default(WPE_POSTFX_SPEED_LINES);
+    WPE_TEST_ASSERT_EQ_STR("speed_lines", wpe_postfx_kind_name(config.kind));
+    config.speed_lines.strength = 1.0f;
+    static WPE_Color first[W * H];
+    /* 0: whole screen, 1: the same moment again, 2: later, 3: only the bottom half, 4: strength 0. */
+    for (int run = 0; run < 5; ++run) {
+        if (run == 2) {
+            wpe_postfx_advance(&config, 1, 0.1f);
+            WPE_TEST_ASSERT_NEAR(0.3, config.speed_lines.phase, 1e-5); /* (3 passes a second) */
+        }
+        if (run == 3) {
+            config.speed_lines.top = 0.5f;
+            config.speed_lines.center_y = 0.75f;
+        }
+        if (run == 4) config.speed_lines.strength = 0.0f;
+        const WPE_PostEffect effect = wpe_postfx_from_config(&config);
+        WPE_TEST_ASSERT_OK(wpe_renderer_begin_frame(r, &clear));
+        WPE_TEST_ASSERT_OK(wpe_renderer_end_frame(r));
+        WPE_TEST_ASSERT_OK(wpe_postfx_apply(chain, r, &effect, 1, &camera));
+        const WPE_Color* color = wpe_renderer_framebuffer(r)->color;
+        uint32_t left = 0, right = 0, inside = 0, upper = 0, changed = 0;
+        for (uint32_t y = 0; y < H; ++y) {
+            for (uint32_t x = 0; x < W; ++x) {
+                const bool lit = color[y * W + x] != black;
+                const float ex = ((float)x + 0.5f - W * 0.5f) / (W * 0.5f);
+                const float ey = ((float)y + 0.5f - H * 0.5f) / (H * 0.5f);
+                if (lit && ex * ex + ey * ey < 0.6f * 0.6f) ++inside;
+                if (lit && x < W / 2) ++left;
+                if (lit && x >= W / 2) ++right;
+                if (lit && y < H / 2) ++upper;
+                if (run > 0 && color[y * W + x] != first[y * W + x]) ++changed;
+                if (run == 0) first[y * W + x] = color[y * W + x];
+            }
+        }
+        if (run < 3) {
+            WPE_TEST_ASSERT_EQ_UINT(0, inside);
+            WPE_TEST_ASSERT_MSG(left > 60 && right > 60 && left + right < W * H / 3, "%u left, %u right",
+                                left, right);
+        }
+        if (run == 1) WPE_TEST_ASSERT_EQ_UINT(0, changed);
+        if (run == 2) WPE_TEST_ASSERT(changed > 100);
+        if (run == 3) WPE_TEST_ASSERT(upper == 0 && left > 20 && right > 20);
+        if (run == 4) WPE_TEST_ASSERT_EQ_UINT(0, left + right);
+    }
+
+    /* Its clock wraps at a whole number of passes, and any setting is safe. */
+    config.speed_lines.phase = 4095.9f;
+    wpe_postfx_advance(&config, 1, 0.1f);
+    WPE_TEST_ASSERT(config.speed_lines.phase >= 0.0f && config.speed_lines.phase < 1.0f);
+    uint32_t count = 0;
+    const WPE_PostFxParam* params = wpe_postfx_params(WPE_POSTFX_SPEED_LINES, &count);
+    WPE_TEST_ASSERT_EQ_UINT(16, count);
+    for (int high = 0; high < 2; ++high) {
+        for (uint32_t k = 0; k < count; ++k)
+            wpe_postfx_param_set(&config, &params[k], high ? params[k].max : params[k].min);
+        const WPE_PostEffect effect = wpe_postfx_from_config(&config);
+        WPE_TEST_ASSERT_OK(wpe_postfx_apply(chain, r, &effect, 1, &camera));
+    }
+    wpe_postfx_destroy(chain);
+    wpe_renderer_destroy(r);
+}
+
 /* ---- Sun rays ----------------------------------------------------------------------------------------- */
 
 static uint32_t wpe__red(WPE_Color c) {
@@ -592,5 +667,6 @@ static void test_environment_zones_blend(void) {
 
 WPE_TEST_MAIN(WPE_TEST_CASE(test_environment_lut_reading), WPE_TEST_CASE(test_environment_grade_mix),
               WPE_TEST_CASE(test_environment_grader), WPE_TEST_CASE(test_environment_heat_haze),
-              WPE_TEST_CASE(test_environment_sun_rays), WPE_TEST_CASE(test_environment_lens_flare),
-              WPE_TEST_CASE(test_environment_zone_weight), WPE_TEST_CASE(test_environment_zones_blend))
+              WPE_TEST_CASE(test_environment_speed_lines), WPE_TEST_CASE(test_environment_sun_rays),
+              WPE_TEST_CASE(test_environment_lens_flare), WPE_TEST_CASE(test_environment_zone_weight),
+              WPE_TEST_CASE(test_environment_zones_blend))
