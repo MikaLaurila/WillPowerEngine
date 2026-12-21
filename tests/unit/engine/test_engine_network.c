@@ -682,6 +682,17 @@ static void test_engine_network_scripts_play_together(void) {
         "joined 0 hosting; player 1 Alice; thanks 42 from 1; player 2 Bob; thanks 42 from 2; pos 5 from 1");
     expect_log(e[2], "joined 2 joined; player 0 Mika; player 1 Alice; welcome from 0; psst secret from 1");
 
+    /* The host closes the door: the list says so, and only the host can. */
+    run_luau(e[0], "assert(wpe.net_set_accepting(false))");
+    run_luau(e[1], "assert(not wpe.net_set_accepting(true))");
+    for (int f = 0; f < 60; ++f) {
+        run_luau(e[1], "wpe.net_find_games()"); /* (Looking: the list fills over the next frames.) */
+        play(hub, e, 3, 1);
+    }
+    run_luau(e[1], "local game = wpe.net_find_games()[1]\nassert(game and not game.accepting)\n"
+                   "wpe.net_stop_finding()");
+    run_luau(e[0], "assert(wpe.net_set_accepting(true))");
+
     /* The host kicks Bob, then leaves. */
     run_luau(e[0], "assert(wpe.net_kick(2))");
     play(hub, e, 3, 5);

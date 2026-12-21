@@ -322,6 +322,14 @@ static int wpe__api_net_kick(lua_State* L) {
     return 1;
 }
 
+static int wpe__api_net_set_accepting(lua_State* L) {
+    const WPE_ScriptNet* net =
+        wpe__net(L, wpe__script_host_from(L)->app.net.set_accepting != NULL, "net_set_accepting");
+    luaL_checktype(L, 1, LUA_TBOOLEAN);
+    lua_pushboolean(L, net->set_accepting(wpe__net_user(L), lua_toboolean(L, 1) != 0));
+    return 1;
+}
+
 static int wpe__api_net_find_games(lua_State* L) {
     const WPE_ScriptNet* net =
         wpe__net(L, wpe__script_host_from(L)->app.net.find_games != NULL, "net_find_games");
@@ -367,6 +375,7 @@ static const luaL_Reg wpe__net_api[] = {
     {"net_owner", wpe__api_net_owner},
     {"net_set_owner", wpe__api_net_set_owner},
     {"net_kick", wpe__api_net_kick},
+    {"net_set_accepting", wpe__api_net_set_accepting},
     {"net_find_games", wpe__api_net_find_games},
     {"net_stop_finding", wpe__api_net_stop_finding},
     {NULL, NULL},

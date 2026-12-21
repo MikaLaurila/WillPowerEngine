@@ -595,6 +595,7 @@ Hosting, joining and talking to other players (the whole picture is in [networki
 | `wpe.net_owner(entity) -> id?` | The owner of a networked entity (scene key `net`), or nil for one that isn't. |
 | `wpe.net_set_owner(entity, player)` | Host: gives a networked entity to a player in the game, who simulates it from then on (raises for a non-networked entity, on a player, or for a player who isn't there). |
 | `wpe.net_kick(player) -> kicked` | Host: removes a player, whose game ends with `"kicked"`. |
+| `wpe.net_set_accepting(on) -> set` | Host: whether new players may join (they may until this says otherwise): turn it off when a race starts and on again in the lobby. Players already in the game stay; one refused gets `"not accepting players"`, and the LAN list shows the game with `accepting` false. False when not hosting. |
 | `wpe.net_find_games() -> {{address, name, host, players, max_players, accepting}, ...}` | Games of this project hosted on the local network. The first call starts looking; the list fills within a second and keeps itself up to date while you call it each frame. Pass `address` to `wpe.net_join`. |
 | `wpe.net_stop_finding()` | Stops looking for LAN games. |
 

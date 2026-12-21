@@ -140,6 +140,8 @@ typedef struct WPE_ScriptNet {
     bool (*owner)(void* user_data, WPE_Entity entity, uint32_t* out_player);
     WPE_Result (*set_owner)(void* user_data, WPE_Entity entity, uint32_t player);
     WPE_Result (*kick)(void* user_data, uint32_t player);
+    /* Whether new players may join; false when not the host. */
+    bool (*set_accepting)(void* user_data, bool accepting);
     /* Games found on the LAN (looking starts at the first call). */
     uint32_t (*find_games)(void* user_data, WPE_ScriptNetGame* out, uint32_t capacity);
     void (*stop_finding)(void* user_data);

@@ -1385,6 +1385,13 @@ static WPE_Result wpe__net_kick(void* user_data, uint32_t player) {
     return wpe_session_kick(engine->session, player, WPE_SESSION_REASON_GAME);
 }
 
+static bool wpe__net_set_accepting(void* user_data, bool accepting) {
+    WPE_Engine* engine = user_data;
+    if (!wpe_session_is_host(engine->session)) return false;
+    wpe_session_set_accepting(engine->session, accepting);
+    return true;
+}
+
 static uint32_t wpe__net_find_games(void* user_data, WPE_ScriptNetGame* out, uint32_t capacity) {
     WPE_Engine* engine = user_data;
     if (!engine->browser) {
@@ -1427,6 +1434,7 @@ static void wpe__fill_net_services(WPE_ScriptNet* net) {
                            .owner = wpe__net_owner,
                            .set_owner = wpe__net_set_owner,
                            .kick = wpe__net_kick,
+                           .set_accepting = wpe__net_set_accepting,
                            .find_games = wpe__net_find_games,
                            .stop_finding = wpe__net_stop_finding};
 }

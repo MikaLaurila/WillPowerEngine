@@ -895,6 +895,8 @@ function Tour:on_start()
 	assert(wpe.net_is_local(e) and wpe.net_owner(e) == nil)
 	assert(not pcall(wpe.net_set_owner, e, 1)) -- not networked
 	assert(wpe.net_kick(1) == false)
+	assert(wpe.net_set_accepting(false) == false) -- not hosting
+	assert(not pcall(wpe.net_set_accepting)) -- a boolean
 	wpe.net_leave() -- not in a game: nothing happens
 	wpe.net_stop_finding()
 

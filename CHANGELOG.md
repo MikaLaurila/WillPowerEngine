@@ -10,6 +10,8 @@ All notable changes to WillPowerEngine are recorded here. Backward-incompatible 
   longer visit triggers.
 
 ### Added
+- `wpe.net_set_accepting(on)`: a host closes its game to new players (a race under way) and opens it again; the
+  LAN list shows it (`accepting`), and one refused gets "not accepting players".
 - Speed lines: a `speed_lines` post effect draws crisp anime streaks rushing out from a point round the screen's
   edges, the middle left clear (`strength`, color, `lines`, `clear`, `length`, `width_pixels`, `speed`, `seed`),
   over the whole screen or one part of it (`left`, `top`, `right`, `bottom`: a view of a split screen).
