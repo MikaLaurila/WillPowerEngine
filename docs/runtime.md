@@ -243,6 +243,6 @@ Export validates the project first: `project.json` must parse, and the start sce
 | `--runtime <path>` | The runtime to package (default: `wpe_runtime` next to `wpe_export`). |
 | `--level <1-19>` | zstd compression level. |
 
-The exported executable runs on the platform the runtime was built for, so export on Windows for Windows and on Linux for Linux. The summary names that platform, and a `.exe` name for a Linux game (or a Windows game without one) gets a warning. The output must lie outside the project directory, which would otherwise pack itself. The exported game still accepts the runtime's options, which is how the export test plays one headless.
+The exported executable runs on the platform the runtime was built for, so give `--runtime` a Windows runtime to export a Windows game on Linux (and the other way round). CI keeps the tested one of every push: `gh run download <run-id> -n wpe_runtime-windows -D <dir>`, then `wpe_export my_game dist/my_game.exe --runtime <dir>/wpe_runtime.exe`; use the run of the commit your own tools were built from. The summary names that platform, and a `.exe` name for a Linux game (or a Windows game without one) gets a warning. The output must lie outside the project directory, which would otherwise pack itself. The exported game still accepts the runtime's options, which is how the export test plays one headless.
 
 From C, `wpe_export_game()` (`engine/export.h`) does the same. The archive layout is described in [assets.md](assets.md#embedded-archives).

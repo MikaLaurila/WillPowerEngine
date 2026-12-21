@@ -70,6 +70,14 @@ jobs:
         run: set -o pipefail; cmake --build build 2>&1 | tee build.log
       - name: Test
         run: set -o pipefail; ctest --test-dir build --output-on-failure 2>&1 | tee test.log
+      # The tested runtime, for exporting Windows games on Linux (docs/runtime.md, "Exporting a game").
+      - name: Keep the runtime
+        if: matrix.build_type == 'Release'
+        uses: actions/upload-artifact@v4
+        with:
+          name: wpe_runtime-windows
+          path: build/bin/wpe_runtime.exe
+          if-no-files-found: error
       - name: Report errors
         if: failure()
         run: |
