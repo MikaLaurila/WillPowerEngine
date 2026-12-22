@@ -10,6 +10,10 @@ All notable changes to WillPowerEngine are recorded here. Backward-incompatible 
   longer visit triggers.
 
 ### Added
+- Holograms (mesh keys `hologram`, `hologram_color`, `hologram_lines`, `hologram_flicker`, `hologram_glitch`;
+  `wpe.set/get_hologram`): a mesh turns into a see-through projection in the tones of one color, brightest at
+  its outline, with scanlines, a drifting band of light, a flicker and slices that jump sideways now and then.
+  Tween the amount to beam something in.
 - Glitch: a `glitch` post effect breaks the picture up like a bad video signal, several new pictures a second:
   strips slide sideways (`shift_pixels`, `strip_pixels`), `blocks` show another part of it, red and blue come
   apart (`split_pixels`), now and then it tears (`tear`), whole for moments between (`calm`, `rate`, `seed`),

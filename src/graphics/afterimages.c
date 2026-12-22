@@ -93,13 +93,13 @@ static WPE_Result wpe__leave_image(const WPE_Ecs* ecs, WPE_Entity root, WPE_Afte
         *copy = (WPE_AfterimageMesh){.look = *mesh, .world = wpe_mat4_identity()};
         wpe_asset_retain(a->assets, mesh->model_asset);
         /* The shape and texture only: a flat, tinted ghost.
-         * NOTE(limitation): cuts, dissolves, coats, wind and waves are not in the image. */
+         * NOTE(limitation): cuts, dissolves, coats, holograms, wind and waves are not in the image. */
         WPE_MeshRenderer* look = &copy->look;
         look->joints = NULL;
         look->joint_count = 0;
         look->unlit = true;
         look->cast_shadows = look->receive_shadows = false;
-        look->dissolve = look->coat = look->wind = look->snow = look->reflection = 0.0f;
+        look->dissolve = look->coat = look->hologram = look->wind = look->snow = look->reflection = 0.0f;
         look->cap_color = wpe_vec4(0, 0, 0, 0);
         memset(look->clip_normal, 0, sizeof look->clip_normal);
         if (wpe__mesh_skinned(mesh)) {

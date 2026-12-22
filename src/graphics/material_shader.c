@@ -15,6 +15,7 @@ enum {
     WPE__V_SUN_NDL = 14,            /* 1: per-vertex sun diffuse term (unshadowed) */
     WPE__V_SUN_SPEC = 15,           /* 1: per-vertex sun specular term (unshadowed) */
     WPE__V_SHADOW = 16,             /* 3: shadow map (u, v, depth) */
+    WPE__V_RIM = WPE__V_SHADOW,     /* 1: how near its outline a hologram is (it takes no shadow) */
     WPE__V_DISTANCE = 19,           /* 1: view distance (fog) */
     WPE__V_SUN_TS = 20,             /* 3: sun direction in tangent space (normal-mapped only) */
     WPE__V_HALF_TS = 23,            /* 3: sun half vector in tangent space (normal-mapped only) */
@@ -332,6 +333,49 @@ static bool wpe__reflecting(const WPE_MaterialUniforms* u) {
            !wpe__normal_mapped(u);
 }
 
+/* ---- Hologram --------------------------------------------------------------------------------------- */
+
+#define WPE__HOLOGRAM_STEPS 12.0f /* Glitches and flickers per second. */
+#define WPE__HOLOGRAM_SLICE 0.14f /* Meters a slice is tall. */
+
+float wpe_hologram_jump(float world_y, float time) {
+    const int32_t step = (int32_t)floorf(time * WPE__HOLOGRAM_STEPS);
+    if (wpe__lattice(step, 0, 71) > 0.3f) return 0.0f; /* Whole most of the time. */
+    const int32_t slice = (int32_t)floorf(fmodf(world_y / WPE__HOLOGRAM_SLICE, 1048576.0f));
+    if (wpe__lattice(step, slice, 72) > 0.35f) return 0.0f;
+    return 2.0f * wpe__lattice(step, slice, 73) - 1.0f;
+}
+
+/* Turns a shaded pixel into the projection's by the hologram's amount: its light in the hologram's color. */
+static void wpe__project(const WPE_MaterialUniforms* u, const WPE_FragmentInput* in, WPE_Vec3* color,
+                         float* alpha, float* glow) {
+    const float* v = in->varyings;
+    const float amount = fminf(u->hologram, 1.0f);
+    const float rim = fminf(fmaxf(v[WPE__V_RIM], 0.0f), 1.0f);
+    const float light = fminf(fmaxf(0.3f * color->x + 0.59f * color->y + 0.11f * color->z, 0.0f), 1.0f);
+    float line = 1.0f;
+    if (u->hologram_lines >= 1.0f) {
+        /* Rolling down slowly, in pixels: a line never thins out or shimmers in the distance. */
+        const float at = ((float)in->y - floorf(u->hologram_time * 6.0f)) / u->hologram_lines;
+        line = at - floorf(at) < 0.5f ? 1.0f : 0.45f;
+    }
+    /* A bright band drifting up through it, every two meters. */
+    float band = 0.5f * v[WPE__V_WORLD_Y] - 0.35f * u->hologram_time;
+    band = 1.0f - 8.0f * fabsf(band - floorf(band) - 0.5f);
+    band = fmaxf(band, 0.0f);
+    const int32_t step = (int32_t)floorf(u->hologram_time * WPE__HOLOGRAM_STEPS);
+    const float power = 1.0f - fminf(u->hologram_flicker, 1.0f) * wpe__lattice(step, 0, 74);
+    const float shine = (0.35f + 0.9f * light + 0.8f * rim + 0.35f * band) * power;
+    const float solid = fminf((0.35f + 0.3f * light + 0.5f * rim + 0.2f * band) * power, 1.0f) * line;
+    for (int i = 0; i < 3; ++i) {
+        /* Over full brightness it goes toward white, as light does. */
+        const float lit = u->hologram_color.v[i] * shine + fmaxf(shine - 1.0f, 0.0f) * 0.5f;
+        color->v[i] += (fminf(lit, 1.0f) - color->v[i]) * amount;
+    }
+    *alpha += (*alpha * solid - *alpha) * amount;
+    *glow = fmaxf(*glow, fminf(u->hologram_color.w, 1.0f) * amount * fminf(shine, 1.0f) * line);
+}
+
 static void wpe__material_vs(const void* uniforms, const void* vertex, WPE_Vec4* out_position, float* out) {
     const WPE_MaterialUniforms* u = uniforms;
     const WPE_MeshVertex* v = vertex;
@@ -343,7 +387,7 @@ static void wpe__material_vs(const void* uniforms, const void* vertex, WPE_Vec4*
     WPE_Vec3 world_position = wpe_mat4_transform_point(&u->world, position);
     wpe__write_uvs(u, v, position, normal, world_position, out); /* (From where it rests, not the waves.) */
     float wave_slope_x = 0.0f, wave_slope_z = 0.0f, brightness = 1.0f;
-    if (u->water || u->wind) {
+    if (u->water || u->wind || u->hologram > 0.0f) {
         if (u->water) {
             float height;
             wpe_water_wave(&u->waves, world_position.x, world_position.z, &height, &wave_slope_x,
@@ -353,6 +397,11 @@ static void wpe__material_vs(const void* uniforms, const void* vertex, WPE_Vec4*
         if (u->wind)
             world_position =
                 wpe_vec3_add(world_position, wpe_wind_offset(&u->winds, world_position, position));
+        if (u->hologram > 0.0f)
+            world_position = wpe_vec3_add(
+                world_position,
+                wpe_vec3_scale(u->hologram_side,
+                               u->hologram_glitch * wpe_hologram_jump(world_position.y, u->hologram_time)));
         *out_position = wpe_mat4_mul_vec4(
             &u->view_projection, wpe_vec4(world_position.x, world_position.y, world_position.z, 1.0f));
     } else {
@@ -384,6 +433,11 @@ static void wpe__material_vs(const void* uniforms, const void* vertex, WPE_Vec4*
         out[WPE__V_SHADOW + 0] = s.x;
         out[WPE__V_SHADOW + 1] = s.y;
         out[WPE__V_SHADOW + 2] = s.z;
+    }
+    if (u->hologram > 0.0f) {
+        const WPE_Vec3 n = wpe_vec3_normalize(wpe_mat4_transform_dir(&u->normal_matrix, normal));
+        const float facing = fabsf(wpe_vec3_dot(n, wpe_vec3_normalize(to_camera)));
+        out[WPE__V_RIM] = (1.0f - facing) * (1.0f - facing);
     }
 
     if (u->material->workflow == WPE_MATERIAL_UNLIT || u->unlit) {
@@ -832,13 +886,14 @@ static bool wpe__material_fs(const void* uniforms, const WPE_FragmentInput* in, 
         color.v[i] += emitted;
         glow = fmaxf(glow, u->glow + emitted);
     }
+    float alpha = base.w;
+    if (u->hologram > 0.0f) wpe__project(u, in, &color, &alpha, &glow);
     if (glow > 0.0f) *in->glow = wpe__fogged_glow(u, v, glow);
 
     color = wpe_fog_apply(&u->fog, color, v[WPE__V_DISTANCE], v[WPE__V_WORLD_Y]);
     if (u->overlay.w > 0.0f)
         color = wpe_vec3_lerp(color, wpe_vec3(u->overlay.x, u->overlay.y, u->overlay.z),
                               fminf(u->overlay.w, 1.0f));
-    float alpha = base.w;
     if (u->transparency > 0.0f) alpha *= 1.0f - fminf(u->transparency, 1.0f);
 
     *out_color = wpe_vec4(color.x, color.y, color.z, alpha);

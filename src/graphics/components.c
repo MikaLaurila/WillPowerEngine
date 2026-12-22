@@ -174,7 +174,11 @@ WPE_MeshRenderer wpe_mesh_renderer_default(WPE_AssetHandle model, uint32_t mesh)
                               .coat_edge = WPE_COAT_EDGE,
                               .coat_edge_color = WPE_COAT_EDGE_COLOR,
                               .coat_scale = WPE_COAT_SCALE,
-                              .coat_space = WPE_ENTITY_NULL};
+                              .coat_space = WPE_ENTITY_NULL,
+                              .hologram_color = WPE_HOLOGRAM_COLOR,
+                              .hologram_lines = WPE_HOLOGRAM_LINES,
+                              .hologram_flicker = WPE_HOLOGRAM_FLICKER,
+                              .hologram_glitch = WPE_HOLOGRAM_GLITCH};
 }
 
 WPE_Camera wpe_camera_default(void) {

@@ -14,6 +14,7 @@
 #include "renderer/texture.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define ASSET(path) WPE_TEST_ASSETS_DIR "/" path
@@ -3170,6 +3171,113 @@ static void test_graphics_cloth_hangs_blows_and_draws(void) {
     wpe_test_assets_destroy(&t);
 }
 
+/* A hologram shows its color see-through over what is behind, dark and bright by scanlines, glows, casts no
+ * shadow, jumps sideways only at times and by its glitch at most, and at 0 leaves the mesh as it was. */
+static void test_graphics_hologram(void) {
+    uint32_t whole = 0, jumped = 0;
+    for (int step = 0; step < 600; ++step) {
+        const float time = ((float)step + 0.5f) / 12.0f;
+        bool any = false;
+        for (int slice = 0; slice < 12; ++slice) {
+            const float jump = wpe_hologram_jump(((float)slice + 0.5f) * 0.14f, time);
+            WPE_TEST_ASSERT(fabsf(jump) <= 1.0f);
+            any = any || jump != 0.0f;
+        }
+        ++*(any ? &jumped : &whole);
+    }
+    WPE_TEST_ASSERT_MSG(whole > 360 && jumped > 100, "%u whole, %u jumped", whole, jumped);
+
+    WPE_TestAssets t = wpe_test_assets_create(NULL, 0);
+    WPE_Ecs* ecs = make_world(t.assets);
+    WPE_Renderer* renderer = NULL;
+    WPE_TEST_ASSERT_OK(wpe_renderer_create(&(WPE_RendererDesc){.width = 64, .height = 48}, &renderer));
+    WPE_SceneRenderer* sr = NULL;
+    WPE_TEST_ASSERT_OK(wpe_scene_renderer_create(&sr));
+    const WPE_Entity camera = spawn_camera(ecs, wpe_vec3(0, 0, 0), wpe_quat_identity());
+    WPE_Model *cube = NULL, *wall_model = NULL;
+    const WPE_Material white = wpe_material_solid(wpe_vec4(1, 1, 1, 1), 0.0f, 1.0f);
+    const WPE_Material red = wpe_material_solid(wpe_vec4(1, 0, 0, 1), 0.0f, 1.0f);
+    WPE_TEST_ASSERT_OK(wpe_model_create_box(wpe_vec3(1, 1, 1), &white, &cube));
+    WPE_TEST_ASSERT_OK(wpe_model_create_box(wpe_vec3(40, 40, 1), &red, &wall_model));
+    const WPE_Entity box =
+        spawn_mesh(ecs, wpe_test_add_model(t.assets, "test/cube", cube), wpe_vec3(0, 0, -3));
+    const WPE_Entity wall =
+        spawn_mesh(ecs, wpe_test_add_model(t.assets, "test/wall", wall_model), wpe_vec3(0, 0, -20));
+    mesh_of(ecs, wall)->unlit = mesh_of(ecs, box)->unlit = true;
+    WPE_SceneRenderStats stats;
+    WPE_TEST_ASSERT_EQ_UINT(0xFFFFFFFFu, center_pixel(render_scene(renderer, sr, ecs, camera, &stats)));
+
+    WPE_MeshRenderer* mesh = mesh_of(ecs, box);
+    mesh->hologram = 1.0f;
+    mesh->hologram_color = wpe_vec4(0, 1, 0, 1);
+    mesh->hologram_lines = 4.0f;
+    mesh->hologram_flicker = mesh->hologram_glitch = 0.0f;
+    const WPE_Framebuffer* fb = render_scene(renderer, sr, ecs, camera, &stats);
+    uint32_t bright = 0, dim = 0;
+    for (uint32_t y = 20; y < 28; ++y) { /* (Two scanlines' worth: half the rows each.) */
+        const WPE_Color c = fb->color[y * 64 + 32];
+        const uint32_t r = (c >> 16) & 255u, g = (c >> 8) & 255u;
+        WPE_TEST_ASSERT_MSG(r > 20 && r < 230 && g > 60, "row %u: %08x", y, c); /* Both show. */
+        ++*(g > r ? &bright : &dim);
+    }
+    WPE_TEST_ASSERT_EQ_UINT(4, bright);
+    WPE_TEST_ASSERT_EQ_UINT(4, dim);
+    WPE_TEST_ASSERT(fb->glow == NULL || fb->glow[24 * 64 + 32] > 0);
+    /* Half way there is more of the white box left; at 0 all of it. */
+    mesh->hologram_lines = 0.0f;
+    const uint32_t blue_full = center_pixel(render_scene(renderer, sr, ecs, camera, &stats)) & 255u;
+    mesh->hologram = 0.5f;
+    const uint32_t blue_half = center_pixel(render_scene(renderer, sr, ecs, camera, &stats)) & 255u;
+    WPE_TEST_ASSERT_MSG(blue_half > blue_full + 30, "%u, %u", blue_half, blue_full);
+    mesh->hologram = 0.0f;
+    WPE_TEST_ASSERT_EQ_UINT(0xFFFFFFFFu, center_pixel(render_scene(renderer, sr, ecs, camera, &stats)));
+
+    /* With a glitch its corners jump sideways in some moments; without one it never moves. */
+    WPE_SceneRenderSettings settings = wpe_scene_render_settings_default();
+    uint32_t moved[2] = {0, 0};
+    static WPE_Color still[64 * 48];
+    mesh->hologram = 1.0f;
+    for (int glitch = 0; glitch < 2; ++glitch) {
+        mesh->hologram_glitch = glitch ? 0.5f : 0.0f;
+        for (int step = 0; step < 40; ++step) {
+            /* (Every two meters' band: the same picture but for the jumps.) */
+            settings.wind.time = (float)step * (1.0f / 0.35f);
+            WPE_TEST_ASSERT_OK(wpe_renderer_begin_frame(renderer, &(WPE_ClearDesc){.clear_color = true,
+                                                                                   .color = 0xFF000000u,
+                                                                                   .clear_depth = true,
+                                                                                   .depth = 1.0f}));
+            WPE_TEST_ASSERT_OK(wpe_scene_render(sr, renderer, ecs, camera, &settings, &stats));
+            WPE_TEST_ASSERT_OK(wpe_renderer_end_frame(renderer));
+            const WPE_Color* now = wpe_renderer_framebuffer(renderer)->color;
+            if (glitch == 0 && step == 0) memcpy(still, now, sizeof still);
+            uint32_t changed = 0;
+            for (uint32_t i = 0; i < 64 * 48; ++i) {
+                const int before = (int)((still[i] >> 8) & 255u), after = (int)((now[i] >> 8) & 255u);
+                changed += abs(after - before) > 40;
+            }
+            moved[glitch] += changed > 20;
+        }
+    }
+    WPE_TEST_ASSERT_MSG(moved[0] == 0 && moved[1] >= 3 && moved[1] < 30, "%u, %u", moved[0], moved[1]);
+    mesh->hologram = 0.0f;
+
+    /* No shadow from it, in a world with a shadow-casting sun. */
+    WPE_Light sun = wpe_light_default(WPE_LIGHT_DIRECTIONAL);
+    sun.cast_shadows = true;
+    const WPE_Entity sun_e = spawn_point(ecs, wpe_vec3(0, 0, 0));
+    WPE_TEST_ASSERT_OK(wpe_ecs_add_component(ecs, sun_e, WPE_COMP_LIGHT, &sun, NULL));
+    render_scene(renderer, sr, ecs, camera, &stats);
+    const uint32_t casters = stats.shadow_casters;
+    mesh_of(ecs, box)->hologram = 0.2f;
+    render_scene(renderer, sr, ecs, camera, &stats);
+    WPE_TEST_ASSERT_EQ_UINT(casters - 1, stats.shadow_casters);
+
+    wpe_scene_renderer_destroy(sr);
+    wpe_renderer_destroy(renderer);
+    wpe_ecs_destroy(ecs);
+    wpe_test_assets_destroy(&t);
+}
+
 static void step_afterimages(WPE_Ecs* ecs, WPE_Entity mover, float x, float dt) {
     WPE_Transform* t = wpe_ecs_get_component(ecs, mover, WPE_COMP_TRANSFORM);
     t->position.x = x;
@@ -4223,8 +4331,9 @@ WPE_TEST_MAIN(
     WPE_TEST_CASE(test_graphics_spring_bone_trails_and_settles),
     WPE_TEST_CASE(test_graphics_afterimages_leave_and_fade),
     WPE_TEST_CASE(test_graphics_afterimages_keep_the_pose), WPE_TEST_CASE(test_graphics_dissolve_cut),
-    WPE_TEST_CASE(test_graphics_coat_parts), WPE_TEST_CASE(test_graphics_slash_sweeps),
-    WPE_TEST_CASE(test_graphics_anim_states), WPE_TEST_CASE(test_graphics_surface_update_wraps),
+    WPE_TEST_CASE(test_graphics_coat_parts), WPE_TEST_CASE(test_graphics_hologram),
+    WPE_TEST_CASE(test_graphics_slash_sweeps), WPE_TEST_CASE(test_graphics_anim_states),
+    WPE_TEST_CASE(test_graphics_surface_update_wraps),
     WPE_TEST_CASE(test_graphics_water_wave_is_periodic_with_matching_slopes),
     WPE_TEST_CASE(test_graphics_wind_offset_bends_by_height), WPE_TEST_CASE(test_graphics_wind_sways_meshes),
     WPE_TEST_CASE(test_graphics_uv_offset_and_water_render), WPE_TEST_CASE(test_graphics_blob_shadow_amount),

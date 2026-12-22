@@ -146,6 +146,17 @@ typedef struct WPE_MeshRenderer {
     float coat_spread;
     bool coat_inward;
     WPE_Entity coat_space;
+    /* Hologram (scripts: wpe.set_hologram, to tween it): 0 (default) solid .. 1 a projection: see-through, in
+     * the tones of `hologram_color` (rgb; w how much it glows for bloom, default 0.5; default blue), brighter
+     * at its outline, with scanlines `hologram_lines` pixels apart (0 none, default 3) and a bright band
+     * drifting up it, dimming by `hologram_flicker` (0..1, default 0.15), and now and then slices of it jump
+     * up to `hologram_glitch` meters sideways (default 0.15; 0 never). Above 0 it casts and takes no shadow.
+     * Moves on the scene's wind clock (game time). */
+    float hologram;
+    WPE_Vec4 hologram_color;
+    float hologram_lines;
+    float hologram_flicker;
+    float hologram_glitch;
     /* Set by game code (scripts: wpe.set_overlay / set_transparency), not saved in scene files; zero is off.
      * overlay: a color (rgb, 0..1) laid over the shaded result by its `w` (0 none, 1 the color alone): hit
      * flashes, afterimages. transparency: 0 opaque .. 1 invisible; above 0 the mesh blends like a blended
@@ -1025,6 +1036,11 @@ WPE_Camera wpe_camera_default(void);
 #define WPE_COAT_EDGE 0.06f
 #define WPE_COAT_EDGE_COLOR wpe_vec4(0.16f, 0.15f, 0.14f, 0.0f)
 #define WPE_COAT_SCALE 0.25f
+/** A hologram's defaults (WPE_MeshRenderer.hologram_*). */
+#define WPE_HOLOGRAM_COLOR wpe_vec4(0.3f, 0.75f, 1.0f, 0.5f)
+#define WPE_HOLOGRAM_LINES 3.0f
+#define WPE_HOLOGRAM_FLICKER 0.15f
+#define WPE_HOLOGRAM_GLITCH 0.15f
 
 /** @return A white light of the given type: intensity 1, range 10, cones 20/30 degrees. @thread_safety Any
  * thread */

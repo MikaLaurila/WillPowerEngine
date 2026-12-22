@@ -234,7 +234,21 @@ typedef struct WPE_MaterialUniforms {
     WPE_Vec3 coat_from;
     float coat_spread;
     bool coat_inward;
+    /* Hologram (WPE_MeshRenderer.hologram): 0 none .. 1 a projection. `hologram_side` is the direction its
+     * slices jump along (the camera's right), `hologram_time` its clock (seconds). The vertices then go
+     * through `view_projection`, and `sun_shadow` must be NULL (its varyings carry the outline). */
+    float hologram;
+    WPE_Vec4 hologram_color;
+    float hologram_lines;
+    float hologram_flicker;
+    float hologram_glitch;
+    WPE_Vec3 hologram_side;
+    float hologram_time;
 } WPE_MaterialUniforms;
+
+/** How far (-1..1, mostly 0) the slice of a hologram at height `world_y` has jumped sideways at `time`.
+ * @thread_safety Any thread */
+float wpe_hologram_jump(float world_y, float time);
 
 /** What the coat does at a pixel (wpe_coat_at). */
 typedef enum WPE_CoatPart {

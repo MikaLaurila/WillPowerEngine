@@ -841,6 +841,72 @@ static int wpe__api_get_coat(lua_State* L) {
     return 2;
 }
 
+/* wpe.set_hologram(entity, amount [, {color, lines, flicker, glitch}]): every mesh in the subtree becomes a
+ * projection by `amount` (0..1); the options are kept until changed. */
+static int wpe__api_set_hologram(lua_State* L) {
+    const WPE_Entity entity = wpe__check_entity(L, 1);
+    const double amount = luaL_checknumber(L, 2);
+    if (!(amount >= 0.0 && amount <= 1.0)) luaL_errorL(L, "wpe.set_hologram: the amount must be in 0..1");
+    const struct {
+        const char* key;
+        float max;
+    } options[3] = {{"lines", 64.0f}, {"flicker", 1.0f}, {"glitch", 100.0f}};
+    float values[3] = {0};
+    bool has[3] = {false}, has_color = false;
+    WPE_Vec4 color = {0};
+    if (!lua_isnoneornil(L, 3)) {
+        luaL_checktype(L, 3, LUA_TTABLE);
+        for (int i = 0; i < 3; ++i) {
+            lua_getfield(L, 3, options[i].key);
+            has[i] = !lua_isnil(L, -1);
+            if (has[i]) values[i] = (float)luaL_checknumber(L, -1);
+            lua_pop(L, 1);
+            if (!(values[i] >= 0.0f && values[i] <= options[i].max))
+                luaL_errorL(L, "wpe.set_hologram: %s must be in 0..%g", options[i].key,
+                            (double)options[i].max);
+        }
+        lua_getfield(L, 3, "color");
+        has_color = !lua_isnil(L, -1);
+        if (has_color) color = wpe_color_to_vec4(wpe__opt_color(L, -1));
+        lua_pop(L, 1);
+    }
+    WPE_MeshRenderer* meshes[WPE__TREE_MESHES];
+    const uint32_t count = wpe__tree_meshes(wpe__script_host_from(L)->ecs, entity, meshes);
+    if (count == 0) luaL_errorL(L, "entity 0x%08x has no mesh (nor any below it)", entity);
+    for (uint32_t i = 0; i < count; ++i) {
+        WPE_MeshRenderer* m = meshes[i];
+        m->hologram = (float)amount;
+        if (has_color) m->hologram_color = color;
+        if (has[0]) m->hologram_lines = values[0];
+        if (has[1]) m->hologram_flicker = values[1];
+        if (has[2]) m->hologram_glitch = values[2];
+    }
+    return 0;
+}
+
+/* wpe.get_hologram(entity) -> amount, {color, lines, flicker, glitch}: the first mesh's in the subtree, or
+ * nil. */
+static int wpe__api_get_hologram(lua_State* L) {
+    const WPE_Entity entity = wpe__check_entity(L, 1);
+    WPE_MeshRenderer* meshes[WPE__TREE_MESHES];
+    if (wpe__tree_meshes(wpe__script_host_from(L)->ecs, entity, meshes) == 0) {
+        lua_pushnil(L);
+        return 1;
+    }
+    const WPE_MeshRenderer mesh = *meshes[0]; /* Copy before pushing. */
+    lua_pushnumber(L, mesh.hologram);
+    lua_createtable(L, 0, 4);
+    lua_pushnumber(L, (double)wpe_color_from_vec4(mesh.hologram_color));
+    lua_setfield(L, -2, "color");
+    lua_pushnumber(L, mesh.hologram_lines);
+    lua_setfield(L, -2, "lines");
+    lua_pushnumber(L, mesh.hologram_flicker);
+    lua_setfield(L, -2, "flicker");
+    lua_pushnumber(L, mesh.hologram_glitch);
+    lua_setfield(L, -2, "glitch");
+    return 2;
+}
+
 /* wpe.set_depth_bias(entity, pixels): every mesh in the subtree wins depth ties by `pixels` of its slope. */
 static int wpe__api_set_depth_bias(lua_State* L) {
     const WPE_Entity entity = wpe__check_entity(L, 1);
@@ -6282,6 +6348,8 @@ static const luaL_Reg wpe__api[] = {
     {"get_dissolve", wpe__api_get_dissolve},
     {"set_coat", wpe__api_set_coat},
     {"get_coat", wpe__api_get_coat},
+    {"set_hologram", wpe__api_set_hologram},
+    {"get_hologram", wpe__api_get_hologram},
     {"set_depth_bias", wpe__api_set_depth_bias},
     {"set_glow", wpe__api_set_glow},
     {"set_post_layer", wpe__api_set_post_layer},

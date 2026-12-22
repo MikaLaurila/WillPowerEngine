@@ -314,8 +314,10 @@ static void test_engine_scene_round_trip(void) {
     WPE_TEST_ASSERT(strstr(first, "\"afterimages\"") && strstr(first, "\"max_images\": 6") &&
                     strstr(first, "\"offset\": [0, 0, -0.3]")); /* The bell's. */
     WPE_TEST_ASSERT(strstr(first, "\"coat\": 0.4") && strstr(first, "\"coat_from\": [0, 0.5, 0]") &&
-                    strstr(first, "\"coat_inward\": true"));      /* The convex crate's frost. */
-    WPE_TEST_ASSERT(strstr(first, "\"skip_layers\": 4") != NULL); /* Only where set. */
+                    strstr(first, "\"coat_inward\": true")); /* The convex crate's frost. */
+    WPE_TEST_ASSERT(strstr(first, "\"hologram\": 0.5") && strstr(first, "\"hologram_lines\": 4") &&
+                    strstr(first, "\"hologram_flicker\"") == NULL); /* The crate's too; defaults left out. */
+    WPE_TEST_ASSERT(strstr(first, "\"skip_layers\": 4") != NULL);   /* Only where set. */
     WPE_TEST_ASSERT(strstr(first, "\"skip_layers\": 0") == NULL &&
                     strstr(first, "\"post_layer\": 0") == NULL);
     const uint32_t entities = wpe_ecs_entity_count(a.ecs);

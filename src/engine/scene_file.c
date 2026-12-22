@@ -1023,6 +1023,16 @@ static void wpe__save_coat(wpe__Saver* s, const WPE_MeshRenderer* mesh) {
         wpe__write_vec3(s->w, "coat_from", from);
     if (s->all_keys || mesh->coat_spread != 0.0f) wpe__write_number(s->w, "coat_spread", mesh->coat_spread);
     if (s->all_keys || mesh->coat_inward) wpe__write_bool(s->w, "coat_inward", mesh->coat_inward);
+    /* The hologram keys, likewise. */
+    if (s->all_keys || mesh->hologram != 0.0f) wpe__write_number(s->w, "hologram", mesh->hologram);
+    if (s->all_keys || !wpe__same_vec4(mesh->hologram_color, WPE_HOLOGRAM_COLOR))
+        wpe__write_color(s->w, "hologram_color", mesh->hologram_color);
+    if (s->all_keys || mesh->hologram_lines != WPE_HOLOGRAM_LINES)
+        wpe__write_number(s->w, "hologram_lines", mesh->hologram_lines);
+    if (s->all_keys || mesh->hologram_flicker != WPE_HOLOGRAM_FLICKER)
+        wpe__write_number(s->w, "hologram_flicker", mesh->hologram_flicker);
+    if (s->all_keys || mesh->hologram_glitch != WPE_HOLOGRAM_GLITCH)
+        wpe__write_number(s->w, "hologram_glitch", mesh->hologram_glitch);
 }
 
 bool wpe__load_look(wpe__Loader* l, const WPE_JsonValue* v, float* glow, uint32_t* post_layer) {
@@ -1991,12 +2001,13 @@ static bool wpe__skin_covers_mesh(const WPE_Model* model, uint32_t mesh_index, u
 }
 
 static bool wpe__load_mesh(wpe__Loader* l, WPE_Entity e, const WPE_JsonValue* v) {
-    if (!WPE__JSON_CHECK_OBJECT(&l->r, v, "mesh", "model", "mesh", "skin", "joints", "visible", "unlit",
-                                "cast_shadows", "receive_shadows", "double_sided", "uv_scroll",
-                                "texture_offset", "wind", "reflection", "snow", "depth_bias", "glow",
-                                "post_layer", "dissolve", "dissolve_edge", "dissolve_color", "dissolve_scale",
-                                "coat", "coat_color", "coat_mottle", "coat_shine", "coat_edge",
-                                "coat_edge_color", "coat_scale", "coat_from", "coat_spread", "coat_inward"))
+    if (!WPE__JSON_CHECK_OBJECT(
+            &l->r, v, "mesh", "model", "mesh", "skin", "joints", "visible", "unlit", "cast_shadows",
+            "receive_shadows", "double_sided", "uv_scroll", "texture_offset", "wind", "reflection", "snow",
+            "depth_bias", "glow", "post_layer", "dissolve", "dissolve_edge", "dissolve_color",
+            "dissolve_scale", "coat", "coat_color", "coat_mottle", "coat_shine", "coat_edge",
+            "coat_edge_color", "coat_scale", "coat_from", "coat_spread", "coat_inward", "hologram",
+            "hologram_color", "hologram_lines", "hologram_flicker", "hologram_glitch"))
         return false;
     WPE_MeshRenderer mesh = wpe_mesh_renderer_default(WPE_ASSET_NONE, 0);
     const WPE_JsonValue* uv_scroll = wpe_json_get(v, "uv_scroll");
@@ -2030,6 +2041,11 @@ static bool wpe__load_mesh(wpe__Loader* l, WPE_Entity e, const WPE_JsonValue* v)
         !wpe__json_read_float(&l->r, v, "coat_scale", 0.001, 1000, &mesh.coat_scale) ||
         !wpe__json_read_float(&l->r, v, "coat_spread", 0, 10000, &mesh.coat_spread) ||
         !wpe__json_read_bool(&l->r, v, "coat_inward", &mesh.coat_inward) ||
+        !wpe__json_read_float(&l->r, v, "hologram", 0, 1, &mesh.hologram) ||
+        !wpe__read_color(l, v, "hologram_color", &mesh.hologram_color) ||
+        !wpe__json_read_float(&l->r, v, "hologram_lines", 0, 64, &mesh.hologram_lines) ||
+        !wpe__json_read_float(&l->r, v, "hologram_flicker", 0, 1, &mesh.hologram_flicker) ||
+        !wpe__json_read_float(&l->r, v, "hologram_glitch", 0, 100, &mesh.hologram_glitch) ||
         !wpe__read_asset(l, v, "model", WPE_ASSET_MODEL, &mesh.model_asset))
         return false;
     const WPE_Model* model = wpe_asset_model(l->context->assets, mesh.model_asset);

@@ -43,7 +43,8 @@ typedef struct wpe__MeshInstance {
     bool capped;             /* Clipped with a cap color: back faces drawn too. */
     WPE_Mat4 dissolve_space; /* World to dissolve-noise cells (while dissolving). */
     WPE_Mat4 coat_space;     /* World to coat-noise cells (while coated). */
-    bool nearest_only;       /* Blended, only its nearest surface shows (afterimages): depth goes first. */
+    bool nearest_only; /* Blended, only its nearest surface shows (afterimages, holograms): depth goes first.
+                        */
 } wpe__MeshInstance;
 
 /* A view's edge at fraction `f` of `size` pixels. */
@@ -419,6 +420,23 @@ static WPE_Result wpe__gather_afterimages(WPE_SceneRenderer* sr, const WPE_Ecs* 
     return WPE_RESULT_OK;
 }
 
+/* A hologram's settings into its uniforms (after the surface's: it needs the view projection too). */
+static void wpe__hologram_uniforms(const wpe__MeshInstance* inst, const WPE_Mat4* view,
+                                   const WPE_Mat4* view_projection, float time,
+                                   WPE_MaterialUniforms* uniforms) {
+    const WPE_MeshRenderer* mesh = inst->mesh;
+    if (!(mesh->hologram > 0.0f)) return;
+    uniforms->view_projection = *view_projection;
+    uniforms->sun_shadow = NULL;
+    uniforms->hologram = mesh->hologram;
+    uniforms->hologram_color = mesh->hologram_color;
+    uniforms->hologram_lines = mesh->hologram_lines;
+    uniforms->hologram_flicker = fmaxf(mesh->hologram_flicker, 0.0f);
+    uniforms->hologram_glitch = mesh->hologram_glitch;
+    uniforms->hologram_side = wpe_vec3(view->m[0][0], view->m[1][0], view->m[2][0]);
+    uniforms->hologram_time = time;
+}
+
 /* Collects visible mesh entities with their world matrices, palettes and bounding spheres. */
 static WPE_Result wpe__gather_meshes(WPE_SceneRenderer* sr, const WPE_Ecs* ecs,
                                      const WPE_SceneRenderSettings* settings, wpe__MeshInstance** out,
@@ -447,6 +465,7 @@ static WPE_Result wpe__gather_meshes(WPE_SceneRenderer* sr, const WPE_Ecs* ecs,
             inst->coat_space =
                 wpe__noise_space(ecs, mesh->coat_space, mesh->coat_scale, WPE_COAT_SCALE, &world);
         inst->clip_count = wpe__world_clip_planes(ecs, mesh, inst->clip_planes);
+        inst->nearest_only = mesh->hologram > 0.0f;
         inst->capped = mesh->cap_color.w > 0.0f && inst->clip_count > 0;
         const WPE_Aabb bounds = mesh->model->meshes[mesh->mesh].bounds;
         const WPE_Vec3 local_center = wpe_vec3_scale(wpe_vec3_add(bounds.min, bounds.max), 0.5f);
@@ -489,11 +508,13 @@ static WPE_Result wpe__gather_meshes(WPE_SceneRenderer* sr, const WPE_Ecs* ecs,
             inst->wind =
                 mesh->wind != 0.0f && wpe__wind_uniforms(&settings->wind, mesh->wind, mesh->model,
                                                          &mesh->model->meshes[mesh->mesh], &inst->winds);
-            /* Waves move vertices up to `amplitude` in world space, the wind up to its amount with all the
-             * flutter: that much in the smallest scaled axis. */
+            /* A hologram's slices jump up to its glitch, waves move vertices up to `amplitude` in world
+             * space, the wind up to its amount with all the flutter: that much in the smallest scaled axis.
+             */
             const float reach =
                 (inst->water ? fabsf(inst->water->amplitude) : 0.0f) +
-                (inst->wind ? fabsf(inst->winds.amount) * (1.0f + fabsf(inst->winds.flutter)) : 0.0f);
+                (inst->wind ? fabsf(inst->winds.amount) * (1.0f + fabsf(inst->winds.flutter)) : 0.0f) +
+                (mesh->hologram > 0.0f ? fabsf(mesh->hologram_glitch) : 0.0f);
             if (reach > 0.0f) {
                 const float smallest = fminf(sx, fminf(sy, sz));
                 inst->cull_margin = smallest > 1e-6f ? reach / smallest : 1e30f;
@@ -769,7 +790,8 @@ static WPE_Result wpe__render_shadow_map(WPE_SceneRenderer* sr, WPE_JobSystem* j
         wpe_renderer_begin_frame(sr->shadow_pass, &(WPE_ClearDesc){.clear_depth = true, .depth = 1.0f});
     for (uint32_t i = 0; i < instance_count && result == WPE_RESULT_OK; ++i) {
         const wpe__MeshInstance* inst = &instances[i];
-        if (!inst->mesh->cast_shadows || inst->mesh->transparency > 0.0f) continue;
+        if (!inst->mesh->cast_shadows || inst->mesh->transparency > 0.0f || inst->mesh->hologram > 0.0f)
+            continue;
         const WPE_Model* model = inst->mesh->model;
         const WPE_Mesh* mesh = &model->meshes[inst->mesh->mesh];
         const WPE_Mat4 mvp = wpe_mat4_mul(light_view_projection, &inst->world);
@@ -1780,6 +1802,7 @@ WPE_Result wpe_scene_render(WPE_SceneRenderer* sr, WPE_Renderer* renderer, const
         wpe__dissolve_uniforms(inst, &uniforms);
         wpe__coat_uniforms(inst, &uniforms);
         wpe__surface_uniforms(inst, &view_projection, &uniforms);
+        wpe__hologram_uniforms(inst, &view, &view_projection, settings->wind.time, &uniforms);
         uniforms.light_count = wpe__select_lights(lights, light_count, inst->sphere_center,
                                                   inst->sphere_radius, uniforms.lights);
         uniforms.blob_shadow_count = wpe__select_blobs(ecs, blobs, blob_count, inst, uniforms.blob_shadows);
@@ -1799,7 +1822,8 @@ WPE_Result wpe_scene_render(WPE_SceneRenderer* sr, WPE_Renderer* renderer, const
                                                                                             : WPE_CULL_BACK;
             state.depth_bias = inst->mesh->depth_bias;
             bool transparent = false;
-            const bool faded = inst->mesh->transparency > 0.0f; /* Made see-through by game code. */
+            /* Made see-through by game code. */
+            const bool faded = inst->mesh->transparency > 0.0f || inst->mesh->hologram > 0.0f;
             if (material->alpha_mode == WPE_ALPHA_BLEND || faded) {
                 /* (Faded meshes follow the scene's dither; blended materials may opt out: smooth glass.) */
                 if (settings->dither_transparency && (faded || !settings->smooth_materials)) {
