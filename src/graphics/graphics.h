@@ -38,6 +38,8 @@
  *   the pose its animation gives it (wpe_spring_bones_update()): coat tails, hair, ears, tails, antennae.
  * - WPE_COMP_SLASH (WPE_Slash): a slash sweeping along a Bezier curve (wpe_slash_update()), drawn by
  *   wpe_scene_render() as a camera-facing ribbon, thin at both ends.
+ * - WPE_COMP_AFTERIMAGES (WPE_Afterimages): fading, tinted copies of the entity's model left where it was
+ *   (wpe_afterimages_update()), drawn by wpe_scene_render() like meshes: dashes, double jumps, drifts.
  * - WPE_COMP_BLOB_SHADOW (WPE_BlobShadow): a round shadow on whatever is below the entity.
  * - WPE_COMP_WATER (WPE_Water): makes the entity's mesh a retro water surface: its vertices bob on two
  * crossing waves in world space and brighten and darken as they pass (wpe_surface_update() moves them).
@@ -829,6 +831,70 @@ bool wpe_spring_bones_update(WPE_Ecs* ecs, float dt, const struct WPE_WindSettin
 /** Drops a spring bone's swing: it starts from its pose again at its next update. @thread_safety Thread
  * owning the world */
 void wpe_spring_bone_reset(WPE_Ecs* ecs, WPE_Entity entity);
+
+/** The most images one afterimages component keeps. */
+#define WPE_AFTERIMAGES_MAX 32u
+
+/** One mesh of an afterimage, posed as it was. */
+typedef struct WPE_AfterimageMesh {
+    WPE_MeshRenderer look; /* The mesh as it was (no joints; a reference to its model is held). */
+    WPE_Mat4 world;        /* Its world matrix (identity for skinned meshes). */
+    WPE_Mat4* palette;     /* look.joint_count world-space skinning matrices, or NULL. */
+} WPE_AfterimageMesh;
+
+typedef struct WPE_Afterimage {
+    WPE_AfterimageMesh* meshes; /* Owned: one block with the palettes. */
+    uint32_t mesh_count;
+    float age; /* Seconds since it was left. */
+} WPE_Afterimage;
+
+/**
+ * Afterimages: while `emitting`, every `interval` seconds (once it has moved `spacing` meters) a copy of all
+ * the meshes in the entity's subtree (a skinned character, its hat, the sword in its hand) stays behind,
+ * posed as they were, unlit, tinted `color`, and fades out over `lifetime`. Put it on the model's top entity.
+ * The copies are pictures, not entities: they cast no shadow, collide with nothing and need no cleaning up,
+ * but they go with the entity (turn `emitting` off and let them fade first).
+ */
+typedef struct WPE_Afterimages {
+    bool emitting;       /* Leaving images; turned on, the first is left at once. */
+    float interval;      /* Seconds between images (at most one a frame). */
+    float spacing;       /* Meters it must move between images (0: also in place, a flip on the spot). */
+    float lifetime;      /* Seconds an image takes to fade out. */
+    WPE_Vec4 color;      /* Tint: rgb, laid over the texture by its w (1: the color alone). */
+    float transparency;  /* 0..1: how see-through an image starts. */
+    WPE_Vec3 offset;     /* World-space shift of images (a little away from the camera: behind the model). */
+    uint32_t max_images; /* 1..WPE_AFTERIMAGES_MAX; past it the oldest goes. */
+    bool visible;
+    float glow; /* 0 (default) .. 1: how much images shine for a bloom effect (at least the mesh's own). */
+    /* Runtime state (read-only; reset by the add hook, freed by the remove hook). */
+    WPE_Afterimage images[WPE_AFTERIMAGES_MAX]; /* Oldest first. */
+    uint32_t count;
+    float wait;               /* Seconds to the next image. */
+    WPE_Vec3 last;            /* Where the entity was at the last image. */
+    bool started;             /* Has left one since emitting was turned on. */
+    bool leave;               /* wpe_afterimages_leave(): one more at the next update. */
+    WPE_AssetManager* assets; /* Borrowed: holds the images' models. */
+} WPE_Afterimages;
+
+/** @return Emitting, an image every 0.05 s and 0.1 m, fading over 0.3 s from 35% see-through, tinted cyan
+ * (0.65 of the color), at most 16. @thread_safety Any thread */
+WPE_Afterimages wpe_afterimages_default(void);
+
+/**
+ * Ages every component's images by `dt` seconds of game time, frees the faded ones and leaves new ones. Call
+ * it after everything that moves entities or poses bones (it reads world matrices).
+ *
+ * @return WPE_RESULT_OK, or WPE_RESULT_ERROR_OUT_OF_MEMORY (that image is not left).
+ * @thread_safety Thread owning the world
+ */
+WPE_Result wpe_afterimages_update(WPE_Ecs* ecs, float dt);
+
+/** Leaves one image at the next update, emitting or not. @thread_safety Thread owning the world */
+void wpe_afterimages_leave(WPE_Ecs* ecs, WPE_Entity entity);
+
+/** Removes every image the entity has left. @thread_safety Thread owning the world */
+void wpe_afterimages_clear(WPE_Ecs* ecs, WPE_Entity entity);
+
 /**
  * A slash: a cubic Bezier curve (four control points in the entity's space) along which a glowing ribbon
  * sweeps when played. The visible piece is `length` of the curve long: its head runs from the start to the

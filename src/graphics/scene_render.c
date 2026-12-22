@@ -11,6 +11,7 @@
 #include "core/debug.h"
 #include "core/log.h"
 #include "graphics/billboard_internal.h"
+#include "graphics/mesh_internal.h"
 #include "graphics/sky_internal.h"
 
 struct WPE_SceneRenderer {
@@ -42,6 +43,7 @@ typedef struct wpe__MeshInstance {
     bool capped;             /* Clipped with a cap color: back faces drawn too. */
     WPE_Mat4 dissolve_space; /* World to dissolve-noise cells (while dissolving). */
     WPE_Mat4 coat_space;     /* World to coat-noise cells (while coated). */
+    bool nearest_only;       /* Blended, only its nearest surface shows (afterimages): depth goes first. */
 } wpe__MeshInstance;
 
 /* A view's edge at fraction `f` of `size` pixels. */
@@ -263,18 +265,31 @@ static WPE_Vec3 wpe__forward(const WPE_Mat4* world) {
     return wpe_vec3_normalize(wpe_mat4_transform_dir(world, wpe_vec3(0, 0, -1)));
 }
 
-/* Computes world-space skinning matrices for a skinned mesh renderer. */
-static WPE_Mat4* wpe__build_palette(WPE_SceneRenderer* sr, const WPE_Ecs* ecs, const WPE_MeshRenderer* mesh) {
+bool wpe__mesh_skinned(const WPE_MeshRenderer* mesh) {
+    return mesh->skin != WPE_MODEL_NONE && mesh->skin < mesh->model->skin_count && mesh->joints;
+}
+
+uint32_t wpe__palette_size(const WPE_MeshRenderer* mesh) {
+    const uint32_t joints = mesh->model->skins[mesh->skin].joint_count;
+    return mesh->joint_count < joints ? mesh->joint_count : joints;
+}
+
+void wpe__fill_palette(const WPE_Ecs* ecs, const WPE_MeshRenderer* mesh, WPE_Mat4* out) {
     const WPE_Model* model = mesh->model;
     const WPE_Skin* skin = &model->skins[mesh->skin];
-    const uint32_t count = mesh->joint_count < skin->joint_count ? mesh->joint_count : skin->joint_count;
-    WPE_Mat4* palette = wpe_arena_alloc(&sr->frame, (size_t)(count ? count : 1) * sizeof *palette, 16);
-    if (!palette) return NULL;
+    const uint32_t count = wpe__palette_size(mesh);
     for (uint32_t j = 0; j < count; ++j) {
         const WPE_Transform* joint = wpe_ecs_get_component(ecs, mesh->joints[j], WPE_COMP_TRANSFORM);
         const WPE_Mat4 joint_world = joint ? joint->world : wpe_mat4_identity();
-        palette[j] = wpe_mat4_mul(&joint_world, &model->inverse_bind_matrices[skin->first_joint + j]);
+        out[j] = wpe_mat4_mul(&joint_world, &model->inverse_bind_matrices[skin->first_joint + j]);
     }
+}
+
+/* Computes world-space skinning matrices for a skinned mesh renderer. */
+static WPE_Mat4* wpe__build_palette(WPE_SceneRenderer* sr, const WPE_Ecs* ecs, const WPE_MeshRenderer* mesh) {
+    const uint32_t count = wpe__palette_size(mesh);
+    WPE_Mat4* palette = wpe_arena_alloc(&sr->frame, (size_t)(count ? count : 1) * sizeof *palette, 16);
+    if (palette) wpe__fill_palette(ecs, mesh, palette);
     return palette;
 }
 
@@ -360,11 +375,55 @@ static void wpe__coat_uniforms(const wpe__MeshInstance* inst, WPE_MaterialUnifor
     uniforms->coat_inward = mesh->coat_inward;
 }
 
+static uint32_t wpe__count_afterimage_meshes(const WPE_Ecs* ecs) {
+    uint32_t count = 0;
+    WPE_EcsIter it = wpe_ecs_query((WPE_Ecs*)ecs, (WPE_EcsQuery){.all = WPE_ECS_MASK(WPE_COMP_AFTERIMAGES)});
+    while (wpe_ecs_iter_next(&it)) {
+        const WPE_Afterimages* a = wpe_ecs_iter_get(&it, WPE_COMP_AFTERIMAGES);
+        for (uint32_t i = 0; a->visible && i < a->count; ++i)
+            count += a->images[i].mesh_count;
+    }
+    return count;
+}
+
+/* Appends the afterimages' meshes: unlit, tinted, fading faster and faster. (They need no bounding sphere:
+ * no light or shadow falls on them.) */
+static WPE_Result wpe__gather_afterimages(WPE_SceneRenderer* sr, const WPE_Ecs* ecs,
+                                          wpe__MeshInstance* instances, uint32_t* count) {
+    WPE_EcsIter it = wpe_ecs_query((WPE_Ecs*)ecs, (WPE_EcsQuery){.all = WPE_ECS_MASK(WPE_COMP_AFTERIMAGES)});
+    while (wpe_ecs_iter_next(&it)) {
+        const WPE_Afterimages* a = wpe_ecs_iter_get(&it, WPE_COMP_AFTERIMAGES);
+        for (uint32_t i = 0; a->visible && i < a->count; ++i) {
+            const WPE_Afterimage* image = &a->images[i];
+            const float t = a->lifetime > 0.0f ? fminf(image->age / a->lifetime, 1.0f) : 1.0f;
+            const float shown = (1.0f - a->transparency) * (1.0f - t * t);
+            if (!(shown > 0.0f)) continue;
+            for (uint32_t m = 0; m < image->mesh_count; ++m) {
+                const WPE_AfterimageMesh* mesh = &image->meshes[m];
+                WPE_MeshRenderer* look = wpe_arena_alloc(&sr->frame, sizeof *look, 16);
+                if (!look) return WPE_RESULT_ERROR_OUT_OF_MEMORY;
+                *look = mesh->look;
+                look->overlay = a->color;
+                look->transparency = 1.0f - shown * (1.0f - look->transparency);
+                look->glow = fmaxf(look->glow, a->glow);
+                instances[(*count)++] = (wpe__MeshInstance){
+                    .entity = it.entity,
+                    .mesh = look,
+                    .world = mesh->world,
+                    .palette = mesh->palette,
+                    .nearest_only = true,
+                    .mirrored = wpe__determinant3(mesh->palette ? mesh->palette : &mesh->world) < 0.0f};
+            }
+        }
+    }
+    return WPE_RESULT_OK;
+}
+
 /* Collects visible mesh entities with their world matrices, palettes and bounding spheres. */
 static WPE_Result wpe__gather_meshes(WPE_SceneRenderer* sr, const WPE_Ecs* ecs,
                                      const WPE_SceneRenderSettings* settings, wpe__MeshInstance** out,
                                      uint32_t* out_count) {
-    const uint32_t capacity = wpe_ecs_component_count(ecs, WPE_COMP_MESH);
+    const uint32_t capacity = wpe_ecs_component_count(ecs, WPE_COMP_MESH) + wpe__count_afterimage_meshes(ecs);
     wpe__MeshInstance* instances =
         wpe_arena_alloc(&sr->frame, (size_t)(capacity ? capacity : 1) * sizeof *instances, 16);
     if (!instances) return WPE_RESULT_ERROR_OUT_OF_MEMORY;
@@ -393,9 +452,7 @@ static WPE_Result wpe__gather_meshes(WPE_SceneRenderer* sr, const WPE_Ecs* ecs,
         const WPE_Vec3 local_center = wpe_vec3_scale(wpe_vec3_add(bounds.min, bounds.max), 0.5f);
         const float local_radius = wpe_vec3_length(wpe_vec3_sub(bounds.max, local_center));
 
-        const bool skinned =
-            mesh->skin != WPE_MODEL_NONE && mesh->skin < mesh->model->skin_count && mesh->joints;
-        if (skinned) {
+        if (wpe__mesh_skinned(mesh)) {
             WPE_Mat4* palette = wpe__build_palette(sr, ecs, mesh);
             if (!palette) return WPE_RESULT_ERROR_OUT_OF_MEMORY;
             inst->palette = palette;
@@ -445,9 +502,10 @@ static WPE_Result wpe__gather_meshes(WPE_SceneRenderer* sr, const WPE_Ecs* ecs,
         }
         ++count;
     }
+    const WPE_Result ghosts = wpe__gather_afterimages(sr, ecs, instances, &count);
     *out = instances;
     *out_count = count;
-    return WPE_RESULT_OK;
+    return ghosts;
 }
 
 /* ---- Lights --------------------------------------------------------------------------------------- */
@@ -1762,24 +1820,34 @@ WPE_Result wpe_scene_render(WPE_SceneRenderer* sr, WPE_Renderer* renderer, const
 
             uniforms.material = material;
             uniforms.shininess = wpe_material_shininess(wpe__material_gloss(material));
-            result = wpe_renderer_submit(renderer,
-                                         &(WPE_DrawDesc){
-                                             .program = wpe_shader_material(),
-                                             .uniforms = &uniforms,
-                                             .uniforms_size = sizeof uniforms,
-                                             .vertices = &model->vertices[prim->vertex_offset],
-                                             .vertex_stride = sizeof(WPE_MeshVertex),
-                                             .vertex_count = prim->vertex_count,
-                                             .indices = &model->indices[prim->index_offset],
-                                             .index_count = prim->index_count,
-                                             .state = state,
-                                             .sort_key = sort_key,
-                                             .subdivision_levels = settings->subdivision_levels,
-                                             .subdivision_edge_pixels = settings->subdivision_edge_pixels,
-                                             .vertex_snap = settings->vertex_snap,
-                                             .affine_textures = settings->affine_textures,
-                                             .post_layer = inst->mesh->post_layer,
-                                         });
+            WPE_DrawDesc draw = {
+                .program = wpe_shader_material(),
+                .uniforms = &uniforms,
+                .uniforms_size = sizeof uniforms,
+                .vertices = &model->vertices[prim->vertex_offset],
+                .vertex_stride = sizeof(WPE_MeshVertex),
+                .vertex_count = prim->vertex_count,
+                .indices = &model->indices[prim->index_offset],
+                .index_count = prim->index_count,
+                .state = state,
+                .sort_key = sort_key,
+                .subdivision_levels = settings->subdivision_levels,
+                .subdivision_edge_pixels = settings->subdivision_edge_pixels,
+                .vertex_snap = settings->vertex_snap,
+                .affine_textures = settings->affine_textures,
+                .post_layer = inst->mesh->post_layer,
+            };
+            if (inst->nearest_only && transparent && state.depth_write) {
+                /* Its depth first (equal keys keep their order), a hair farther away, so its nearest surface
+                 * passes the LESS test after and its far side and insides don't. With the same program: the
+                 * same pixels to the bit. */
+                draw.state.depth_only = true;
+                draw.state.blend = WPE_BLEND_OPAQUE;
+                draw.state.depth_bias = state.depth_bias - 0.5f;
+                result = wpe_renderer_submit(renderer, &draw);
+                draw.state = state;
+            }
+            if (result == WPE_RESULT_OK) result = wpe_renderer_submit(renderer, &draw);
             if (result == WPE_RESULT_OK) ++stats.primitives_submitted;
         }
     }

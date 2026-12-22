@@ -5003,6 +5003,107 @@ static int wpe__api_remove_spring_bone(lua_State* L) {
     return 0;
 }
 
+/* ---- Afterimages ------------------------------------------------------------------------------------ */
+
+/* Changes (or adds) an entity's afterimages; those already left stay. */
+static int wpe__api_set_afterimages(lua_State* L) {
+    const WPE_Entity entity = wpe__check_entity(L, 1);
+    WPE_ScriptHost* host = wpe__script_host_from(L);
+    const int table = 2;
+    luaL_checktype(L, table, LUA_TTABLE);
+    const WPE_Afterimages* existing = wpe_ecs_get_component(host->ecs, entity, WPE_COMP_AFTERIMAGES);
+    WPE_Afterimages a = existing ? *existing : wpe_afterimages_default();
+    a.emitting = wpe__field_bool(L, table, "emitting", a.emitting);
+    a.visible = wpe__field_bool(L, table, "visible", a.visible);
+    const struct {
+        const char* key;
+        float* value;
+        float max;
+    } numbers[] = {{"interval", &a.interval, 60.0f},
+                   {"spacing", &a.spacing, 1000.0f},
+                   {"lifetime", &a.lifetime, 60.0f},
+                   {"transparency", &a.transparency, 1.0f},
+                   {"glow", &a.glow, 1.0f}};
+    for (size_t i = 0; i < sizeof numbers / sizeof numbers[0]; ++i) {
+        *numbers[i].value = wpe__field_number(L, table, numbers[i].key, *numbers[i].value);
+        if (!(*numbers[i].value >= 0.0f && *numbers[i].value <= numbers[i].max))
+            luaL_errorL(L, "%s must be 0..%g", numbers[i].key, (double)numbers[i].max);
+    }
+    a.max_images = wpe__field_count(L, table, "max_images", 1, WPE_AFTERIMAGES_MAX, a.max_images);
+    a.offset = wpe__field_vec3(L, table, "offset", a.offset);
+    if (!isfinite(a.offset.x) || !isfinite(a.offset.y) || !isfinite(a.offset.z))
+        luaL_errorL(L, "offset must be a finite vector");
+    lua_getfield(L, table, "color");
+    if (!lua_isnil(L, -1)) a.color = wpe_color_to_vec4(wpe__opt_color(L, -1));
+    lua_pop(L, 1);
+    WPE_Afterimages* live = wpe_ecs_get_component(host->ecs, entity, WPE_COMP_AFTERIMAGES); /* Re-fetch. */
+    if (live) {
+        *live = a; /* Its images were copied from `live` itself. */
+        return 0;
+    }
+    wpe__check_unrestricted(L, "set_afterimages");
+    wpe__raise_result(L, "set_afterimages",
+                      wpe_ecs_add_component(host->ecs, entity, WPE_COMP_AFTERIMAGES, &a, NULL));
+    return 0;
+}
+
+static int wpe__api_get_afterimages(lua_State* L) {
+    const WPE_Entity entity = wpe__check_entity(L, 1);
+    const WPE_Afterimages* found =
+        wpe_ecs_get_component(wpe__script_host_from(L)->ecs, entity, WPE_COMP_AFTERIMAGES);
+    if (!found) {
+        lua_pushnil(L);
+        return 1;
+    }
+    const WPE_Afterimages a = *found; /* Copy before pushing. */
+    lua_createtable(L, 0, 11);
+    lua_pushboolean(L, a.emitting);
+    lua_setfield(L, -2, "emitting");
+    lua_pushboolean(L, a.visible);
+    lua_setfield(L, -2, "visible");
+    wpe__push_vec3(L, a.offset);
+    lua_setfield(L, -2, "offset");
+    const struct {
+        const char* key;
+        double value;
+    } numbers[] = {{"interval", a.interval}, {"spacing", a.spacing},
+                   {"lifetime", a.lifetime}, {"transparency", a.transparency},
+                   {"glow", a.glow},         {"max_images", a.max_images},
+                   {"images", a.count},      {"color", wpe_color_from_vec4(a.color)}};
+    for (size_t i = 0; i < sizeof numbers / sizeof numbers[0]; ++i) {
+        lua_pushnumber(L, numbers[i].value);
+        lua_setfield(L, -2, numbers[i].key);
+    }
+    return 1;
+}
+
+/* Raises unless the entity has afterimages. */
+static WPE_Entity wpe__check_afterimages(lua_State* L) {
+    const WPE_Entity entity = wpe__check_entity(L, 1);
+    if (!wpe_ecs_has_component(wpe__script_host_from(L)->ecs, entity, WPE_COMP_AFTERIMAGES))
+        luaL_errorL(L, "entity 0x%08x has no afterimages", entity);
+    return entity;
+}
+
+static int wpe__api_leave_afterimage(lua_State* L) {
+    wpe_afterimages_leave(wpe__script_host_from(L)->ecs, wpe__check_afterimages(L));
+    return 0;
+}
+
+static int wpe__api_clear_afterimages(lua_State* L) {
+    wpe_afterimages_clear(wpe__script_host_from(L)->ecs, wpe__check_afterimages(L));
+    return 0;
+}
+
+static int wpe__api_remove_afterimages(lua_State* L) {
+    WPE_ScriptHost* host = wpe__check_unrestricted(L, "remove_afterimages");
+    const WPE_Entity entity = wpe__check_entity(L, 1);
+    if (wpe_ecs_has_component(host->ecs, entity, WPE_COMP_AFTERIMAGES))
+        wpe__raise_result(L, "remove_afterimages",
+                          wpe_ecs_remove_component(host->ecs, entity, WPE_COMP_AFTERIMAGES));
+    return 0;
+}
+
 /* ---- Slashes --------------------------------------------------------------------------------------- */
 
 static WPE_Slash wpe__check_slash(lua_State* L, int table, WPE_Slash base) {
@@ -6401,6 +6502,11 @@ static const luaL_Reg wpe__api[] = {
     {"get_spring_bone", wpe__api_get_spring_bone},
     {"reset_spring_bone", wpe__api_reset_spring_bone},
     {"remove_spring_bone", wpe__api_remove_spring_bone},
+    {"set_afterimages", wpe__api_set_afterimages},
+    {"get_afterimages", wpe__api_get_afterimages},
+    {"leave_afterimage", wpe__api_leave_afterimage},
+    {"clear_afterimages", wpe__api_clear_afterimages},
+    {"remove_afterimages", wpe__api_remove_afterimages},
     {"set_slash", wpe__api_set_slash},
     {"get_slash", wpe__api_get_slash},
     {"play_slash", wpe__api_play_slash},

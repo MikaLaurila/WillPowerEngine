@@ -105,6 +105,7 @@ enum WPE_BuiltinComponent {
     WPE_COMP_CLOTH = 36,       /* Banners, flags, curtains and capes in the wind (graphics/graphics.h). */
     WPE_COMP_SPRING_BONE =
         37, /* Bones that swing and settle on top of their animation (graphics/graphics.h). */
+    WPE_COMP_AFTERIMAGES = 38, /* Fading copies a moving model leaves behind (graphics/graphics.h). */
     /* Was 32 until blob shadows; raised to leave room for more built-ins. */
     WPE_COMP_USER_FIRST = 48,
 };

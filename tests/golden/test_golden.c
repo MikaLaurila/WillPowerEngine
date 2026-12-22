@@ -275,8 +275,9 @@ static WPE_Entity golden_spawn(WPE_Ecs* ecs, WPE_Vec3 position, WPE_Quat rotatio
 }
 
 /* Ground, boxes, a posed skinned figure, a shadow-casting sun, point and spot lights; post-processed, or
- * with `with_effects`: the boxes and the figure dissolving (their shadows too) and a lightning arc. */
-static void render_lighting_golden(const char* name, bool post, bool with_effects) {
+ * with `with_effects`: the boxes and the figure dissolving (their shadows too) and a lightning arc;
+ * `with_images`: the figure leaving afterimages as it walks. */
+static void render_lighting_golden(const char* name, bool post, bool with_effects, bool with_images) {
     WPE_TestAssets assets = wpe_test_assets_create(WPE_GOLDEN_ASSETS_DIR, 0);
     WPE_Ecs* ecs = NULL;
     WPE_TEST_ASSERT_OK(wpe_ecs_create(&ecs));
@@ -306,6 +307,20 @@ static void render_lighting_golden(const char* name, bool post, bool with_effect
     WPE_Animator* animator = wpe_ecs_get_component(ecs, root, WPE_COMP_ANIMATOR);
     animator->time = 0.6f;
     wpe_animation_apply(ecs, animator);
+    if (with_images) {
+        WPE_Afterimages images = wpe_afterimages_default();
+        images.lifetime = 0.5f;
+        WPE_TEST_ASSERT_OK(wpe_ecs_add_component(ecs, root, WPE_COMP_AFTERIMAGES, &images, NULL));
+        for (int step = 0; step <= 5; ++step) { /* From the front left to where it stands in the others. */
+            animator = wpe_ecs_get_component(ecs, root, WPE_COMP_ANIMATOR);
+            animator->time = 0.1f * (float)step;
+            wpe_animation_apply(ecs, animator);
+            WPE_Transform* t = wpe_ecs_get_component(ecs, root, WPE_COMP_TRANSFORM);
+            t->position = wpe_vec3(-0.35f * (float)(5 - step), 0, 0.6f * (float)(5 - step));
+            WPE_TEST_ASSERT_OK(wpe_scene_update_transforms(ecs));
+            WPE_TEST_ASSERT_OK(wpe_afterimages_update(ecs, 0.06f));
+        }
+    }
     if (with_effects) {
         /* Every mesh dissolving in its own entity's pattern (the boxes by their place, the figure as one,
          * kept in its root's space), a cyan edge on the figure. */
@@ -411,17 +426,22 @@ static void render_lighting_golden(const char* name, bool post, bool with_effect
 }
 
 static void test_golden_lights_and_shadows(void) {
-    render_lighting_golden("lighting", false, false);
+    render_lighting_golden("lighting", false, false, false);
 }
 
 static void test_golden_post_processing(void) {
-    render_lighting_golden("postfx", true, false);
+    render_lighting_golden("postfx", true, false, false);
 }
 
 static void test_golden_dissolve_and_lightning(void) {
-    render_lighting_golden("dissolve_lightning", false, true);
+    render_lighting_golden("dissolve_lightning", false, true, false);
+}
+
+static void test_golden_afterimages(void) {
+    render_lighting_golden("afterimages", false, false, true);
 }
 
 WPE_TEST_MAIN(WPE_TEST_CASE(test_golden_cubes_scene), WPE_TEST_CASE(test_golden_textured_helmet_with_text),
               WPE_TEST_CASE(test_golden_skinned_figure_posed), WPE_TEST_CASE(test_golden_lights_and_shadows),
-              WPE_TEST_CASE(test_golden_post_processing), WPE_TEST_CASE(test_golden_dissolve_and_lightning))
+              WPE_TEST_CASE(test_golden_post_processing), WPE_TEST_CASE(test_golden_dissolve_and_lightning),
+              WPE_TEST_CASE(test_golden_afterimages))

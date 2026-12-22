@@ -152,6 +152,7 @@ static void wpe__save_lightning(wpe__Saver* s, WPE_Entity e);   /* Likewise. */
 static void wpe__save_rope(wpe__Saver* s, WPE_Entity e);        /* Likewise. */
 static void wpe__save_cloth(wpe__Saver* s, WPE_Entity e);       /* Likewise. */
 static void wpe__save_spring_bone(wpe__Saver* s, WPE_Entity e); /* Likewise. */
+static void wpe__save_afterimages(wpe__Saver* s, WPE_Entity e); /* Likewise. */
 static void wpe__save_dissolve(wpe__Saver* s, const WPE_MeshRenderer* mesh); /* With the look keys. */
 static void wpe__save_coat(wpe__Saver* s, const WPE_MeshRenderer* mesh);
 static void wpe__save_slash(wpe__Saver* s, WPE_Entity e);       /* Likewise. */
@@ -502,6 +503,7 @@ void wpe__save_entity(wpe__Saver* s, WPE_Entity e) {
     wpe__save_rope(s, e);
     wpe__save_cloth(s, e);
     wpe__save_spring_bone(s, e);
+    wpe__save_afterimages(s, e);
     wpe__save_slash(s, e);
     wpe__save_water(s, e);
     wpe__save_blob_shadow(s, e);
@@ -1346,6 +1348,45 @@ static bool wpe__load_spring_bone(wpe__Loader* l, WPE_Entity e, const WPE_JsonVa
         !wpe__json_read_degrees(&l->r, v, "max_angle", 0.0, 180.0, &b.max_angle))
         return false;
     return wpe__add(l, v, e, WPE_COMP_SPRING_BONE, &b, "spring_bone");
+}
+
+/* ---- Afterimages ---------------------------------------------------------------------------------- */
+
+static void wpe__save_afterimages(wpe__Saver* s, WPE_Entity e) {
+    const WPE_Afterimages* a = wpe_ecs_get_component(s->context->ecs, e, WPE_COMP_AFTERIMAGES);
+    if (!a) return;
+    WPE_JsonWriter* w = s->w;
+    wpe_json_write_key(w, "afterimages");
+    wpe_json_write_object_begin(w);
+    wpe__write_bool(w, "emitting", a->emitting);
+    wpe__write_number(w, "interval", a->interval);
+    wpe__write_number(w, "spacing", a->spacing);
+    wpe__write_number(w, "lifetime", a->lifetime);
+    wpe__write_color(w, "color", a->color);
+    wpe__write_number(w, "transparency", a->transparency);
+    wpe__write_vec3(w, "offset", a->offset);
+    wpe__write_integer(w, "max_images", a->max_images);
+    wpe__write_bool(w, "visible", a->visible);
+    wpe__write_number(w, "glow", a->glow);
+    wpe_json_write_object_end(w);
+}
+
+static bool wpe__load_afterimages(wpe__Loader* l, WPE_Entity e, const WPE_JsonValue* v) {
+    WPE_Afterimages a = wpe_afterimages_default();
+    if (!WPE__JSON_CHECK_OBJECT(&l->r, v, "afterimages", "emitting", "interval", "spacing", "lifetime",
+                                "color", "transparency", "offset", "max_images", "visible", "glow") ||
+        !wpe__json_read_bool(&l->r, v, "emitting", &a.emitting) ||
+        !wpe__json_read_float(&l->r, v, "interval", 0.0, 60.0, &a.interval) ||
+        !wpe__json_read_float(&l->r, v, "spacing", 0.0, 1000.0, &a.spacing) ||
+        !wpe__json_read_float(&l->r, v, "lifetime", 0.0, 60.0, &a.lifetime) ||
+        !wpe__read_color(l, v, "color", &a.color) ||
+        !wpe__json_read_float(&l->r, v, "transparency", 0.0, 1.0, &a.transparency) ||
+        !wpe__json_read_vec3(&l->r, v, "offset", &a.offset) ||
+        !wpe__json_read_uint(&l->r, v, "max_images", 1, WPE_AFTERIMAGES_MAX, &a.max_images) ||
+        !wpe__json_read_bool(&l->r, v, "visible", &a.visible) ||
+        !wpe__json_read_float(&l->r, v, "glow", 0.0, 1.0, &a.glow))
+        return false;
+    return wpe__add(l, v, e, WPE_COMP_AFTERIMAGES, &a, "afterimages");
 }
 
 static void wpe__save_slash(wpe__Saver* s, WPE_Entity e) {
@@ -2480,12 +2521,13 @@ bool wpe__load_entities(wpe__Loader* l, const WPE_JsonValue* entities, WPE_Entit
     uint32_t id_count = l->ids.count;
     for (uint32_t i = 0; i < count; ++i) {
         const WPE_JsonValue* v = wpe_json_at(entities, i);
-        if (!WPE__JSON_CHECK_OBJECT(
-                &l->r, v, "entity", "id", "name", "parent", "transform", "instance", "mesh", "camera",
-                "light", "billboard", "particles", "trail", "marks", "lightning", "rope", "cloth",
-                "spring_bone", "slash", "water", "blob_shadow", "env_zone", "net", "animator", "rigidbody",
-                "collider", "character", "nav_agent", "nav_obstacle", "audio_source", "ui", "sprite", "text",
-                "button", "toggle", "slider", "text_input", "script", "components", "prefab"))
+        if (!WPE__JSON_CHECK_OBJECT(&l->r, v, "entity", "id", "name", "parent", "transform", "instance",
+                                    "mesh", "camera", "light", "billboard", "particles", "trail", "marks",
+                                    "lightning", "rope", "cloth", "spring_bone", "afterimages", "slash",
+                                    "water", "blob_shadow", "env_zone", "net", "animator", "rigidbody",
+                                    "collider", "character", "nav_agent", "nav_obstacle", "audio_source",
+                                    "ui", "sprite", "text", "button", "toggle", "slider", "text_input",
+                                    "script", "components", "prefab"))
             return false;
         uint32_t id = 0;
         if (!wpe__read_file_id(l, wpe_json_get(v, "id"), v, &id))
@@ -2555,6 +2597,7 @@ bool wpe__load_entities(wpe__Loader* l, const WPE_JsonValue* entities, WPE_Entit
         {"rope", wpe__load_rope},
         {"cloth", wpe__load_cloth},
         {"spring_bone", wpe__load_spring_bone},
+        {"afterimages", wpe__load_afterimages},
         {"slash", wpe__load_slash},
         {"water", wpe__load_water},
         {"blob_shadow", wpe__load_blob_shadow},
@@ -2728,6 +2771,7 @@ static const struct {
     {"rope", WPE_COMP_ROPE, wpe__load_rope},
     {"cloth", WPE_COMP_CLOTH, wpe__load_cloth},
     {"spring_bone", WPE_COMP_SPRING_BONE, wpe__load_spring_bone},
+    {"afterimages", WPE_COMP_AFTERIMAGES, wpe__load_afterimages},
     {"slash", WPE_COMP_SLASH, wpe__load_slash},
     {"water", WPE_COMP_WATER, wpe__load_water},
     {"blob_shadow", WPE_COMP_BLOB_SHADOW, wpe__load_blob_shadow},
@@ -2856,12 +2900,12 @@ WPE_Result wpe_scene_create_entity(const WPE_SceneContext* context, const WPE_Js
     *out_entity = WPE_ENTITY_NULL;
     wpe__Loader l = wpe__edit_loader(context, "create_entity");
     /* "id" is accepted and ignored, so a saved entity (wpe_scene_save_entity) can be fed back as a copy. */
-    if (!WPE__JSON_CHECK_OBJECT(&l.r, description, "entity", "id", "name", "parent", "transform", "instance",
-                                "mesh", "camera", "light", "billboard", "particles", "trail", "marks",
-                                "lightning", "rope", "cloth", "spring_bone", "slash", "water", "blob_shadow",
-                                "env_zone", "net", "animator", "rigidbody", "collider", "character",
-                                "nav_agent", "nav_obstacle", "audio_source", "ui", "sprite", "text", "button",
-                                "toggle", "slider", "text_input", "script", "components", "prefab"))
+    if (!WPE__JSON_CHECK_OBJECT(
+            &l.r, description, "entity", "id", "name", "parent", "transform", "instance", "mesh", "camera",
+            "light", "billboard", "particles", "trail", "marks", "lightning", "rope", "cloth", "spring_bone",
+            "afterimages", "slash", "water", "blob_shadow", "env_zone", "net", "animator", "rigidbody",
+            "collider", "character", "nav_agent", "nav_obstacle", "audio_source", "ui", "sprite", "text",
+            "button", "toggle", "slider", "text_input", "script", "components", "prefab"))
         return l.r.result;
     /* A prefab instance starts from its prefab; the description's parts then replace the root's. */
     const WPE_JsonValue* prefab = wpe_json_get(description, "prefab");
@@ -2875,11 +2919,11 @@ WPE_Result wpe_scene_create_entity(const WPE_SceneContext* context, const WPE_Js
     }
     /* The scene-file order: identity first, then components, scripts last. */
     static const char* const order[] = {
-        "name",        "transform", "parent",    "instance",    "mesh",         "camera",       "light",
-        "billboard",   "particles", "trail",     "marks",       "lightning",    "rope",         "cloth",
-        "spring_bone", "slash",     "water",     "blob_shadow", "env_zone",     "net",          "animator",
-        "rigidbody",   "collider",  "character", "nav_agent",   "nav_obstacle", "audio_source", "ui",
-        "sprite",      "text",      "button",    "toggle",      "slider",       "text_input"};
+        "name",        "transform",   "parent",   "instance",  "mesh",        "camera",       "light",
+        "billboard",   "particles",   "trail",    "marks",     "lightning",   "rope",         "cloth",
+        "spring_bone", "afterimages", "slash",    "water",     "blob_shadow", "env_zone",     "net",
+        "animator",    "rigidbody",   "collider", "character", "nav_agent",   "nav_obstacle", "audio_source",
+        "ui",          "sprite",      "text",     "button",    "toggle",      "slider",       "text_input"};
     bool ok = true;
     for (size_t i = 0; ok && i < sizeof order / sizeof order[0]; ++i) {
         const WPE_JsonValue* value = wpe_json_get(description, order[i]);

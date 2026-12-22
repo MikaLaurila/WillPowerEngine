@@ -798,6 +798,29 @@ A spring bone ([scenes.md](scenes.md): `spring_bone`) makes an entity, usually a
 | `wpe.reset_spring_bone(entity)` | Drops its swing: it starts from its pose on its next frame (after a teleport or a respawn). |
 | `wpe.remove_spring_bone(entity)` | Removes the spring and puts the bone back in its pose. |
 
+### Afterimages
+
+Afterimages ([scenes.md](scenes.md): `afterimages`) leave fading, tinted copies of a model behind it: a dash, a double jump, a finisher's lunge, a drifting car. Put them on the model's top entity: a copy shows every visible mesh under it (the body, a hat, the sword in its hand) in the exact pose it had, stays where it was left and fades out by itself. Copies are pictures, not entities: nothing to pose, tween or destroy.
+
+```lua
+function Player:start_dash()
+	wpe.set_afterimages(self.model, { emitting = true, color = wpe.color(0.4, 0.85, 1, 0.65), offset = vector.create(0, 0, -0.25) })
+end
+function Player:end_dash()
+	wpe.set_afterimages(self.model, { emitting = false }) -- Those left fade out.
+end
+```
+
+Images run on game time, so a hit-stop holds them. They show the shape and texture, unlit: cuts, dissolves, coats, wind and waves are not copied. They go at once when their entity is destroyed or the component removed.
+
+| Function | Description |
+|---|---|
+| `wpe.set_afterimages(entity, table)` | Changes the fields given, adding afterimages (with the defaults) if the entity has none: `emitting` (true; turned on, the first is left at once), `interval` (seconds between images, 0.05; at most one a frame), `spacing` (meters it must move between them, 0.1; 0 leaves them on the spot too: a flip in place), `lifetime` (seconds to fade out, 0.3), `color` (the tint: its alpha is how much it covers the texture, cyan at 0.65), `transparency` (0..1: how see-through they start, 0.35), `offset` (a world-space shift, `(0, 0, 0)`: a little away from the camera keeps them behind the model), `max_images` (1..32, 16: past it the oldest goes), `visible`, `glow` (0..1, 0: shine for a `bloom` effect). Images already left stay. |
+| `wpe.get_afterimages(entity) -> table?` | The settings above plus `images` (left now), or `nil`. |
+| `wpe.leave_afterimage(entity)` | Leaves one image this frame, emitting or not (a teleport: set `emitting = false`, call it, then move next frame). |
+| `wpe.clear_afterimages(entity)` | Removes every image left. |
+| `wpe.remove_afterimages(entity)` | Removes the component and its images. |
+
 ### Slashes
 
 A slash ([scenes.md](scenes.md): `slash`) is a cubic Bezier curve along which a glowing ribbon sweeps when played: thin at both ends, full in the middle, facing the camera. Use it for sword waves, magic cuts and claw marks; move its entity while it plays to make it fly. A `head` entity (a child of the slash's entity) is moved to the sweep's head, so a particle emitter there leaves sparks along the curve. Its `distortion` warps the screen around the visible piece (a heat-haze wake with a color fringe); whole-screen effects come from post effects (`radial_blur`, `shockwave`, `grayscale` with a tint) driven alongside.

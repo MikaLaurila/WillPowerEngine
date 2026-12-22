@@ -1,4 +1,5 @@
 add_library(wpe_graphics STATIC
+    afterimages.c
     animation.c
     billboard.c
     color_grade.c

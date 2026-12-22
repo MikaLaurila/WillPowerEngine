@@ -3170,6 +3170,180 @@ static void test_graphics_cloth_hangs_blows_and_draws(void) {
     wpe_test_assets_destroy(&t);
 }
 
+static void step_afterimages(WPE_Ecs* ecs, WPE_Entity mover, float x, float dt) {
+    WPE_Transform* t = wpe_ecs_get_component(ecs, mover, WPE_COMP_TRANSFORM);
+    t->position.x = x;
+    WPE_TEST_ASSERT_OK(wpe_scene_update_transforms(ecs));
+    WPE_TEST_ASSERT_OK(wpe_afterimages_update(ecs, dt));
+}
+
+/* Images are left on the beat and only after moving far enough, cover the whole subtree, stay where they were
+ * left (plus the offset), fade out, and are freed with the component; a copied component shares none. */
+static void test_graphics_afterimages_leave_and_fade(void) {
+    WPE_TestAssets t = wpe_test_assets_create(NULL, 0);
+    WPE_Ecs* ecs = make_world(t.assets);
+    const WPE_Material white = wpe_material_solid(wpe_vec4(1, 1, 1, 1), 0.0f, 1.0f);
+    WPE_Model* cube = NULL;
+    WPE_TEST_ASSERT_OK(wpe_model_create_box(wpe_vec3(1, 1, 1), &white, &cube));
+    const WPE_AssetHandle model = wpe_test_add_model(t.assets, "test/cube", cube);
+    /* A root without a mesh, a body, a hidden mesh, and a blade under the body. */
+    const WPE_Entity root = spawn_point(ecs, wpe_vec3(0, 0, 0));
+    const WPE_Entity body = spawn_mesh(ecs, model, wpe_vec3(0, 0, 0));
+    const WPE_Entity hidden = spawn_mesh(ecs, model, wpe_vec3(0, 0, 0));
+    const WPE_Entity blade = spawn_mesh(ecs, model, wpe_vec3(0, 2, 0));
+    const WPE_Entity bystander = spawn_mesh(ecs, model, wpe_vec3(0, 50, 0));
+    mesh_of(ecs, hidden)->visible = false;
+    WPE_TEST_ASSERT_OK(wpe_scene_set_parent(ecs, hidden, root, false));
+    WPE_TEST_ASSERT_OK(wpe_scene_set_parent(ecs, body, root, false));
+    WPE_TEST_ASSERT_OK(wpe_scene_set_parent(ecs, blade, body, false));
+    WPE_Afterimages settings = wpe_afterimages_default();
+    settings.interval = 0.1f;
+    settings.spacing = 0.5f;
+    settings.lifetime = 1.0f;
+    settings.offset = wpe_vec3(0, 0, -0.25f);
+    settings.color = wpe_vec4(0, 1, 0, 1);
+    settings.transparency = 0.0f;
+    WPE_TEST_ASSERT_OK(wpe_ecs_add_component(ecs, root, WPE_COMP_AFTERIMAGES, &settings, NULL));
+    WPE_Afterimages* a = wpe_ecs_get_component(ecs, root, WPE_COMP_AFTERIMAGES);
+
+    /* One at once: the body and the blade, not the hidden mesh or a mesh elsewhere. */
+    step_afterimages(ecs, root, 0.0f, 0.05f);
+    WPE_TEST_ASSERT_EQ_UINT(1, a->count);
+    WPE_TEST_ASSERT_EQ_UINT(2, a->images[0].mesh_count);
+    WPE_TEST_ASSERT(fabsf(a->images[0].meshes[1].world.m[3][1] - 2.0f) < 1e-5f);
+    WPE_TEST_ASSERT(fabsf(a->images[0].meshes[1].world.m[3][2] + 0.25f) < 1e-5f);
+    /* Time without movement leaves none; movement before its time neither; both do. */
+    step_afterimages(ecs, root, 0.2f, 0.2f);
+    WPE_TEST_ASSERT_EQ_UINT(1, a->count);
+    step_afterimages(ecs, root, 2.0f, 0.05f);
+    WPE_TEST_ASSERT_EQ_UINT(2, a->count);
+    step_afterimages(ecs, root, 4.0f, 0.02f);
+    WPE_TEST_ASSERT_EQ_UINT(2, a->count);
+    WPE_TEST_ASSERT(fabsf(a->images[0].meshes[0].world.m[3][0]) < 1e-5f); /* Left where it was. */
+    WPE_TEST_ASSERT(fabsf(a->images[1].meshes[0].world.m[3][0] - 2.0f) < 1e-5f);
+
+    /* Drawn in the tint where it was left, by the age it has; none of it in the shadow pass or when hidden.
+     */
+    WPE_Renderer* renderer = NULL;
+    WPE_TEST_ASSERT_OK(wpe_renderer_create(&(WPE_RendererDesc){.width = 96, .height = 64}, &renderer));
+    WPE_SceneRenderer* sr = NULL;
+    WPE_TEST_ASSERT_OK(wpe_scene_renderer_create(&sr));
+    const WPE_Entity camera = spawn_camera(ecs, wpe_vec3(0, 0, 8), wpe_quat_identity());
+    a->images[0].age = 0.0f;
+    WPE_SceneRenderStats stats;
+    const WPE_Framebuffer* fb = render_scene(renderer, sr, ecs, camera, &stats);
+    WPE_TEST_ASSERT_EQ_UINT(0xFF00FF00u, pixel_at(fb, ecs, camera, wpe_vec3(0, 0, 0.25f)));
+    a->images[0].age = 0.5f; /* Half way: a quarter faded. */
+    const WPE_Color faded =
+        pixel_at(render_scene(renderer, sr, ecs, camera, &stats), ecs, camera, wpe_vec3(0, 0, 0.25f));
+    const uint32_t green = (faded >> 8) & 255u;
+    WPE_TEST_ASSERT_MSG(green < 250 && green > 185, "green %u", green);
+    /* Double-sided, its far side doesn't add to it (seen from both ends: one draws its far face first). */
+    const WPE_Entity behind =
+        spawn_camera(ecs, wpe_vec3(0, 0, -8), wpe_quat_from_axis_angle(wpe_vec3(0, 1, 0), 3.14159265f));
+    const WPE_Entity cameras[2] = {camera, behind};
+    const float faces[2] = {0.25f, -0.75f};
+    for (int side = 0; side < 2; ++side) {
+        WPE_Color shades[2];
+        for (int doubled = 0; doubled < 2; ++doubled) {
+            a->images[0].meshes[0].look.double_sided = doubled == 1;
+            shades[doubled] = pixel_at(render_scene(renderer, sr, ecs, cameras[side], &stats), ecs,
+                                       cameras[side], wpe_vec3(0, 0, faces[side]));
+        }
+        WPE_TEST_ASSERT_EQ_UINT(shades[0], shades[1]);
+    }
+    /* On top of its model it stays hidden. */
+    a->visible = false;
+    WPE_Transform* still = wpe_ecs_get_component(ecs, root, WPE_COMP_TRANSFORM);
+    const float moved_x = still->position.x;
+    still->position = wpe_vec3(0, 0, -0.25f); /* (Where the first image is.) */
+    const WPE_Color model_color =
+        pixel_at(render_scene(renderer, sr, ecs, camera, &stats), ecs, camera, wpe_vec3(0, 0, 0.25f));
+    a->visible = true;
+    WPE_TEST_ASSERT_EQ_UINT(model_color, pixel_at(render_scene(renderer, sr, ecs, camera, &stats), ecs,
+                                                  camera, wpe_vec3(0, 0, 0.25f)));
+    still->position = wpe_vec3(moved_x, 0, 0);
+    a->visible = false;
+    fb = render_scene(renderer, sr, ecs, camera, &stats);
+    WPE_TEST_ASSERT_EQ_UINT(0, count_color(fb, 0xFF00FF00u));
+    a->visible = true;
+
+    /* Turned off, those left fade away; a single one can be asked for; on again, one comes at once. */
+    a->emitting = false;
+    step_afterimages(ecs, root, 9.0f, 0.6f);
+    WPE_TEST_ASSERT_EQ_UINT(1, a->count);
+    step_afterimages(ecs, root, 12.0f, 0.6f);
+    WPE_TEST_ASSERT_EQ_UINT(0, a->count);
+    wpe_afterimages_leave(ecs, root);
+    step_afterimages(ecs, root, 12.0f, 0.01f);
+    step_afterimages(ecs, root, 12.0f, 0.01f);
+    WPE_TEST_ASSERT_EQ_UINT(1, a->count);
+    a->emitting = true;
+    step_afterimages(ecs, root, 12.0f, 0.01f);
+    WPE_TEST_ASSERT_EQ_UINT(2, a->count);
+    wpe_afterimages_clear(ecs, root);
+    WPE_TEST_ASSERT_EQ_UINT(0, a->count);
+
+    /* No more than max_images: the oldest go. */
+    a->max_images = 3;
+    for (int i = 0; i < 6; ++i)
+        step_afterimages(ecs, root, 20.0f + (float)i, 0.11f);
+    WPE_TEST_ASSERT_EQ_UINT(3, a->count);
+    WPE_TEST_ASSERT(fabsf(a->images[0].meshes[0].world.m[3][0] - 23.0f) < 1e-4f);
+
+    /* A copy of the component starts empty (removing both frees every image once: the leak check). An image
+     * outlives the meshes it shows. */
+    const WPE_Afterimages copy = *a;
+    WPE_TEST_ASSERT_OK(wpe_ecs_add_component(ecs, bystander, WPE_COMP_AFTERIMAGES, &copy, NULL));
+    const WPE_Afterimages* other = wpe_ecs_get_component(ecs, bystander, WPE_COMP_AFTERIMAGES);
+    WPE_TEST_ASSERT_EQ_UINT(0, other->count);
+    WPE_TEST_ASSERT_OK(wpe_ecs_despawn(ecs, blade));
+    WPE_TEST_ASSERT_OK(wpe_ecs_despawn(ecs, body));
+    a = wpe_ecs_get_component(ecs, root, WPE_COMP_AFTERIMAGES);
+    a->emitting = false;
+    render_scene(renderer, sr, ecs, camera, &stats);
+    WPE_TEST_ASSERT_EQ_UINT(2, a->images[0].mesh_count);
+    WPE_TEST_ASSERT_OK(wpe_ecs_remove_component(ecs, root, WPE_COMP_AFTERIMAGES));
+
+    wpe_scene_renderer_destroy(sr);
+    wpe_renderer_destroy(renderer);
+    wpe_ecs_destroy(ecs);
+    wpe_test_assets_destroy(&t);
+}
+
+/* A skinned model's image keeps the pose it was left in while the model plays on. */
+static void test_graphics_afterimages_keep_the_pose(void) {
+    WPE_TestAssets t = wpe_test_assets_create(WPE_TEST_ASSETS_DIR, 0);
+    WPE_Ecs* ecs = make_world(t.assets);
+    const WPE_AssetHandle figure = wpe_test_load_model(t.assets, "meshes/RiggedFigure.glb");
+    WPE_Entity root;
+    WPE_TEST_ASSERT_OK(
+        wpe_model_instantiate(ecs, t.assets, figure, &(WPE_InstantiateOptions){.animation = 0}, &root));
+    WPE_Animator* animator = wpe_ecs_get_component(ecs, root, WPE_COMP_ANIMATOR);
+    animator->time = 0.6f;
+    wpe_animation_apply(ecs, animator);
+    const WPE_Afterimages settings = wpe_afterimages_default();
+    WPE_TEST_ASSERT_OK(wpe_ecs_add_component(ecs, root, WPE_COMP_AFTERIMAGES, &settings, NULL));
+    step_afterimages(ecs, root, 0.0f, 0.01f);
+    const WPE_Afterimages* a = wpe_ecs_get_component(ecs, root, WPE_COMP_AFTERIMAGES);
+    WPE_TEST_ASSERT_EQ_UINT(1, a->count);
+    const WPE_AfterimageMesh* mesh = &a->images[0].meshes[0];
+    WPE_TEST_ASSERT(mesh->palette != NULL && mesh->look.joint_count > 10);
+    const WPE_Mat4 before = mesh->palette[mesh->look.joint_count - 1];
+    animator = wpe_ecs_get_component(ecs, root, WPE_COMP_ANIMATOR);
+    animator->time = 1.1f;
+    wpe_animation_apply(ecs, animator);
+    step_afterimages(ecs, root, 3.0f, 0.1f);
+    WPE_TEST_ASSERT_EQ_UINT(2, a->count);
+    const WPE_Mat4 later = a->images[1].meshes[0].palette[mesh->look.joint_count - 1];
+    WPE_TEST_ASSERT(
+        memcmp(&before, &a->images[0].meshes[0].palette[mesh->look.joint_count - 1], sizeof before) == 0);
+    WPE_TEST_ASSERT(fabsf(later.m[3][0] - before.m[3][0]) > 1.0f);
+    wpe_ecs_destroy(ecs);
+    wpe_asset_release(t.assets, figure);
+    wpe_test_assets_destroy(&t);
+}
+
 /* Updates transforms, swings the springs and updates transforms again, `frames` times. */
 static void step_springs(WPE_Ecs* ecs, uint32_t frames, float dt) {
     for (uint32_t f = 0; f < frames; ++f) {
@@ -4046,7 +4220,9 @@ WPE_TEST_MAIN(
     WPE_TEST_CASE(test_graphics_marks_lay_and_draw), WPE_TEST_CASE(test_graphics_lightning_shapes_and_draws),
     WPE_TEST_CASE(test_graphics_rope_hangs_swings_and_draws),
     WPE_TEST_CASE(test_graphics_cloth_hangs_blows_and_draws),
-    WPE_TEST_CASE(test_graphics_spring_bone_trails_and_settles), WPE_TEST_CASE(test_graphics_dissolve_cut),
+    WPE_TEST_CASE(test_graphics_spring_bone_trails_and_settles),
+    WPE_TEST_CASE(test_graphics_afterimages_leave_and_fade),
+    WPE_TEST_CASE(test_graphics_afterimages_keep_the_pose), WPE_TEST_CASE(test_graphics_dissolve_cut),
     WPE_TEST_CASE(test_graphics_coat_parts), WPE_TEST_CASE(test_graphics_slash_sweeps),
     WPE_TEST_CASE(test_graphics_anim_states), WPE_TEST_CASE(test_graphics_surface_update_wraps),
     WPE_TEST_CASE(test_graphics_water_wave_is_periodic_with_matching_slopes),

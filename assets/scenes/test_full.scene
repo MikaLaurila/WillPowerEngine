@@ -158,7 +158,13 @@
                "image": "ui/panel.png", "tile": 0.5, "damping": 0.4, "stiffness": 0.8, "collider": 58,
                "collider_radius": 0.3}
     },
-    {"id": 60, "name": "bell", "transform": {"position": [-4, 2, -3]}},
+    {
+      "id": 60,
+      "name": "bell",
+      "transform": {"position": [-4, 2, -3]},
+      "afterimages": {"interval": 0.1, "spacing": 0.02, "lifetime": 0.6, "color": [1, 0.8, 0.4, 0.5],
+                      "transparency": 0.4, "offset": [0, 0, -0.3], "max_images": 6, "glow": 0.5}
+    },
     {
       "id": 62,
       "name": "bell clapper",

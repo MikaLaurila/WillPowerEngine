@@ -1592,6 +1592,8 @@ static WPE_Result wpe__simulate(WPE_Engine* engine, double real_dt) {
         if (wpe_rope_update(engine->ecs, (float)dt, &wind, true))
             result = wpe_scene_update_transforms(engine->ecs);
     }
+    /* Last: what a frame shows is what its afterimage keeps. */
+    if (result == WPE_RESULT_OK) result = wpe_afterimages_update(engine->ecs, (float)dt);
     wpe__profiler_lap(profiler, WPE__STAGE_EFFECTS);
     /* This side's entities as they are after the frame's simulation. */
     if (result == WPE_RESULT_OK) wpe_replication_send(engine->replication, engine->session);

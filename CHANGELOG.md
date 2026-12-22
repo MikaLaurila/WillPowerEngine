@@ -10,6 +10,11 @@ All notable changes to WillPowerEngine are recorded here. Backward-incompatible 
   longer visit triggers.
 
 ### Added
+- Afterimages (`WPE_Afterimages`, `WPE_COMP_AFTERIMAGES` 38, scene key `afterimages`,
+  `wpe.set/get/clear/remove_afterimages`, `wpe.leave_afterimage`): a moving entity leaves tinted copies of its
+  whole model behind (skinned pose, hat and sword included) that fade out by themselves, every `interval`
+  seconds and `spacing` meters. Dashes, double jumps, finishers and drifts without posing and tweening copies
+  by hand.
 - `wpe.net_set_accepting(on)`: a host closes its game to new players (a race under way) and opens it again; the
   LAN list shows it (`accepting`), and one refused gets "not accepting players".
 - Speed lines: a `speed_lines` post effect draws crisp anime streaks rushing out from a point round the screen's

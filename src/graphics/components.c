@@ -7,6 +7,7 @@
 #include "graphics/anim_states.h"
 #include "graphics/billboard_internal.h"
 #include "graphics/env_zone_internal.h"
+#include "graphics/mesh_internal.h"
 
 /* ---- Hooks ---------------------------------------------------------------------------------------- */
 
@@ -257,6 +258,13 @@ WPE_Result wpe_graphics_register_components(WPE_Ecs* ecs, WPE_AssetManager* asse
           .size = sizeof(WPE_SpringBone),
           .alignment = alignof(WPE_SpringBone),
           .on_add = wpe__spring_bone_on_add}},
+        {WPE_COMP_AFTERIMAGES,
+         {.name = "Afterimages",
+          .size = sizeof(WPE_Afterimages),
+          .alignment = alignof(WPE_Afterimages),
+          .on_add = wpe__afterimages_on_add,
+          .on_remove = wpe__afterimages_on_remove,
+          .hook_user_data = assets}},
         {WPE_COMP_SLASH, {.name = "Slash", .size = sizeof(WPE_Slash), .alignment = alignof(WPE_Slash)}},
         {WPE_COMP_WATER, {.name = "Water", .size = sizeof(WPE_Water), .alignment = alignof(WPE_Water)}},
         {WPE_COMP_BLOB_SHADOW,
