@@ -648,6 +648,8 @@ A `black_hole` (`center_x`, `center_y`, `radius`, `reach`, `pull_pixels`, `swirl
 
 `speed_lines` ([scenes.md](scenes.md)) draws anime streaks rushing out from `center_x`, `center_y` round the screen's edges: add it once with `strength = 0` and raise the strength with the speed, in a slipstream or for the length of a dash (`speed` may change at any time, the lines never jump). Aim the center where the motion goes (`wpe.world_to_screen`, divided by the screen's size), put the hero on a post layer in `skip_layers` to keep them in front of the lines, and in split screen add one per view, kept to it with `top` and `bottom`.
 
+`glitch` breaks the picture up like a bad video signal: strips slide, blocks jump, colors come apart. For a hard hit, add it at full strength and let it die down: `local fx = wpe.add_postfx({effect = "glitch", calm = 0})`, then `wpe.tween_value(1, 0, 0.35, function(v) wpe.set_postfx(fx, {strength = v}) end)` and `wpe.remove_postfx(fx)` when done. For a corrupted machine nearby, keep it on at `strength` 0.3 with `calm` 0.7, so it only twitches now and then. It runs on game time: a hit-stop freezes one broken picture.
+
 Two effects are made for scripts to animate: `shockwave` (a ring warping the image outward from `center_x`, `center_y` (fractions of the screen), at `radius` (fractions of its height), `width` thick, pushing `strength_pixels`) and `radial_blur` (smearing toward `center_x`, `center_y` by `strength`, 0..1). A hit that ripples out from the player:
 
 ```lua

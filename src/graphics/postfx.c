@@ -1959,6 +1959,123 @@ WPE_PostEffect wpe_postfx_speed_lines(const WPE_SpeedLinesParams* params) {
                             .params = params ? params : &wpe__speed_lines_defaults,
                             .enabled = true};
 }
+/* ---- Glitch ------------------------------------------------------------------------------------------- */
+
+static const WPE_GlitchParams wpe__glitch_defaults = {.strength = 0.6f,
+                                                      .shift_pixels = 24.0f,
+                                                      .split_pixels = 4.0f,
+                                                      .strip_pixels = 10.0f,
+                                                      .blocks = 8,
+                                                      .tear = 0.25f,
+                                                      .calm = 0.25f,
+                                                      .rate = 14.0f,
+                                                      .seed = 1,
+                                                      .left = 0.0f,
+                                                      .top = 0.0f,
+                                                      .right = 1.0f,
+                                                      .bottom = 1.0f};
+
+WPE_GlitchParams wpe_glitch_default(void) {
+    return wpe__glitch_defaults;
+}
+
+#define WPE__GLITCH_PERIOD 4096.0f /* Pictures its clock wraps at. */
+
+/* A rectangle showing another part of the picture (pixels). */
+typedef struct wpe__GlitchBlock {
+    int32_t x0, y0, x1, y1, dx, dy;
+} wpe__GlitchBlock;
+
+static int32_t wpe__wrap_between(int32_t v, int32_t low, int32_t size) {
+    const int32_t r = (v - low) % size;
+    return low + (r < 0 ? r + size : r);
+}
+
+static void wpe__glitch_pass(const WPE_PostContext* c, const void* params_ptr, uint32_t pass,
+                             uint32_t row_begin, uint32_t row_end) {
+    (void)pass;
+    const WPE_GlitchParams* p = params_ptr;
+    memcpy(c->dst + (size_t)row_begin * c->width, c->src + (size_t)row_begin * c->width,
+           (size_t)(row_end - row_begin) * c->width * sizeof(WPE_Color));
+    const int32_t left = (int32_t)lroundf(wpe__clamp01(p->left) * (float)c->width);
+    const int32_t right = (int32_t)lroundf(wpe__clamp01(p->right) * (float)c->width);
+    const int32_t top = (int32_t)lroundf(wpe__clamp01(p->top) * (float)c->height);
+    const int32_t bottom = (int32_t)lroundf(wpe__clamp01(p->bottom) * (float)c->height);
+    const int32_t w = right - left, h = bottom - top;
+    /* One broken picture per step; everything about it comes from the step's number and the seed. */
+    const uint32_t step = (uint32_t)fmaxf(floorf(p->phase), 0.0f);
+#define WPE__GLITCH(what, index) wpe__beam_hash((index), p->seed + 7919u * step, (what))
+    const float strength = wpe__clamp01(p->strength);
+    if (!(strength > 0.0f) || w <= 0 || h <= 0 || WPE__GLITCH(1u, 0u) < p->calm) return;
+    const float energy = strength * (0.5f + 0.5f * WPE__GLITCH(2u, 0u));
+    const float shift = p->shift_pixels * energy;
+
+    wpe__GlitchBlock blocks[WPE_POSTFX_MAX_GLITCH_BLOCKS];
+    const uint32_t most = p->blocks < WPE_POSTFX_MAX_GLITCH_BLOCKS ? p->blocks : WPE_POSTFX_MAX_GLITCH_BLOCKS;
+    const uint32_t block_count = (uint32_t)lroundf((float)most * energy);
+    const float strip = fmaxf(p->strip_pixels, 1.0f);
+    for (uint32_t b = 0; b < block_count; ++b) {
+        const int32_t bw = 1 + (int32_t)((float)w * (0.05f + 0.25f * WPE__GLITCH(3u, b)));
+        const int32_t bh = 1 + (int32_t)(strip * (0.5f + 2.0f * WPE__GLITCH(4u, b)));
+        const int32_t x0 = left - bw / 2 + (int32_t)((float)w * WPE__GLITCH(5u, b));
+        const int32_t y0 = top - bh / 2 + (int32_t)((float)h * WPE__GLITCH(6u, b));
+        blocks[b] = (wpe__GlitchBlock){
+            .x0 = x0,
+            .y0 = y0,
+            .x1 = x0 + bw,
+            .y1 = y0 + bh,
+            .dx = (int32_t)lroundf(2.0f * shift * (2.0f * WPE__GLITCH(7u, b) - 1.0f)),
+            .dy = (int32_t)lroundf(shift * (2.0f * WPE__GLITCH(8u, b) - 1.0f)),
+        };
+    }
+    /* A tear: from this row down the whole picture has slid sideways. */
+    const bool torn = WPE__GLITCH(9u, 0u) < p->tear * strength;
+    const int32_t tear_row =
+        torn ? top + (int32_t)((float)h * (0.15f + 0.7f * WPE__GLITCH(10u, 0u))) : bottom;
+    const int32_t tear_shift = (int32_t)lroundf(shift * (1.0f + WPE__GLITCH(11u, 0u)) *
+                                                (WPE__GLITCH(12u, 0u) < 0.5f ? -1.0f : 1.0f));
+    const float strip_offset = strip * WPE__GLITCH(13u, 0u);
+
+    for (int32_t y = (int32_t)row_begin > top ? (int32_t)row_begin : top; y < bottom && y < (int32_t)row_end;
+         ++y) {
+        const uint32_t s = (uint32_t)(((float)(y - top) + strip_offset) / strip);
+        int32_t row_dx = y >= tear_row ? tear_shift : 0;
+        float split = p->split_pixels * energy * 0.4f; /* A little everywhere, all of it where it breaks. */
+        if (WPE__GLITCH(14u, s) < 0.15f + 0.35f * energy) {
+            const float far = 2.0f * WPE__GLITCH(15u, s) - 1.0f; /* Squared: mostly short, some long. */
+            row_dx += (int32_t)lroundf(shift * far * fabsf(far));
+            split = p->split_pixels * energy * (WPE__GLITCH(16u, s) < 0.5f ? -1.0f : 1.0f);
+        }
+        const int32_t split_dx = (int32_t)lroundf(split);
+        const size_t row = (size_t)y * c->width;
+        for (int32_t x = left; x < right; ++x) {
+            int32_t sx = x + row_dx, sy = y;
+            for (uint32_t b = block_count; b-- > 0;) {
+                const wpe__GlitchBlock* k = &blocks[b];
+                if (y < k->y0 || y >= k->y1 || x < k->x0 || x >= k->x1) continue;
+                sx = x + k->dx;
+                sy = wpe__wrap_between(y + k->dy, top, h);
+                break;
+            }
+            /* What slides out on one side comes back in on the other. */
+            const WPE_Color* from = c->src + (size_t)sy * c->width;
+            const WPE_Color r = from[wpe__wrap_between(sx + split_dx, left, w)];
+            const WPE_Color g = from[wpe__wrap_between(sx, left, w)];
+            const WPE_Color b = from[wpe__wrap_between(sx - split_dx, left, w)];
+            c->dst[row + (size_t)x] =
+                (c->src[row + (size_t)x] & 0xFF000000u) | (r & 0xFF0000u) | (g & 0xFF00u) | (b & 0xFFu);
+        }
+    }
+#undef WPE__GLITCH
+}
+
+WPE_PostEffect wpe_postfx_glitch(const WPE_GlitchParams* params) {
+    return (WPE_PostEffect){.name = "glitch",
+                            .pass = wpe__glitch_pass,
+                            .pass_count = 1,
+                            .params = params ? params : &wpe__glitch_defaults,
+                            .enabled = true};
+}
 
 void wpe_postfx_advance(WPE_PostFxConfig* configs, uint32_t count, float dt) {
     if (!configs || !(dt > 0.0f)) return;
@@ -1972,16 +2089,24 @@ void wpe_postfx_advance(WPE_PostFxConfig* configs, uint32_t count, float dt) {
         else if (configs[i].kind == WPE_POSTFX_SPEED_LINES) /* (by its speed, so changing it never jumps) */
             configs[i].speed_lines.phase = fmodf(
                 configs[i].speed_lines.phase + dt * configs[i].speed_lines.speed, WPE__SPEED_LINES_PERIOD);
+        else if (configs[i].kind == WPE_POSTFX_GLITCH)
+            configs[i].glitch.phase =
+                fmodf(configs[i].glitch.phase + dt * configs[i].glitch.rate, WPE__GLITCH_PERIOD);
     }
 }
 
 /* ---- Configured effects ----------------------------------------------------------------------------- */
 
-static const char* const wpe__kind_names[] = {
-    "ssao",       "chromatic_aberration", "ps1",       "vignette", "color_adjust", "depth_of_field",
-    "shockwave",  "radial_blur",          "grayscale", "cracks",   "shatter",      "black_hole",
-    "acrylic",    "underwater",           "heat_haze", "sun_rays", "lens_flare",   "bloom",
-    "speed_lines"};
+static const char* const wpe__kind_names[] = {"ssao",         "chromatic_aberration",
+                                              "ps1",          "vignette",
+                                              "color_adjust", "depth_of_field",
+                                              "shockwave",    "radial_blur",
+                                              "grayscale",    "cracks",
+                                              "shatter",      "black_hole",
+                                              "acrylic",      "underwater",
+                                              "heat_haze",    "sun_rays",
+                                              "lens_flare",   "bloom",
+                                              "speed_lines",  "glitch"};
 static_assert(sizeof wpe__kind_names / sizeof wpe__kind_names[0] == WPE_POSTFX_KIND_COUNT,
               "a name for every effect kind");
 
@@ -2130,6 +2255,20 @@ static const WPE_PostFxParam wpe__speed_lines_params[] = {
     {"top", offsetof(WPE_PostFxConfig, speed_lines.top), 0, 1, false},
     {"right", offsetof(WPE_PostFxConfig, speed_lines.right), 0, 1, false},
     {"bottom", offsetof(WPE_PostFxConfig, speed_lines.bottom), 0, 1, false}};
+static const WPE_PostFxParam wpe__glitch_params[] = {
+    {"strength", offsetof(WPE_PostFxConfig, glitch.strength), 0, 1, false},
+    {"shift_pixels", offsetof(WPE_PostFxConfig, glitch.shift_pixels), 0, 1024, false},
+    {"split_pixels", offsetof(WPE_PostFxConfig, glitch.split_pixels), 0, 256, false},
+    {"strip_pixels", offsetof(WPE_PostFxConfig, glitch.strip_pixels), 1, 1024, false},
+    {"blocks", offsetof(WPE_PostFxConfig, glitch.blocks), 0, WPE_POSTFX_MAX_GLITCH_BLOCKS, true},
+    {"tear", offsetof(WPE_PostFxConfig, glitch.tear), 0, 1, false},
+    {"calm", offsetof(WPE_PostFxConfig, glitch.calm), 0, 1, false},
+    {"rate", offsetof(WPE_PostFxConfig, glitch.rate), 0, 60, false},
+    {"seed", offsetof(WPE_PostFxConfig, glitch.seed), 0, 1e6, true},
+    {"left", offsetof(WPE_PostFxConfig, glitch.left), 0, 1, false},
+    {"top", offsetof(WPE_PostFxConfig, glitch.top), 0, 1, false},
+    {"right", offsetof(WPE_PostFxConfig, glitch.right), 0, 1, false},
+    {"bottom", offsetof(WPE_PostFxConfig, glitch.bottom), 0, 1, false}};
 static const WPE_PostFxParam wpe__grayscale_params[] = {
     {"strength", offsetof(WPE_PostFxConfig, grayscale.strength), 0, 1, false},
     {"tint_r", offsetof(WPE_PostFxConfig, grayscale.tint_r), 0, 2, false},
@@ -2199,7 +2338,7 @@ static const struct {
     WPE__TABLE(wpe__acrylic_params),      WPE__TABLE(wpe__underwater_params),
     WPE__TABLE(wpe__heat_haze_params),    WPE__TABLE(wpe__sun_rays_params),
     WPE__TABLE(wpe__lens_flare_params),   WPE__TABLE(wpe__bloom_params),
-    WPE__TABLE(wpe__speed_lines_params),
+    WPE__TABLE(wpe__speed_lines_params),  WPE__TABLE(wpe__glitch_params),
 #undef WPE__TABLE
 };
 
@@ -2273,7 +2412,8 @@ WPE_PostFxConfig wpe_postfx_config_default(WPE_PostFxKind kind) {
                               .sun_rays = wpe__sun_rays_defaults,
                               .lens_flare = wpe__lens_flare_defaults,
                               .bloom = wpe__bloom_defaults,
-                              .speed_lines = wpe__speed_lines_defaults};
+                              .speed_lines = wpe__speed_lines_defaults,
+                              .glitch = wpe__glitch_defaults};
 }
 
 WPE_PostEffect wpe_postfx_from_config(const WPE_PostFxConfig* c) {
@@ -2335,6 +2475,9 @@ WPE_PostEffect wpe_postfx_from_config(const WPE_PostFxConfig* c) {
         break;
     case WPE_POSTFX_SPEED_LINES:
         effect = wpe_postfx_speed_lines(&c->speed_lines);
+        break;
+    case WPE_POSTFX_GLITCH:
+        effect = wpe_postfx_glitch(&c->glitch);
         break;
     }
     effect.enabled = c->enabled;

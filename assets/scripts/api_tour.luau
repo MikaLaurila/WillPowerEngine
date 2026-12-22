@@ -355,6 +355,10 @@ function Tour:on_start()
 	local rush = wpe.add_postfx({ effect = "speed_lines", strength = 0.8, lines = 60, center_y = 0.4 })
 	assert(near(the(rush).strength, 0.8) and the(rush).lines == 60 and the(rush).right == 1)
 	wpe.remove_postfx(rush)
+	-- Glitch: the picture breaking up like a bad video signal.
+	local broken = wpe.add_postfx({ effect = "glitch", strength = 0.7, blocks = 12, calm = 0 })
+	assert(near(the(broken).strength, 0.7) and the(broken).blocks == 12 and near(the(broken).rate, 14))
+	wpe.remove_postfx(broken)
 	-- Trails: a ribbon between two moving entities through where they were lately.
 	local trail_base, trail_tip = wpe.spawn("tour trail base"), wpe.spawn("tour trail tip")
 	wpe.set_position(trail_tip, vector.create(0, 1, 0))

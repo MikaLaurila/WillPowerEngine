@@ -267,6 +267,88 @@ static void test_environment_heat_haze(void) {
 
 /* ---- Speed lines -------------------------------------------------------------------------------------- */
 
+static void test_environment_glitch(void) {
+    /* Over a picture of white columns on black: whole at strength 0 and in calm moments, broken otherwise,
+     * the same for the same moment, a new one each step, only inside the part it is kept to, colors parting.
+     */
+    enum { W = 128, H = 72 };
+    WPE_Renderer* r = NULL;
+    WPE_TEST_ASSERT_OK(wpe_renderer_create(&(WPE_RendererDesc){.width = W, .height = H}, &r));
+    WPE_PostChain* chain = NULL;
+    WPE_TEST_ASSERT_OK(wpe_postfx_create(&chain));
+    const WPE_PostCamera camera = {.near_z = 0.1f, .far_z = 100.0f};
+    static WPE_Color picture[W * H], shots[7][W * H];
+    for (uint32_t i = 0; i < W * H; ++i)
+        picture[i] = (i % W) / 8 % 4 == 0 ? 0xFFFFFFFFu : 0xFF000000u;
+    uint32_t white = 0;
+    for (uint32_t i = 0; i < W * H; ++i)
+        white += picture[i] == 0xFFFFFFFFu;
+    WPE_PostFxConfig config = wpe_postfx_config_default(WPE_POSTFX_GLITCH);
+    WPE_TEST_ASSERT_EQ_STR("glitch", wpe_postfx_kind_name(config.kind));
+    config.glitch.strength = 1.0f;
+    config.glitch.calm = 0.0f;
+    /* 0: broken, 1: later in the same step, 2: the next step, 3: the right half only, 4: strength 0, 5:
+     * always calm, 6: strips and blocks sliding without the colors parting. */
+    for (int run = 0; run < 7; ++run) {
+        if (run == 1) wpe_postfx_advance(&config, 1, 0.03f); /* (0.42 of a step) */
+        if (run == 2) wpe_postfx_advance(&config, 1, 0.05f);
+        if (run == 3) config.glitch.left = 0.5f;
+        if (run == 4) config.glitch.strength = 0.0f;
+        if (run == 5) {
+            config.glitch.strength = 1.0f;
+            config.glitch.calm = 1.0f;
+        }
+        if (run == 6) {
+            config.glitch = wpe_glitch_default();
+            config.glitch.calm = config.glitch.split_pixels = 0.0f;
+            config.glitch.blocks = 0;
+        }
+        const WPE_PostEffect effect = wpe_postfx_from_config(&config);
+        WPE_TEST_ASSERT_OK(wpe_renderer_begin_frame(
+            r, &(WPE_ClearDesc){.clear_color = true, .color = 0xFF000000u, .clear_depth = true, .depth = 1}));
+        WPE_TEST_ASSERT_OK(wpe_renderer_end_frame(r));
+        memcpy(wpe_renderer_framebuffer_for_write(r)->color, picture, sizeof picture);
+        WPE_TEST_ASSERT_OK(wpe_postfx_apply(chain, r, &effect, 1, &camera));
+        memcpy(shots[run], wpe_renderer_framebuffer(r)->color, sizeof picture);
+    }
+    uint32_t broken = 0, tinted = 0, left = 0, right = 0, slid = 0, slid_white = 0;
+    for (uint32_t i = 0; i < W * H; ++i) {
+        const WPE_Color c = shots[0][i];
+        broken += c != picture[i];
+        tinted += c != 0xFFFFFFFFu && c != 0xFF000000u;
+        if (shots[3][i] != picture[i]) ++*(i % W < W / 2 ? &left : &right);
+        slid += shots[6][i] != picture[i];
+        slid_white += shots[6][i] == 0xFFFFFFFFu;
+        WPE_TEST_ASSERT_EQ_UINT(0xFFu, c >> 24);
+    }
+    WPE_TEST_ASSERT_MSG(broken > W * H / 10 && tinted > 100, "%u broken, %u tinted", broken, tinted);
+    WPE_TEST_ASSERT(memcmp(shots[0], shots[1], sizeof picture) == 0);
+    WPE_TEST_ASSERT(memcmp(shots[0], shots[2], sizeof picture) != 0);
+    WPE_TEST_ASSERT(left == 0 && right > 100);
+    WPE_TEST_ASSERT(memcmp(picture, shots[4], sizeof picture) == 0);
+    WPE_TEST_ASSERT(memcmp(picture, shots[5], sizeof picture) == 0);
+    WPE_TEST_ASSERT(slid > 100);
+    WPE_TEST_ASSERT_EQ_UINT(white, slid_white); /* Rows only slide round: nothing is lost. */
+
+    /* Its clock wraps, and any setting is safe. */
+    config.glitch.phase = 4095.9f;
+    wpe_postfx_advance(&config, 1, 0.05f);
+    WPE_TEST_ASSERT(config.glitch.phase >= 0.0f && config.glitch.phase < 1.0f);
+    uint32_t count = 0;
+    const WPE_PostFxParam* params = wpe_postfx_params(WPE_POSTFX_GLITCH, &count);
+    WPE_TEST_ASSERT_EQ_UINT(13, count);
+    for (int high = 0; high < 2; ++high) {
+        for (uint32_t k = 0; k < count; ++k)
+            wpe_postfx_param_set(&config, &params[k], high ? params[k].max : params[k].min);
+        config.glitch.calm = config.glitch.left = config.glitch.top = 0.0f;
+        config.glitch.strength = 1.0f;
+        const WPE_PostEffect effect = wpe_postfx_from_config(&config);
+        WPE_TEST_ASSERT_OK(wpe_postfx_apply(chain, r, &effect, 1, &camera));
+    }
+    wpe_postfx_destroy(chain);
+    wpe_renderer_destroy(r);
+}
+
 static void test_environment_speed_lines(void) {
     /* Streaks over a black frame around the edges: the middle stays clear, both sides get some, the lines are
      * wedges (thicker further out), and nothing is drawn outside the part of the screen they are kept to. */
@@ -667,6 +749,6 @@ static void test_environment_zones_blend(void) {
 
 WPE_TEST_MAIN(WPE_TEST_CASE(test_environment_lut_reading), WPE_TEST_CASE(test_environment_grade_mix),
               WPE_TEST_CASE(test_environment_grader), WPE_TEST_CASE(test_environment_heat_haze),
-              WPE_TEST_CASE(test_environment_speed_lines), WPE_TEST_CASE(test_environment_sun_rays),
-              WPE_TEST_CASE(test_environment_lens_flare), WPE_TEST_CASE(test_environment_zone_weight),
-              WPE_TEST_CASE(test_environment_zones_blend))
+              WPE_TEST_CASE(test_environment_speed_lines), WPE_TEST_CASE(test_environment_glitch),
+              WPE_TEST_CASE(test_environment_sun_rays), WPE_TEST_CASE(test_environment_lens_flare),
+              WPE_TEST_CASE(test_environment_zone_weight), WPE_TEST_CASE(test_environment_zones_blend))

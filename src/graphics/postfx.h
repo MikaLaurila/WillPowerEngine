@@ -440,6 +440,32 @@ WPE_PostEffect wpe_postfx_speed_lines(const WPE_SpeedLinesParams* params);
 /** @return The speed lines' default parameters. @thread_safety Any thread */
 WPE_SpeedLinesParams wpe_speed_lines_default(void);
 
+/* Glitch: a broken video signal. Several times a second a new broken picture: strips of it slide sideways,
+ * blocks show another part of it, red and blue come apart, and now and then it tears (everything below a line
+ * slides). Between them it is whole for a moment (`calm`). For a hard hit, a corrupted machine, a title. What
+ * slides out on one side comes in on the other. It can be kept to a part of the screen.
+ */
+#define WPE_POSTFX_MAX_GLITCH_BLOCKS 64u
+typedef struct WPE_GlitchParams {
+    float strength;     /* 0..1: how much breaks and how far it goes (0: none). */
+    float shift_pixels; /* The farthest a strip slides (blocks and tears go up to twice as far). */
+    float split_pixels; /* How far red and blue part where it breaks (less elsewhere). */
+    float strip_pixels; /* How tall the strips are (blocks are up to 2.5 times as tall). */
+    uint32_t blocks;    /* Blocks a picture has at full strength, 0..64. */
+    float tear;         /* 0..1: how often a picture is torn (times the strength). */
+    float calm;         /* 0..1: the share of moments that are whole. */
+    float rate;         /* Pictures per second (0: it stands still). */
+    uint32_t seed;      /* Picks the pictures. */
+    float left, top, right, bottom; /* The part of the screen that breaks (fractions). */
+    float phase; /* Not a parameter: pictures so far, advanced by wpe_postfx_advance() (wraps). */
+} WPE_GlitchParams;
+
+/** @return The glitch effect (the defaults when `params` is NULL). @thread_safety Any thread */
+WPE_PostEffect wpe_postfx_glitch(const WPE_GlitchParams* params);
+
+/** @return The glitch's default parameters. @thread_safety Any thread */
+WPE_GlitchParams wpe_glitch_default(void);
+
 /* ---- Configured effects (scene files, scripts) ---------------------------------------------------- */
 
 #define WPE_POSTFX_MAX_EFFECTS 8u /* Effects a scene can have. */
@@ -465,8 +491,9 @@ typedef enum WPE_PostFxKind {
     WPE_POSTFX_LENS_FLARE,
     WPE_POSTFX_BLOOM,
     WPE_POSTFX_SPEED_LINES,
+    WPE_POSTFX_GLITCH,
 } WPE_PostFxKind;
-#define WPE_POSTFX_KIND_COUNT 19u
+#define WPE_POSTFX_KIND_COUNT 20u
 
 /** One configured built-in effect; only the parameters matching `kind` are used. */
 typedef struct WPE_PostFxConfig {
@@ -491,6 +518,7 @@ typedef struct WPE_PostFxConfig {
     WPE_LensFlareParams lens_flare;
     WPE_BloomParams bloom;
     WPE_SpeedLinesParams speed_lines;
+    WPE_GlitchParams glitch;
     uint32_t skip_layers; /* WPE_PostEffect::skip_layers (0..255), a parameter every kind has. */
     uint32_t script_id;   /* Scripts' handle for it (wpe.add_postfx), given when they first see it; 0 = none
                              yet. Not saved. */
@@ -506,7 +534,7 @@ typedef struct WPE_PostFxParam {
 } WPE_PostFxParam;
 
 /** Moves the clocks of animated configured effects (the underwater wobble and waves, the heat haze, the
- * sun rays' shimmer, the speed lines' rush) on by `dt` seconds.
+ * sun rays' shimmer, the speed lines' rush, the glitch's pictures) on by `dt` seconds.
  * @thread_safety Thread owning the configs */
 void wpe_postfx_advance(WPE_PostFxConfig* configs, uint32_t count, float dt);
 

@@ -10,6 +10,10 @@ All notable changes to WillPowerEngine are recorded here. Backward-incompatible 
   longer visit triggers.
 
 ### Added
+- Glitch: a `glitch` post effect breaks the picture up like a bad video signal, several new pictures a second:
+  strips slide sideways (`shift_pixels`, `strip_pixels`), `blocks` show another part of it, red and blue come
+  apart (`split_pixels`), now and then it tears (`tear`), whole for moments between (`calm`, `rate`, `seed`),
+  over the whole screen or one part of it.
 - Afterimages (`WPE_Afterimages`, `WPE_COMP_AFTERIMAGES` 38, scene key `afterimages`,
   `wpe.set/get/clear/remove_afterimages`, `wpe.leave_afterimage`): a moving entity leaves tinted copies of its
   whole model behind (skinned pose, hat and sword included) that fade out by themselves, every `interval`
