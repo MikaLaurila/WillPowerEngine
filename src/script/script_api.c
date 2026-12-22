@@ -2250,8 +2250,13 @@ static int wpe__api_list_data(lua_State* L) {
 }
 
 static int wpe__api_open_data_folder(lua_State* L) {
-    const WPE_ScriptHost* host = wpe__script_host_from(L);
-    lua_pushboolean(L, host->app.open_save_folder && host->app.open_save_folder(host->app.user_data));
+    WPE_ScriptHost* host = wpe__script_host_from(L);
+    /* Windows waits here until its file manager has started, easily longer than the script's time budget:
+     * that wait isn't the script's. */
+    const double before = lua_clock();
+    const bool shown = host->app.open_save_folder && host->app.open_save_folder(host->app.user_data);
+    if (host->deadline > 0.0) host->deadline += lua_clock() - before;
+    lua_pushboolean(L, shown);
     return 1;
 }
 

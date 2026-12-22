@@ -1328,6 +1328,32 @@ static void test_script_saved_data(void) {
     free_fixture(&f);
 }
 
+static bool open_slowly(void* user_data) {
+    (void)user_data;
+    SDL_Delay(120); /* A cold start of the file manager: over the script's budget. */
+    return true;
+}
+
+static void test_script_opening_the_data_folder_costs_no_budget(void) {
+    Fixture f = {.assets = wpe_test_assets_create(ROOT, 0)};
+    WPE_TEST_ASSERT_OK(wpe_ecs_create(&f.ecs));
+    WPE_TEST_ASSERT_OK(wpe_scene_register_components(f.ecs));
+    const WPE_ScriptApp app = {.open_save_folder = open_slowly};
+    WPE_TEST_ASSERT_OK(wpe_script_host_create(
+        &(WPE_ScriptHostDesc){.ecs = f.ecs, .assets = f.assets.assets, .time_limit_ms = 50, .app = &app},
+        &f.host));
+    WPE_TEST_ASSERT_OK(wpe_script_host_run(f.host, "slow folder",
+                                           "assert(wpe.open_data_folder() == true)\n"
+                                           "local n = 0; for i = 1, 100 do n += i end; assert(n == 5050)"));
+    /* The script's own time still counts. */
+    quiet(true);
+    WPE_TEST_ASSERT_EQ_INT(
+        WPE_RESULT_ERROR,
+        wpe_script_host_run(f.host, "endless", "wpe.open_data_folder(); while true do end"));
+    quiet(false);
+    free_fixture(&f);
+}
+
 /* ---- Input, application services and 2D drawing ----------------------------------------------------- */
 
 typedef struct AppLog {
@@ -1530,6 +1556,7 @@ static void test_script_ecs_unregister_component(void) {
 WPE_TEST_MAIN(WPE_TEST_CASE(test_script_lifecycle_order), WPE_TEST_CASE(test_script_spawn_and_self_destroy),
               WPE_TEST_CASE(test_script_profiling), WPE_TEST_CASE(test_script_runtime_error_is_isolated),
               WPE_TEST_CASE(test_script_time_budget_interrupts_infinite_loop),
+              WPE_TEST_CASE(test_script_opening_the_data_folder_costs_no_budget),
               WPE_TEST_CASE(test_script_memory_limit), WPE_TEST_CASE(test_script_sandbox),
               WPE_TEST_CASE(test_script_attach_validation),
               WPE_TEST_CASE(test_script_on_destroy_is_restricted),

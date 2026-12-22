@@ -326,7 +326,7 @@ Games keep progress, settings and high scores with these. Data is stored per use
 | `wpe.load_data(name) -> value?` | What was saved under the name, or nil if nothing was. A damaged file raises an error. |
 | `wpe.delete_data(name) -> bool` | Removes a save; false if there was none. |
 | `wpe.list_data(prefix?) -> {name}` | The names of the saves there are (those starting with `prefix`, if given), sorted. A file someone put in the save directory counts too, if its name is a save name with `.json` after it: that is how players can swap saves (a ghost lap, a level they made). |
-| `wpe.open_data_folder() -> bool` | Shows the save directory in the system's file manager, so the player can take files from it or put files into it. false when there's no window (a headless run) or it couldn't be shown. |
+| `wpe.open_data_folder() -> bool` | Shows the save directory in the system's file manager, so the player can take files from it or put files into it. The time it takes to open doesn't count towards the script's time budget. false when there's no window (a headless run) or it couldn't be shown. |
 
 Names are 1 to 64 letters, digits, `_` and `-`. Functions, cyclic tables and non-finite numbers can't be saved (that raises an error). Vectors are stored as `{"$vector": [x, y, z]}`, so don't use a table with a single `"$vector"` key for anything else.
 

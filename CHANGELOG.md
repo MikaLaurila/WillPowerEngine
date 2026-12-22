@@ -5,6 +5,8 @@ All notable changes to WillPowerEngine are recorded here. Backward-incompatible 
 ## [Unreleased]
 
 ### Fixed
+- `wpe.open_data_folder()` no longer costs the calling script its time budget: on Windows, starting the file
+  manager could take longer than the budget, so the script was stopped and its menu froze.
 - A trigger overlapping a triangle-mesh collider (a checkpoint lying on a race track's road) asserted in Debug
   builds (Box3D can't test a sensor against a mesh) and tested an empty shape in Release: mesh colliders no
   longer visit triggers.
