@@ -50,7 +50,7 @@ Simple shapes don't need a 3D package. A `.prim` file is a small JSON descriptio
 |---|---|
 | `shape` | `"plane"` (XZ, facing +Y), `"box"` or `"sphere"`. Required. |
 | `size` | Plane: edge length (1). Box: `[x, y, z]` full extents (`[1, 1, 1]`). |
-| `radius`, `rings`, `segments` | Sphere: radius (0.5), latitude rings (12, 2..512) and longitude segments (24, 3..1024). Plane: `segments` per side (1). |
+| `radius`, `rings`, `segments` | Sphere: radius (0.5), latitude rings (12, 2..512) and longitude segments (24, 3..1024). Plane: `segments` per side (1). Box: quads along each axis, one number or `[x, y, z]` (1, 1..1024 each, about a million in all). More of them light a big floor's middle properly (light is worked out per vertex) and let bulges bend it ([scripting.md](scripting.md#bulges-in-the-ground)); a floor scaled to 60 x 6 x 8 m with `[240, 6, 24]` has a vertex every 25 to 33 cm on top. |
 | `color` | `[r, g, b]` or `[r, g, b, a]` (sRGB, 0..1; alpha below 1 renders blended). |
 | `metallic`, `roughness` | Material (0 and 0.6 by default). |
 | `emissive` | `[r, g, b]` glow. |

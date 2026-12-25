@@ -662,6 +662,18 @@ static int wpe__api_set_snow(lua_State* L) {
     return 0;
 }
 
+/* wpe.set_bend(entity, amount): bulges in the ground move every mesh in the subtree by `amount`. */
+static int wpe__api_set_bend(lua_State* L) {
+    const WPE_Entity entity = wpe__check_entity(L, 1);
+    const double amount = luaL_checknumber(L, 2);
+    if (!(amount >= 0.0 && amount <= 1.0)) luaL_errorL(L, "wpe.set_bend: the amount must be in 0..1");
+    WPE_MeshRenderer* meshes[WPE__TREE_MESHES];
+    const uint32_t count = wpe__tree_meshes(wpe__script_host_from(L)->ecs, entity, meshes);
+    for (uint32_t i = 0; i < count; ++i)
+        meshes[i]->bend = (float)amount;
+    return 0;
+}
+
 /* wpe.set_dissolve(entity, amount [, {edge, color, scale}]): every mesh in the subtree dissolves by `amount`
  * (0..1) in one pattern, kept in the entity's space; the options change the edge and the pattern. */
 static int wpe__api_set_dissolve(lua_State* L) {
@@ -4806,6 +4818,86 @@ static int wpe__api_remove_flame(lua_State* L) {
     return 0;
 }
 
+/* ---- Bulges in the ground -------------------------------------------------------------------------- */
+
+static const char* const wpe__bulge_shapes[] = {"ridge", "ring"};
+
+/* Changes (or adds) an entity's bulge. */
+static int wpe__api_set_bulge(lua_State* L) {
+    const WPE_Entity entity = wpe__check_entity(L, 1);
+    WPE_ScriptHost* host = wpe__script_host_from(L);
+    const int table = 2;
+    luaL_checktype(L, table, LUA_TTABLE);
+    const WPE_Bulge* existing = wpe_ecs_get_component(host->ecs, entity, WPE_COMP_BULGE);
+    WPE_Bulge b = existing ? *existing : wpe_bulge_default();
+    b.visible = wpe__field_bool(L, table, "visible", b.visible);
+    b.height = wpe__field_ranged(L, table, "set_bulge", "height", -1e3f, 1e3f, b.height);
+    b.width = wpe__field_ranged(L, table, "set_bulge", "width", 0.01f, 1e4f, b.width);
+    b.length = wpe__field_ranged(L, table, "set_bulge", "length", 0.01f, 1e4f, b.length);
+    b.radius = wpe__field_ranged(L, table, "set_bulge", "radius", 0.0f, 1e4f, b.radius);
+    b.depth = wpe__field_ranged(L, table, "set_bulge", "depth", 0.01f, 1e4f, b.depth);
+    b.lean = wpe__field_ranged(L, table, "set_bulge", "lean", -4.0f, 4.0f, b.lean);
+    b.rough = wpe__field_ranged(L, table, "set_bulge", "rough", 0.0f, 1.0f, b.rough);
+    lua_getfield(L, table, "shape");
+    if (!lua_isnil(L, -1)) {
+        const char* shape = luaL_checkstring(L, -1);
+        if (strcmp(shape, wpe__bulge_shapes[WPE_BULGE_RIDGE]) == 0)
+            b.shape = WPE_BULGE_RIDGE;
+        else if (strcmp(shape, wpe__bulge_shapes[WPE_BULGE_RING]) == 0)
+            b.shape = WPE_BULGE_RING;
+        else
+            luaL_errorL(L, "shape must be \"ridge\" or \"ring\"");
+    }
+    lua_pop(L, 1);
+    WPE_Bulge* live = wpe_ecs_get_component(host->ecs, entity, WPE_COMP_BULGE); /* Re-fetch. */
+    if (live) {
+        *live = b;
+        return 0;
+    }
+    wpe__check_unrestricted(L, "set_bulge");
+    wpe__raise_result(L, "set_bulge", wpe_ecs_add_component(host->ecs, entity, WPE_COMP_BULGE, &b, NULL));
+    return 0;
+}
+
+static int wpe__api_get_bulge(lua_State* L) {
+    const WPE_Entity entity = wpe__check_entity(L, 1);
+    const WPE_Bulge* found = wpe_ecs_get_component(wpe__script_host_from(L)->ecs, entity, WPE_COMP_BULGE);
+    if (!found) {
+        lua_pushnil(L);
+        return 1;
+    }
+    const WPE_Bulge b = *found; /* Copy before pushing. */
+    const struct {
+        const char* key;
+        double value;
+    } numbers[] = {{"height", b.height}, {"width", b.width}, {"length", b.length}, {"radius", b.radius},
+                   {"depth", b.depth},   {"lean", b.lean},   {"rough", b.rough}};
+    lua_createtable(L, 0, 9);
+    for (size_t i = 0; i < sizeof numbers / sizeof numbers[0]; ++i) {
+        lua_pushnumber(L, numbers[i].value);
+        lua_setfield(L, -2, numbers[i].key);
+    }
+    lua_pushstring(L, wpe__bulge_shapes[b.shape]);
+    lua_setfield(L, -2, "shape");
+    lua_pushboolean(L, b.visible);
+    lua_setfield(L, -2, "visible");
+    return 1;
+}
+
+static int wpe__api_remove_bulge(lua_State* L) {
+    WPE_ScriptHost* host = wpe__check_unrestricted(L, "remove_bulge");
+    const WPE_Entity entity = wpe__check_entity(L, 1);
+    if (wpe_ecs_has_component(host->ecs, entity, WPE_COMP_BULGE))
+        wpe__raise_result(L, "remove_bulge", wpe_ecs_remove_component(host->ecs, entity, WPE_COMP_BULGE));
+    return 0;
+}
+
+/* wpe.get_bulge_lift(point): how many meters bulges lift the ground there. */
+static int wpe__api_get_bulge_lift(lua_State* L) {
+    lua_pushnumber(L, wpe_bulge_lift(wpe__script_host_from(L)->ecs, wpe__check_vec3(L, 1)));
+    return 1;
+}
+
 /* ---- Ropes ---------------------------------------------------------------------------------------- */
 
 /* An entity field of a rope table: nil keeps it, false clears it. */
@@ -6467,6 +6559,7 @@ static const luaL_Reg wpe__api[] = {
     {"set_unlit", wpe__api_set_unlit},
     {"set_reflection", wpe__api_set_reflection},
     {"set_snow", wpe__api_set_snow},
+    {"set_bend", wpe__api_set_bend},
     {"set_dissolve", wpe__api_set_dissolve},
     {"get_dissolve", wpe__api_get_dissolve},
     {"set_coat", wpe__api_set_coat},
@@ -6684,6 +6777,10 @@ static const luaL_Reg wpe__api[] = {
     {"set_flame", wpe__api_set_flame},
     {"get_flame", wpe__api_get_flame},
     {"remove_flame", wpe__api_remove_flame},
+    {"set_bulge", wpe__api_set_bulge},
+    {"get_bulge", wpe__api_get_bulge},
+    {"remove_bulge", wpe__api_remove_bulge},
+    {"get_bulge_lift", wpe__api_get_bulge_lift},
     {"set_rope", wpe__api_set_rope},
     {"get_rope", wpe__api_get_rope},
     {"reset_rope", wpe__api_reset_rope},

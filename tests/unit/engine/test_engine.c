@@ -284,6 +284,7 @@ static void test_engine_scene_round_trip(void) {
                                      WPE_COMP_SPRING_BONE,
                                      WPE_COMP_AFTERIMAGES,
                                      WPE_COMP_FLAME,
+                                     WPE_COMP_BULGE,
                                      WPE_COMP_SLASH,
                                      WPE_COMP_WATER,
                                      WPE_COMP_BLOB_SHADOW,
@@ -512,7 +513,7 @@ static void test_engine_scene_rejects_mistakes_and_rolls_back(void) {
 }
 
 /* A game-defined component with an entity reference, saved through a serializer. */
-#define COMP_FOLLOWER 40u
+#define COMP_FOLLOWER WPE_COMP_USER_FIRST
 typedef struct Follower {
     float speed;
     WPE_Entity target;

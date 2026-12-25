@@ -52,6 +52,19 @@ WPE_Material wpe_material_solid(WPE_Vec4 color, float metallic, float roughness)
 [[nodiscard]] WPE_Result wpe_model_create_box(WPE_Vec3 size, const WPE_Material* material,
                                               WPE_Model** out_model);
 
+/** The most quads wpe_model_create_box_segments() makes. */
+#define WPE_MODEL_MAX_BOX_QUADS (1u << 20)
+
+/**
+ * wpe_model_create_box() with its faces split into a grid of quads: vertices for the light, and for bulges in
+ * the ground (WPE_Bulge) to move.
+ *
+ * @param segments Quads along X, Y and Z, 1..1024 each, at most WPE_MODEL_MAX_BOX_QUADS in all.
+ * @thread_safety Any thread
+ */
+[[nodiscard]] WPE_Result wpe_model_create_box_segments(WPE_Vec3 size, const uint32_t segments[3],
+                                                       const WPE_Material* material, WPE_Model** out_model);
+
 /**
  * Creates a UV sphere centered at the origin (latitude rings from pole to pole, longitude segments
  * around +Y). UVs wrap once around and run from the top pole (v = 0) to the bottom (v = 1).
@@ -65,11 +78,11 @@ WPE_Material wpe_material_solid(WPE_Vec4 color, float metallic, float roughness)
 /**
  * Builds a model from a primitive description (a ".prim" JSON file, see docs/assets.md), e.g.
  * `{"shape": "box", "size": [1, 2, 1], "color": [0.9, 0.5, 0.1], "roughness": 0.4}`.
- * Shapes: "plane" (size, segments), "box" (size [x, y, z]), "sphere" (radius, rings, segments).
- * Material keys: color (RGB or RGBA, sRGB), metallic, roughness, emissive (RGB), double_sided; boxes take
- * "faces" (per-face vertex colors, a top-to-bottom gradient on upright faces); texture keys
- * (texture, tile, tile_space, filter) are read but need wpe_model_load_primitive() to load the image.
- * Unknown keys are errors.
+ * Shapes: "plane" (size, segments), "box" (size [x, y, z], segments: one number or [x, y, z]), "sphere"
+ * (radius, rings, segments). Material keys: color (RGB or RGBA, sRGB), metallic, roughness, emissive (RGB),
+ * double_sided; boxes take "faces" (per-face vertex colors, a top-to-bottom gradient on upright faces);
+ * texture keys (texture, tile, tile_space, filter) are read but need wpe_model_load_primitive() to load the
+ * image. Unknown keys are errors.
  *
  * @param name Used in error messages (usually the asset path).
  * @return WPE_RESULT_OK, WPE_RESULT_ERROR_NULL_ARG, WPE_RESULT_ERROR_PARSE (logged with the reason)

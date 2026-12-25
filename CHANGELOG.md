@@ -12,6 +12,13 @@ All notable changes to WillPowerEngine are recorded here. Backward-incompatible 
   longer visit triggers.
 
 ### Added
+- Bulges (`WPE_Bulge`, `WPE_COMP_BULGE` 40, scene key `bulge`, `wpe.set/get/remove_bulge`): a swelling that
+  travels through the ground as its entity moves, a straight `ridge` (a quake's shockwave) or a `ring` (a slam's,
+  or a round hump or dent), leaning and lumpy as wanted. It really moves the vertices, with their light and
+  shadows, of meshes with a `bend` (scene key, `wpe.set_bend`); colliders stay flat. `wpe.get_bulge_lift` says how
+  high the ground is lifted at a point.
+- Box `.prim`s take `segments` (one number or `[x, y, z]`): a grid of vertices per face, for bulges to bend and
+  for smoother light from lamps. The box's `segments` was ignored before.
 - Flames (`WPE_Flame`, `WPE_COMP_FLAME` 39, scene key `flame`, `wpe.set/get/remove_flame`): a stylized flame in
   three flat bands of color that licks, throws off loose pieces, streams back from its entity's movement, whips
   round in turns, flattens in a jump and bends in the scene's wind. `strength` 1 to 0 puts it out. The sample

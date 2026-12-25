@@ -95,6 +95,10 @@ typedef struct WPE_MeshRenderer {
      * and the meshes of one model (a trunk and its leaves) sway together. Grass 1, leaves less. Skinned
      * meshes ignore it. */
     float wind;
+    /* How much bulges in the ground (WPE_Bulge) move it: 0 not at all (default), 1 fully. For floors, which
+     * need vertices to bend (a box or plane `.prim` with `segments`). Only the picture bends, never the
+     * colliders. Skinned meshes ignore it. */
+    float bend;
     /* How much it mirrors the environment (WPE_SceneRenderSettings.reflection): 0 none (default) .. 1 fully,
      * screen-blended over the lit color, so bright parts of the environment shine on it and dark ones leave
      * it be; the bright bands and the sun's glint slide over it as it turns. Car paint 0.4..0.7, chrome 1.
@@ -1068,6 +1072,39 @@ typedef struct WPE_Water {
 
 /** @return Waves 0.1 m high, 3 m apart, moving at 1 m/s, with a 0.2 shimmer. @thread_safety Any thread */
 WPE_Water wpe_water_default(void);
+
+/** The shapes of a WPE_Bulge. */
+typedef enum WPE_BulgeShape {
+    WPE_BULGE_RIDGE = 0, /* A straight ridge across its way: a shockwave running along the floor. */
+    WPE_BULGE_RING       /* A ring of `radius` around it; radius 0: a round hump. */
+} WPE_BulgeShape;
+
+/**
+ * A swelling in the ground: the vertex shader pushes up the vertices of every mesh with a `bend`
+ * (WPE_MeshRenderer) around the entity, with their lighting and shadows. Its entity stands on the surface:
+ * move it and the bulge travels through the floor. It keeps its size in meters whatever the entity's scale.
+ * Colliders stay flat (it is a picture), so what stands there can be lifted by wpe_bulge_lift().
+ */
+typedef struct WPE_Bulge {
+    WPE_BulgeShape shape;
+    float height; /* Meters the crest rises; negative: a dent. */
+    float width;  /* Meters from flat ground over the crest to flat ground (> 0). */
+    float length; /* Ridges: meters across (> 0); the ends slope down. */
+    float radius; /* Rings: meters from the entity to the crest (>= 0). */
+    float depth;  /* Meters below (and above) the entity over which the bulge fades (> 0): how far down a
+                     floor's front face stretches. */
+    float lean;   /* Meters the crest leans toward the entity's +X (a ring's: outward) per meter it rises. */
+    float rough;  /* 0..1: how lumpy it is, as broken ground. */
+    bool visible;
+} WPE_Bulge;
+
+/** @return A visible ridge 0.6 m high, 2 m wide and 4 m long, fading over 1 m, not leaning, 0.3 rough (a
+ * ring's radius 0). @thread_safety Any thread */
+WPE_Bulge wpe_bulge_default(void);
+
+/** @return How many meters the world's bulges lift the ground at a point on it (of a mesh with `bend` 1):
+ * negative in a dent. Entities' world matrices as last updated. @thread_safety Thread owning the world */
+float wpe_bulge_lift(const WPE_Ecs* ecs, WPE_Vec3 point);
 
 /**
  * A round shadow dropped straight down from a point of the entity (its origin plus `offset`, in the entity's

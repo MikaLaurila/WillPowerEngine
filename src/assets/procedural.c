@@ -169,33 +169,67 @@ WPE_Result wpe_model_create_plane(float size, uint32_t segments, const WPE_Mater
 }
 
 WPE_Result wpe_model_create_box(WPE_Vec3 size, const WPE_Material* material, WPE_Model** out_model) {
-    if (!out_model) return WPE_RESULT_ERROR_NULL_ARG;
+    return wpe_model_create_box_segments(size, (const uint32_t[3]){1, 1, 1}, material, out_model);
+}
+
+WPE_Result wpe_model_create_box_segments(WPE_Vec3 size, const uint32_t segments[3],
+                                         const WPE_Material* material, WPE_Model** out_model) {
+    if (!out_model || !segments) return WPE_RESULT_ERROR_NULL_ARG;
     if (!(size.x > 0.0f && size.y > 0.0f && size.z > 0.0f)) return WPE_RESULT_ERROR_INVALID_ARG;
-    /* Per face: normal n and tangents u, v with u x v = n, so corners (-u-v, +u-v, +u+v, -u+v) are CCW. */
-    static const float faces[6][3][3] = {
-        {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}}, {{-1, 0, 0}, {0, 0, 1}, {0, 1, 0}},
-        {{0, 1, 0}, {0, 0, 1}, {1, 0, 0}}, {{0, -1, 0}, {1, 0, 0}, {0, 0, 1}},
-        {{0, 0, 1}, {1, 0, 0}, {0, 1, 0}}, {{0, 0, -1}, {0, 1, 0}, {1, 0, 0}},
-    };
-    static const float corners[4][2] = {{-1, -1}, {1, -1}, {1, 1}, {-1, 1}};
-    WPE_MeshVertex vertices[24];
-    uint32_t indices[36];
-    const WPE_Vec3 half = wpe_vec3_scale(size, 0.5f);
-    for (uint32_t f = 0; f < 6; ++f) {
-        const WPE_Vec3 n = wpe_vec3(faces[f][0][0], faces[f][0][1], faces[f][0][2]);
-        const WPE_Vec3 u = wpe_vec3(faces[f][1][0], faces[f][1][1], faces[f][1][2]);
-        const WPE_Vec3 v = wpe_vec3(faces[f][2][0], faces[f][2][1], faces[f][2][2]);
-        for (uint32_t c = 0; c < 4; ++c) {
-            const WPE_Vec3 unit = wpe_vec3_add(
-                n, wpe_vec3_add(wpe_vec3_scale(u, corners[c][0]), wpe_vec3_scale(v, corners[c][1])));
-            vertices[f * 4 + c] = wpe__vertex(wpe_vec3_mul(unit, half), n, u, (corners[c][0] + 1) * 0.5f,
-                                              (1 - corners[c][1]) * 0.5f);
-        }
-        const uint32_t b = f * 4;
-        const uint32_t face_indices[6] = {b, b + 1, b + 2, b, b + 2, b + 3};
-        memcpy(&indices[(size_t)f * 6], face_indices, sizeof face_indices);
+    for (int i = 0; i < 3; ++i) {
+        if (segments[i] == 0 || segments[i] > 1024) return WPE_RESULT_ERROR_INVALID_ARG;
     }
-    return wpe_model_create_mesh(vertices, 24, indices, 36, material, "box", out_model);
+    /* Per face: normal n and tangents u, v (each an axis and its sign) with u x v = n, so the corners
+     * (-u-v, +u-v, +u+v, -u+v) are counter-clockwise. */
+    static const struct {
+        float n[3];
+        uint32_t u, v; /* Axes; both point along +. */
+    } faces[6] = {{{1, 0, 0}, 1, 2},  {{-1, 0, 0}, 2, 1}, {{0, 1, 0}, 2, 0},
+                  {{0, -1, 0}, 0, 2}, {{0, 0, 1}, 0, 1},  {{0, 0, -1}, 1, 0}};
+    uint32_t vertex_count = 0, quads = 0;
+    for (uint32_t f = 0; f < 6; ++f) {
+        const uint32_t across = segments[faces[f].u], up = segments[faces[f].v];
+        vertex_count += (across + 1) * (up + 1);
+        quads += across * up;
+    }
+    if (quads > WPE_MODEL_MAX_BOX_QUADS) return WPE_RESULT_ERROR_INVALID_ARG;
+    WPE_MeshVertex* vertices = wpe_alloc((size_t)vertex_count * sizeof *vertices);
+    uint32_t* indices = wpe_alloc((size_t)quads * 6 * sizeof *indices);
+    if (!vertices || !indices) {
+        wpe_free(vertices);
+        wpe_free(indices);
+        return WPE_RESULT_ERROR_OUT_OF_MEMORY;
+    }
+    uint32_t vertex = 0, index = 0;
+    for (uint32_t f = 0; f < 6; ++f) {
+        const uint32_t across = segments[faces[f].u], up = segments[faces[f].v], row = across + 1;
+        const WPE_Vec3 n = wpe_vec3(faces[f].n[0], faces[f].n[1], faces[f].n[2]);
+        WPE_Vec3 tangent = wpe_vec3(0, 0, 0);
+        tangent.v[faces[f].u] = 1.0f;
+        const uint32_t first = vertex;
+        for (uint32_t j = 0; j <= up; ++j) {
+            for (uint32_t i = 0; i <= across; ++i) {
+                const float s = (float)i / (float)across, t = (float)j / (float)up;
+                WPE_Vec3 at = wpe_vec3_scale(n, 0.5f);
+                at.v[faces[f].u] = s - 0.5f;
+                at.v[faces[f].v] = t - 0.5f;
+                vertices[vertex++] = wpe__vertex(wpe_vec3_mul(at, size), n, tangent, s, 1.0f - t);
+            }
+        }
+        for (uint32_t j = 0; j < up; ++j) {
+            for (uint32_t i = 0; i < across; ++i) {
+                const uint32_t a = first + j * row + i;
+                const uint32_t quad[6] = {a, a + 1, a + row + 1, a, a + row + 1, a + row};
+                memcpy(&indices[index], quad, sizeof quad);
+                index += 6;
+            }
+        }
+    }
+    const WPE_Result result =
+        wpe_model_create_mesh(vertices, vertex_count, indices, index, material, "box", out_model);
+    wpe_free(vertices);
+    wpe_free(indices);
+    return result;
 }
 
 WPE_Result wpe_model_create_sphere(float radius, uint32_t rings, uint32_t segments,
@@ -279,6 +313,27 @@ static bool wpe__prim_number(const WPE_JsonValue* root, const char* key, float* 
         return false;
     }
     *io_value = (float)wpe_json_number(value, 0.0);
+    return true;
+}
+
+/* Reads "segments": one number (*out_all), or for a box also one per axis (`out_box`, 1 where unset). */
+static bool wpe__prim_segments(const WPE_JsonValue* root, const char* shape, float* out_all,
+                               uint32_t out_box[3], const char* name) {
+    const WPE_JsonValue* value = wpe_json_get(root, "segments");
+    const bool box = shape && strcmp(shape, "box") == 0;
+    if (!value || !box) return wpe__prim_number(root, "segments", out_all, name);
+    float each[3] = {1, 1, 1};
+    if (wpe_json_type(value) == WPE_JSON_NUMBER)
+        each[0] = each[1] = each[2] = (float)wpe_json_number(value, 0.0);
+    else if (!wpe__prim_numbers(value, 3, 3, each, name, "segments"))
+        return false;
+    for (int i = 0; i < 3; ++i) {
+        if (!(each[i] >= 1.0f && each[i] <= 1024.0f) || each[i] != floorf(each[i])) {
+            wpe_log_error("'%s': a box's \"segments\" must be whole numbers from 1 to 1024", name);
+            return false;
+        }
+        out_box[i] = (uint32_t)each[i];
+    }
     return true;
 }
 
@@ -438,6 +493,7 @@ WPE_Result wpe_model_load_primitive(const char* text, size_t size, const char* n
 
     float color[4] = {1, 1, 1, 1}, emissive[3] = {0, 0, 0}, size3[3] = {1, 1, 1};
     float metallic = 0.0f, roughness = 0.6f, radius = 0.5f, segments = 0.0f, rings = 0.0f;
+    uint32_t box_segments[3] = {1, 1, 1};
     const char* shape = wpe_json_string(wpe_json_get(root, "shape"));
     if (result == WPE_RESULT_OK &&
         (!wpe__prim_numbers(wpe_json_get(root, "color"), 3, 4, color, name, "color") ||
@@ -445,7 +501,7 @@ WPE_Result wpe_model_load_primitive(const char* text, size_t size, const char* n
          !wpe__prim_number(root, "metallic", &metallic, name) ||
          !wpe__prim_number(root, "roughness", &roughness, name) ||
          !wpe__prim_number(root, "radius", &radius, name) ||
-         !wpe__prim_number(root, "segments", &segments, name) ||
+         !wpe__prim_segments(root, shape, &segments, box_segments, name) ||
          !wpe__prim_number(root, "rings", &rings, name)))
         result = WPE_RESULT_ERROR_PARSE;
     /* Counts must be whole numbers in range before they are converted. */
@@ -522,14 +578,17 @@ WPE_Result wpe_model_load_primitive(const char* text, size_t size, const char* n
     } else if (strcmp(shape, "box") == 0) {
         if (!wpe__prim_numbers(size_value, 3, 3, size3, name, "size")) result = WPE_RESULT_ERROR_PARSE;
         if (result == WPE_RESULT_OK)
-            result = wpe_model_create_box(wpe_vec3(size3[0], size3[1], size3[2]), &material, out_model);
+            result = wpe_model_create_box_segments(wpe_vec3(size3[0], size3[1], size3[2]), box_segments,
+                                                   &material, out_model);
         /* Face colors go into the vertex colors (multiplying the material's color and texture). */
         for (uint32_t i = 0; result == WPE_RESULT_OK && faces_value && i < (*out_model)->vertex_count; ++i) {
             WPE_MeshVertex* vertex = &(*out_model)->vertices[i];
-            const wpe__PrimFace* face = &faces[i / 4];
-            const float* rgb = vertex->position.y > 0.0f ? face->top : face->bottom;
+            const WPE_Vec3 n = vertex->normal;
+            const uint32_t axis = n.x != 0.0f ? 0 : (n.y != 0.0f ? 1 : 2);
+            const wpe__PrimFace* face = &faces[axis * 2 + (n.v[axis] > 0.0f ? 0 : 1)];
+            const float up = vertex->position.y / size3[1] + 0.5f;
             for (int c = 0; c < 3; ++c)
-                vertex->color[c] = rgb[c];
+                vertex->color[c] = face->bottom[c] + (face->top[c] - face->bottom[c]) * up;
         }
     } else if (strcmp(shape, "sphere") == 0) {
         result = wpe_model_create_sphere(radius, rings > 0.0f ? (uint32_t)rings : 12u,

@@ -33,6 +33,8 @@ if(NOT hash_a STREQUAL hash_b)
 endif()
 
 file(GLOB_RECURSE sources RELATIVE "${SOURCE}" "${SOURCE}/*")
+# (Hidden files stay out of archives: the editor leaves the Claude skill in a project it has opened.)
+list(FILTER sources EXCLUDE REGEX "(^|/)\\.")
 list(LENGTH sources count)
 if(count EQUAL 0)
     message(FATAL_ERROR "no source files found in ${SOURCE}")

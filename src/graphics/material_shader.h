@@ -94,6 +94,20 @@ typedef struct WPE_WindUniforms {
     float height_base;
 } WPE_WindUniforms;
 
+/** One bulge in the ground (WPE_Bulge) as the shader applies it. */
+typedef struct WPE_BulgeUniforms {
+    WPE_Vec3 center;    /* World space, at the height of the ground's surface. */
+    float dir_x, dir_z; /* Unit direction (on the ground) a ridge travels in. */
+    float height;       /* Meters the crest rises (negative: sinks). */
+    float half_width;   /* Meters from the crest to where the ground is flat again. */
+    float half_length;  /* Ridges: meters from the middle to an end. */
+    float radius;       /* Rings: meters from the center to the crest. */
+    float depth;        /* Meters above and below `center` over which it fades out. */
+    float lean;         /* Meters the crest leans forward (a ring: outward) per meter it rises. */
+    float rough;        /* 0..1: how much of the height the lumps take away. */
+    bool ring;
+} WPE_BulgeUniforms;
+
 /**
  * What reflective meshes mirror (WPE_MaterialUniforms.reflection): a panorama image, or a sky gradient, with
  * a glint where the sun is. Looked up per pixel by the direction a view ray bounces off the surface (from the
@@ -199,6 +213,11 @@ typedef struct WPE_MaterialUniforms {
     /* Wind: vertices sway in world space by `winds` (projected by `view_projection` as for water). */
     bool wind;
     WPE_WindUniforms winds;
+    /* Bulges: the first `bulge_count` of `bulges` push vertices in world space, by `bend` (projected by
+     * `view_projection` as for water). */
+    const WPE_BulgeUniforms* bulges;
+    uint32_t bulge_count;
+    float bend;
     WPE_Mat4 view_projection;
     /* Blob shadows over this mesh, the first `blob_shadow_count`: the darkest one at each pixel scales the
      * color (before fog) by 1 - its amount. */
@@ -352,6 +371,14 @@ void wpe_water_wave(const WPE_WaveUniforms* waves, float x, float z, float* out_
  * @thread_safety Any thread
  */
 WPE_Vec3 wpe_wind_offset(const WPE_WindUniforms* wind, WPE_Vec3 world, WPE_Vec3 local);
+
+/**
+ * How far bulges move a vertex at `world`: each one's crest shape at its place on the ground, lumpy by
+ * `rough`, fading out `depth` meters above and below the surface, plus the lean; overlapping bulges add up.
+ *
+ * @thread_safety Any thread
+ */
+WPE_Vec3 wpe_bulge_offset(const WPE_BulgeUniforms* bulges, uint32_t count, WPE_Vec3 world);
 
 /** @return Blinn-Phong exponent for a glossiness in [0, 1] (2 at 0, 2048 at 1). @thread_safety Any thread */
 float wpe_material_shininess(float glossiness);

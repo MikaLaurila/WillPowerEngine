@@ -4139,6 +4139,163 @@ static void test_graphics_uv_offset_and_water_render(void) {
     wpe_test_assets_destroy(&t);
 }
 
+/* ---- Bulges in the ground -------------------------------------------------------------------------------
+ */
+
+static void test_graphics_bulge_shapes(void) {
+    WPE_BulgeUniforms b = {.center = {{2, 1, 0}},
+                           .dir_x = 1.0f,
+                           .height = 0.8f,
+                           .half_width = 1.0f,
+                           .half_length = 3.0f,
+                           .depth = 1.0f};
+    /* A ridge: highest along its middle, flat again half its width before and behind it. */
+    WPE_TEST_ASSERT_NEAR(0.8, wpe_bulge_offset(&b, 1, wpe_vec3(2, 1, 0)).y, 1e-6);
+    WPE_TEST_ASSERT_NEAR(0.8, wpe_bulge_offset(&b, 1, wpe_vec3(2, 1, 1.5f)).y, 1e-6);
+    const float side = wpe_bulge_offset(&b, 1, wpe_vec3(2.5f, 1, 0)).y;
+    WPE_TEST_ASSERT(side > 0.2f && side < 0.7f);
+    WPE_TEST_ASSERT_NEAR(side, wpe_bulge_offset(&b, 1, wpe_vec3(1.5f, 1, 0)).y, 1e-6);
+    WPE_TEST_ASSERT(wpe_bulge_offset(&b, 1, wpe_vec3(3.01f, 1, 0)).y == 0.0f);
+    /* Its ends slope down, and there is nothing past them. */
+    const float end = wpe_bulge_offset(&b, 1, wpe_vec3(2, 1, 2.5f)).y;
+    WPE_TEST_ASSERT(end > 0.0f && end < 0.8f);
+    WPE_TEST_ASSERT(wpe_bulge_offset(&b, 1, wpe_vec3(2, 1, 3.0f)).y == 0.0f);
+    /* It fades out below (and above) the surface, so a floor's underside stays put. */
+    const float below = wpe_bulge_offset(&b, 1, wpe_vec3(2, 0.5f, 0)).y;
+    WPE_TEST_ASSERT(below > 0.0f && below < 0.8f);
+    WPE_TEST_ASSERT(wpe_bulge_offset(&b, 1, wpe_vec3(2, 0, 0)).y == 0.0f);
+    WPE_TEST_ASSERT(wpe_bulge_offset(&b, 1, wpe_vec3(2, 2, 0)).y == 0.0f);
+    /* Without a lean it only goes up; with one the crest goes forward by its share of the rise. */
+    WPE_TEST_ASSERT(wpe_bulge_offset(&b, 1, wpe_vec3(2, 1, 0)).x == 0.0f);
+    b.lean = 0.5f;
+    WPE_TEST_ASSERT_NEAR(0.4, wpe_bulge_offset(&b, 1, wpe_vec3(2, 1, 0)).x, 1e-6);
+    /* Turned a quarter, it runs along Z. */
+    b.dir_x = 0.0f;
+    b.dir_z = 1.0f;
+    WPE_TEST_ASSERT_NEAR(0.8, wpe_bulge_offset(&b, 1, wpe_vec3(3.5f, 1, 0)).y, 1e-6);
+    WPE_TEST_ASSERT_NEAR(0.4, wpe_bulge_offset(&b, 1, wpe_vec3(2, 1, 0)).z, 1e-6);
+    WPE_TEST_ASSERT(wpe_bulge_offset(&b, 1, wpe_vec3(2, 1, 1.2f)).y == 0.0f);
+
+    /* A ring: the same height all round at its radius, flat in the middle, leaning outward. */
+    b.ring = true;
+    b.radius = 3.0f;
+    for (int i = 0; i < 8; ++i) {
+        const float a = (float)i * WPE_PI / 4.0f;
+        const WPE_Vec3 at = wpe_bulge_offset(&b, 1, wpe_vec3(2 + 3 * cosf(a), 1, 3 * sinf(a)));
+        WPE_TEST_ASSERT_NEAR(0.8, at.y, 1e-5);
+        WPE_TEST_ASSERT_NEAR(0.4 * (double)cosf(a), at.x, 1e-5);
+        WPE_TEST_ASSERT_NEAR(0.4 * (double)sinf(a), at.z, 1e-5);
+    }
+    WPE_TEST_ASSERT(wpe_bulge_offset(&b, 1, wpe_vec3(2, 1, 0)).y == 0.0f);
+    b.radius = 0.0f; /* A hump. */
+    WPE_TEST_ASSERT_NEAR(0.8, wpe_bulge_offset(&b, 1, wpe_vec3(2, 1, 0)).y, 1e-6);
+
+    /* Lumps only take away, and stay where they are in the world while the bulge passes. */
+    b.rough = 0.5f;
+    bool lumpy = false;
+    for (int i = 0; i < 40; ++i) {
+        b.center.x = 0.21f * (float)i;
+        const float y = wpe_bulge_offset(&b, 1, wpe_vec3(b.center.x, 1, 0)).y;
+        WPE_TEST_ASSERT(y >= 0.4f - 1e-5f && y <= 0.8f + 1e-5f);
+        lumpy = lumpy || y < 0.65f;
+    }
+    WPE_TEST_ASSERT(lumpy);
+    /* Two in one place add up; a dent takes away. */
+    b.rough = 0.0f;
+    WPE_BulgeUniforms both[2] = {b, b};
+    both[1].height = -0.3f;
+    WPE_TEST_ASSERT_NEAR(0.5, wpe_bulge_offset(both, 2, wpe_vec3(b.center.x, 1, 0)).y, 1e-6);
+}
+
+static void test_graphics_bulge_bends_the_ground(void) {
+    WPE_TestAssets t = wpe_test_assets_create(WPE_TEST_ASSETS_DIR, 0);
+    const WPE_Material gray = wpe_material_solid(wpe_vec4(0.8f, 0.8f, 0.8f, 1), 0.0f, 1.0f);
+    WPE_Model* slab = NULL;
+    WPE_TEST_ASSERT_OK(
+        wpe_model_create_box_segments(wpe_vec3(8, 2, 8), (const uint32_t[3]){32, 2, 32}, &gray, &slab));
+    const WPE_AssetHandle asset = wpe_test_add_model(t.assets, "test/slab", slab);
+    WPE_Ecs* ecs = make_world(t.assets);
+    const WPE_Entity ground = spawn_mesh(ecs, asset, wpe_vec3(0, -1, 0)); /* Its top at 0. */
+    const WPE_Quat down = wpe_quat_from_axis_angle(wpe_vec3(1, 0, 0), -WPE_PI * 0.5f);
+    const WPE_Entity camera = spawn_camera(ecs, wpe_vec3(0, 6, 0), down);
+    WPE_Renderer* renderer = NULL;
+    WPE_TEST_ASSERT_OK(wpe_renderer_create(&(WPE_RendererDesc){.width = 64, .height = 48}, &renderer));
+    WPE_SceneRenderer* sr = NULL;
+    WPE_TEST_ASSERT_OK(wpe_scene_renderer_create(&sr));
+    static WPE_Color still[64 * 48];
+    const WPE_Framebuffer* fb = render_scene(renderer, sr, ecs, camera, NULL);
+    const size_t middle = (size_t)(fb->height / 2) * fb->width + fb->width / 2;
+    const float flat_depth = fb->depth[middle];
+    memcpy(still, fb->color, sizeof still);
+
+    /* A bulge leaves meshes that don't bend alone. */
+    WPE_Bulge settings = wpe_bulge_default();
+    settings.height = 1.0f;
+    settings.rough = 0.0f;
+    const WPE_Entity wave = spawn_mesh(ecs, WPE_ASSET_NONE, wpe_vec3(0, 0, 0));
+    WPE_TEST_ASSERT_OK(wpe_ecs_add_component(ecs, wave, WPE_COMP_BULGE, &settings, NULL));
+    WPE_TEST_ASSERT(same_frame(render_scene(renderer, sr, ecs, camera, NULL), still));
+    WPE_TEST_ASSERT_NEAR(1.0, wpe_bulge_lift(ecs, wpe_vec3(0, 0, 0)), 1e-5);
+    WPE_TEST_ASSERT(wpe_bulge_lift(ecs, wpe_vec3(3, 0, 0)) == 0.0f);
+
+    /* The ground rises toward the camera, by as much as it bends, and its slopes are lit differently. */
+    mesh_of(ecs, ground)->bend = 1.0f;
+    fb = render_scene(renderer, sr, ecs, camera, NULL);
+    const float full = fb->depth[middle];
+    WPE_TEST_ASSERT(full < flat_depth);
+    WPE_TEST_ASSERT(!same_frame(fb, still));
+    mesh_of(ecs, ground)->bend = 0.5f;
+    const float half = render_scene(renderer, sr, ecs, camera, NULL)->depth[middle];
+    WPE_TEST_ASSERT(half < flat_depth && half > full);
+    mesh_of(ecs, ground)->bend = 1.0f;
+
+    /* It travels with its entity (elsewhere the middle is flat again), and a dent goes the other way. */
+    WPE_Transform* at = wpe_ecs_get_component(ecs, wave, WPE_COMP_TRANSFORM);
+    at->position.x = 2.0f;
+    WPE_TEST_ASSERT_OK(wpe_scene_update_transforms(ecs));
+    WPE_TEST_ASSERT_NEAR(flat_depth, render_scene(renderer, sr, ecs, camera, NULL)->depth[middle], 1e-6);
+    at->position.x = 0.0f;
+    WPE_TEST_ASSERT_OK(wpe_scene_update_transforms(ecs));
+    WPE_Bulge* live = wpe_ecs_get_component(ecs, wave, WPE_COMP_BULGE);
+    live->height = -0.5f;
+    WPE_TEST_ASSERT(render_scene(renderer, sr, ecs, camera, NULL)->depth[middle] > flat_depth);
+
+    /* Hidden, flat, far away or broken settings: the picture is the still ground's, bit for bit. */
+    live->visible = false;
+    WPE_TEST_ASSERT(same_frame(render_scene(renderer, sr, ecs, camera, NULL), still));
+    *live = settings;
+    live->height = 0.0f;
+    WPE_TEST_ASSERT(same_frame(render_scene(renderer, sr, ecs, camera, NULL), still));
+    *live = settings;
+    live->width = 0.0f;
+    WPE_TEST_ASSERT(same_frame(render_scene(renderer, sr, ecs, camera, NULL), still));
+    *live = settings;
+    at->position.y = 5.0f;
+    WPE_TEST_ASSERT_OK(wpe_scene_update_transforms(ecs));
+    WPE_TEST_ASSERT(same_frame(render_scene(renderer, sr, ecs, camera, NULL), still));
+
+    /* A floor just out of the picture still shows the part a bulge pushes into it. */
+    at->position.y = 0.0f;
+    live->height = 3.0f;
+    WPE_Transform* eye = wpe_ecs_get_component(ecs, camera, WPE_COMP_TRANSFORM);
+    eye->rotation = wpe_quat_identity();
+    eye->position = wpe_vec3(0, 3.6f, 4);
+    WPE_Camera* lens = wpe_ecs_get_component(ecs, camera, WPE_COMP_CAMERA);
+    lens->fov_y = 0.6f; /* Sees no lower than 1.1 m where the slab ends, 8 m away. */
+    WPE_TEST_ASSERT_OK(wpe_scene_update_transforms(ecs));
+    fb = render_scene(renderer, sr, ecs, camera, NULL);
+    bool seen = false;
+    for (size_t i = 0; i < (size_t)fb->width * fb->height; ++i)
+        seen = seen || fb->depth[i] < 1.0f;
+    WPE_TEST_ASSERT(seen);
+
+    wpe_scene_renderer_destroy(sr);
+    wpe_renderer_destroy(renderer);
+    wpe_ecs_destroy(ecs);
+    wpe_asset_release(t.assets, asset);
+    wpe_test_assets_destroy(&t);
+}
+
 /* ---- Blob shadows -------------------------------------------------------------------------------------- */
 
 static void test_graphics_blob_shadow_amount(void) {
@@ -4706,7 +4863,8 @@ WPE_TEST_MAIN(
     WPE_TEST_CASE(test_graphics_surface_update_wraps),
     WPE_TEST_CASE(test_graphics_water_wave_is_periodic_with_matching_slopes),
     WPE_TEST_CASE(test_graphics_wind_offset_bends_by_height), WPE_TEST_CASE(test_graphics_wind_sways_meshes),
-    WPE_TEST_CASE(test_graphics_uv_offset_and_water_render), WPE_TEST_CASE(test_graphics_blob_shadow_amount),
+    WPE_TEST_CASE(test_graphics_uv_offset_and_water_render), WPE_TEST_CASE(test_graphics_bulge_shapes),
+    WPE_TEST_CASE(test_graphics_bulge_bends_the_ground), WPE_TEST_CASE(test_graphics_blob_shadow_amount),
     WPE_TEST_CASE(test_graphics_blob_shadow_render), WPE_TEST_CASE(test_graphics_blob_shadow_crowd),
     WPE_TEST_CASE(test_graphics_transition_shapes), WPE_TEST_CASE(test_graphics_camera_matrices_validation),
     WPE_TEST_CASE(test_graphics_draw2d_text_is_pixel_exact), WPE_TEST_CASE(test_graphics_debug_lines))

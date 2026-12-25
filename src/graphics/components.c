@@ -248,6 +248,7 @@ WPE_Result wpe_graphics_register_components(WPE_Ecs* ecs, WPE_AssetManager* asse
           .size = sizeof(WPE_Flame),
           .alignment = alignof(WPE_Flame),
           .on_add = wpe__flame_on_add}},
+        {WPE_COMP_BULGE, {.name = "Bulge", .size = sizeof(WPE_Bulge), .alignment = alignof(WPE_Bulge)}},
         {WPE_COMP_ROPE,
          {.name = "Rope",
           .size = sizeof(WPE_Rope),

@@ -209,6 +209,67 @@ WPE_Vec3 wpe_wind_offset(const WPE_WindUniforms* wind, WPE_Vec3 world, WPE_Vec3 
     return wpe_vec3(wind->dir_x * sway, 0.0f, wind->dir_z * sway);
 }
 
+/* Meters between the lumps of rough bulges. */
+#define WPE__BULGE_LUMP 0.6f
+
+WPE_Vec3 wpe_bulge_offset(const WPE_BulgeUniforms* bulges, uint32_t count, WPE_Vec3 world) {
+    WPE_Vec3 offset = wpe_vec3(0, 0, 0);
+    float lump = -1.0f; /* The same for every bulge here: looked up once, if at all. */
+    for (uint32_t i = 0; i < count; ++i) {
+        const WPE_BulgeUniforms* b = &bulges[i];
+        const float up = fabsf(world.y - b->center.y);
+        if (!(up < b->depth)) continue;
+        const float dx = world.x - b->center.x, dz = world.z - b->center.z;
+        float from_crest, share = 1.0f, dir_x = b->dir_x, dir_z = b->dir_z;
+        if (b->ring) {
+            const float distance = sqrtf(dx * dx + dz * dz);
+            from_crest = distance - b->radius;
+            dir_x = distance > 1e-4f ? dx / distance : 0.0f;
+            dir_z = distance > 1e-4f ? dz / distance : 0.0f;
+        } else {
+            from_crest = dx * b->dir_x + dz * b->dir_z;
+            /* The ends come down over one half-width (or the whole length of a short ridge). */
+            const float to_end = b->half_length - fabsf(dz * b->dir_x - dx * b->dir_z);
+            if (!(to_end > 0.0f)) continue;
+            const float end = to_end / fminf(b->half_width, b->half_length);
+            if (end < 1.0f) share = end * end * (3.0f - 2.0f * end);
+        }
+        const float t = from_crest / b->half_width;
+        if (!(fabsf(t) < 1.0f)) continue;
+        const float hump = 1.0f - t * t;
+        const float fade = 1.0f - up / b->depth;
+        share *= hump * hump * fade * fade * (3.0f - 2.0f * fade);
+        if (b->rough > 0.0f) {
+            if (lump < 0.0f)
+                lump = wpe__value_noise(
+                    wpe_vec3(world.x * (1.0f / WPE__BULGE_LUMP), 0.0f, world.z * (1.0f / WPE__BULGE_LUMP)));
+            share *= 1.0f - b->rough * lump;
+        }
+        const float rise = b->height * share, forward = b->lean * rise;
+        offset.x += dir_x * forward;
+        offset.y += rise;
+        offset.z += dir_z * forward;
+    }
+    return offset;
+}
+
+/* Moves a vertex by the mesh's bulges; `out_slope_x`/`out_slope_z` (may be NULL) get how steeply they rise
+ * there. */
+static WPE_Vec3 wpe__bulged(const WPE_MaterialUniforms* u, WPE_Vec3 world, float* out_slope_x,
+                            float* out_slope_z) {
+    const WPE_Vec3 offset = wpe_bulge_offset(u->bulges, u->bulge_count, world);
+    if (out_slope_x) {
+        const float step = 0.05f;
+        const WPE_Vec3 x = wpe_vec3(world.x + step, world.y, world.z),
+                       z = wpe_vec3(world.x, world.y, world.z + step);
+        *out_slope_x +=
+            u->bend * (wpe_bulge_offset(u->bulges, u->bulge_count, x).y - offset.y) * (1.0f / step);
+        *out_slope_z +=
+            u->bend * (wpe_bulge_offset(u->bulges, u->bulge_count, z).y - offset.y) * (1.0f / step);
+    }
+    return wpe_vec3_add(world, wpe_vec3_scale(offset, u->bend));
+}
+
 static const WPE_Sampler wpe__reflection_sampler = {.mag_filter = WPE_FILTER_BILINEAR,
                                                     .min_filter = WPE_FILTER_BILINEAR,
                                                     .wrap_u = WPE_WRAP_REPEAT,
@@ -387,11 +448,15 @@ static void wpe__material_vs(const void* uniforms, const void* vertex, WPE_Vec4*
     WPE_Vec3 world_position = wpe_mat4_transform_point(&u->world, position);
     wpe__write_uvs(u, v, position, normal, world_position, out); /* (From where it rests, not the waves.) */
     float wave_slope_x = 0.0f, wave_slope_z = 0.0f, brightness = 1.0f;
-    if (u->water || u->wind || u->hologram > 0.0f) {
+    float bulge_slope_x = 0.0f, bulge_slope_z = 0.0f;
+    if (u->water || u->wind || u->hologram > 0.0f || u->bulge_count > 0) {
+        /* (Bulges first: where they are depends on where the ground rests.) */
+        const WPE_Vec3 rest = world_position;
+        if (u->bulge_count > 0)
+            world_position = wpe__bulged(u, world_position, &bulge_slope_x, &bulge_slope_z);
         if (u->water) {
             float height;
-            wpe_water_wave(&u->waves, world_position.x, world_position.z, &height, &wave_slope_x,
-                           &wave_slope_z, &brightness);
+            wpe_water_wave(&u->waves, rest.x, rest.z, &height, &wave_slope_x, &wave_slope_z, &brightness);
             world_position.y += height;
         }
         if (u->wind)
@@ -450,6 +515,9 @@ static void wpe__material_vs(const void* uniforms, const void* vertex, WPE_Vec4*
     WPE_Vec3 n = wpe_vec3_normalize(wpe_mat4_transform_dir(&u->normal_matrix, normal));
     /* A surface y = h(x, z) has the normal (-dh/dx, 1, -dh/dz): tilt the (upward) normal by the slope. */
     if (u->water) n = wpe_vec3_normalize(wpe_vec3(n.x - wave_slope_x, n.y, n.z - wave_slope_z));
+    /* (By how much the surface faces up: a wall's normal doesn't tilt when its upper edge rises.) */
+    if (u->bulge_count > 0)
+        n = wpe_vec3_normalize(wpe_vec3(n.x - bulge_slope_x * n.y, n.y, n.z - bulge_slope_z * n.y));
     const WPE_Vec3 view = wpe_vec3_normalize(to_camera);
     WPE_Vec3 diffuse = u->ambient, specular = wpe_vec3(0, 0, 0);
     if (wpe__reflecting(u)) {
@@ -911,11 +979,12 @@ static WPE_Vec3 wpe__depth_vertex(const void* uniforms, const void* vertex, WPE_
     if (u->joint_palette) wpe__skin(u, v, &position, &normal, &tangent);
     WPE_Vec3 world_position = wpe_mat4_transform_point(&u->world, position);
     wpe__write_uvs(u, v, position, normal, world_position, out); /* (Alpha-masked casters sample them.) */
-    if (u->water || u->wind) {
+    if (u->water || u->wind || u->bulge_count > 0) {
+        const WPE_Vec3 rest = world_position;
+        if (u->bulge_count > 0) world_position = wpe__bulged(u, world_position, NULL, NULL);
         if (u->water) {
             float height, slope_x, slope_z, brightness;
-            wpe_water_wave(&u->waves, world_position.x, world_position.z, &height, &slope_x, &slope_z,
-                           &brightness);
+            wpe_water_wave(&u->waves, rest.x, rest.z, &height, &slope_x, &slope_z, &brightness);
             world_position.y += height;
         }
         if (u->wind)

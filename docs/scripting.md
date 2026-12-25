@@ -886,6 +886,30 @@ Every mesh can scroll its textures (`uv_scroll` in [scenes.md](scenes.md), in te
 wpe.set_water(lagoon, { amplitude = 0.3 * storm + 0.05, speed = 1 + 2 * storm })
 ```
 
+### Bulges in the ground
+
+A `bulge` ([scenes.md](scenes.md#entities)) pushes up the ground around its entity and travels as the entity moves: a hammer's shockwave running along the floor, something burrowing under it, a crater's dent. It moves the vertices themselves, so the floor needs two things: `"bend": 1` on its `mesh`, and enough vertices (a `.prim` box or plane with `segments`, one every quarter of the bulge's `width` or closer). Floors lying edge to edge should have the same segments along the shared edge, or a crack can open between them. Only the picture bends: colliders, and so everything standing there, stay where they are.
+
+```lua
+-- A shockwave running right for 1.2 s, rising out of the ground and sinking back.
+local wave = wpe.spawn("wave", vector.create(x, floor_y, 0))
+wpe.set_bulge(wave, { height = 0, width = 2.2, length = 12, lean = 0.5 })
+wpe.tween_value(0, 1, { duration = 1.2, on_done = function() wpe.destroy(wave) end }, function(t)
+	wpe.set_position(wave, vector.create(x + 10 * t, floor_y, 0))
+	wpe.set_bulge(wave, { height = 0.9 * math.sin(math.pi * t) })
+end)
+```
+
+For a slam, use a `"ring"` and grow its `radius` while the `height` falls. A wave running left is turned round (a yaw of 180 degrees), or has a negative `lean`.
+
+| Function | Description |
+|---|---|
+| `wpe.set_bulge(entity, table)` | Changes the fields given, adding a bulge (with the defaults) if the entity has none: `shape` (`"ridge"` or `"ring"`), `height`, `width`, `length`, `radius`, `depth`, `lean`, `rough`, `visible`. |
+| `wpe.get_bulge(entity) -> table?` | The settings, or nil. |
+| `wpe.remove_bulge(entity)` | Removes the bulge: the ground lies flat again. |
+| `wpe.get_bulge_lift(point) -> number` | How many meters the bulges lift the ground at a point on it (negative in a dent; 0 where there are none), to raise a prop or a dust puff with it. For a mesh with a `bend` of 1. |
+| `wpe.set_bend(entity, amount)` | How much bulges move every mesh in the entity's subtree: 0 not at all (the default) .. 1. |
+
 ### Environment zones
 
 Zones (`env_zone` in scene files, see [scenes.md](scenes.md#environment-zones)) blend their look over the scene's around the camera (or the entity set with `wpe.set_env_zone_focus`). They are placed in the editor; scripts read and fade them.

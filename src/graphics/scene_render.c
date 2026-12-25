@@ -11,6 +11,7 @@
 #include "core/debug.h"
 #include "core/log.h"
 #include "graphics/billboard_internal.h"
+#include "graphics/bulge_internal.h"
 #include "graphics/mesh_internal.h"
 #include "graphics/sky_internal.h"
 
@@ -35,7 +36,9 @@ typedef struct wpe__MeshInstance {
     const WPE_Water* water; /* Or NULL. */
     bool wind;              /* Sways in the wind (`winds`). */
     WPE_WindUniforms winds;
-    float cull_margin; /* Object-space padding of the bounds for culling (how far waves and wind move
+    const WPE_BulgeUniforms* bulges; /* The ground bulges that move it, the first bulge_count. */
+    uint32_t bulge_count;
+    float cull_margin; /* Object-space padding of the bounds for culling (how far waves, wind and bulges move
                           vertices). */
     /* The mesh's clip planes in world space (WPE_MaterialUniforms.clip_planes), the first clip_count. */
     WPE_Vec4 clip_planes[WPE_MAX_CLIP_PLANES];
@@ -197,6 +200,18 @@ static WPE_Aabb wpe__padded(const WPE_Aabb* box, float margin) {
     return (WPE_Aabb){.min = wpe_vec3_sub(box->min, pad), .max = wpe_vec3_add(box->max, pad)};
 }
 
+/* The world-space box around a box in a mesh's space. */
+static WPE_Aabb wpe__world_box(const WPE_Mat4* world, const WPE_Aabb* box) {
+    const WPE_Vec3 center =
+        wpe_mat4_transform_point(world, wpe_vec3_scale(wpe_vec3_add(box->min, box->max), 0.5f));
+    const WPE_Vec3 half = wpe_vec3_scale(wpe_vec3_sub(box->max, box->min), 0.5f);
+    WPE_Vec3 reach;
+    for (int i = 0; i < 3; ++i)
+        reach.v[i] =
+            fabsf(world->m[0][i]) * half.x + fabsf(world->m[1][i]) * half.y + fabsf(world->m[2][i]) * half.z;
+    return (WPE_Aabb){.min = wpe_vec3_sub(center, reach), .max = wpe_vec3_add(center, reach)};
+}
+
 /* The wind as `mesh` sways in it, by its height in the whole model (so a tree's trunk and leaves move
  * together); false when it doesn't. */
 static bool wpe__wind_uniforms(const WPE_WindSettings* wind, float amount, const WPE_Model* model,
@@ -218,7 +233,7 @@ static bool wpe__wind_uniforms(const WPE_WindSettings* wind, float amount, const
     return true;
 }
 
-/* The material uniforms that depend on the mesh instance alone: animated UVs, water and wind. */
+/* The material uniforms that depend on the mesh instance alone: animated UVs, water, wind and bulges. */
 static void wpe__surface_uniforms(const wpe__MeshInstance* inst, const WPE_Mat4* view_projection,
                                   WPE_MaterialUniforms* uniforms) {
     const WPE_MeshRenderer* mesh = inst->mesh;
@@ -228,6 +243,12 @@ static void wpe__surface_uniforms(const wpe__MeshInstance* inst, const WPE_Mat4*
     if (inst->wind) {
         uniforms->wind = true;
         uniforms->winds = inst->winds;
+        uniforms->view_projection = *view_projection;
+    }
+    if (inst->bulge_count > 0) {
+        uniforms->bulges = inst->bulges;
+        uniforms->bulge_count = inst->bulge_count;
+        uniforms->bend = mesh->bend;
         uniforms->view_projection = *view_projection;
     }
     if (!water) return;
@@ -445,6 +466,14 @@ static WPE_Result wpe__gather_meshes(WPE_SceneRenderer* sr, const WPE_Ecs* ecs,
     wpe__MeshInstance* instances =
         wpe_arena_alloc(&sr->frame, (size_t)(capacity ? capacity : 1) * sizeof *instances, 16);
     if (!instances) return WPE_RESULT_ERROR_OUT_OF_MEMORY;
+    const uint32_t bulge_capacity = wpe_ecs_component_count(ecs, WPE_COMP_BULGE);
+    WPE_BulgeUniforms* bulges = NULL;
+    uint32_t bulge_count = 0;
+    if (bulge_capacity > 0) {
+        bulges = wpe_arena_alloc(&sr->frame, (size_t)bulge_capacity * sizeof *bulges, 0);
+        if (!bulges) return WPE_RESULT_ERROR_OUT_OF_MEMORY;
+        bulge_count = wpe__collect_bulges(ecs, bulges, bulge_capacity);
+    }
 
     uint32_t count = 0;
     /* A mesh without a Transform sits at the origin (a scene file's "transform" is optional, as for physics).
@@ -508,13 +537,23 @@ static WPE_Result wpe__gather_meshes(WPE_SceneRenderer* sr, const WPE_Ecs* ecs,
             inst->wind =
                 mesh->wind != 0.0f && wpe__wind_uniforms(&settings->wind, mesh->wind, mesh->model,
                                                          &mesh->model->meshes[mesh->mesh], &inst->winds);
+            float bulge_reach = 0.0f;
+            if (bulge_count > 0 && mesh->bend != 0.0f && isfinite(mesh->bend)) {
+                const WPE_Aabb box = wpe__world_box(&inst->world, &bounds);
+                WPE_BulgeUniforms* chosen =
+                    wpe_arena_alloc(&sr->frame, (size_t)bulge_count * sizeof *chosen, 0);
+                if (!chosen) return WPE_RESULT_ERROR_OUT_OF_MEMORY;
+                inst->bulges = chosen;
+                inst->bulge_count = wpe__select_bulges(bulges, bulge_count, &box, chosen, &bulge_reach);
+                bulge_reach *= fabsf(mesh->bend);
+            }
             /* A hologram's slices jump up to its glitch, waves move vertices up to `amplitude` in world
              * space, the wind up to its amount with all the flutter: that much in the smallest scaled axis.
              */
             const float reach =
                 (inst->water ? fabsf(inst->water->amplitude) : 0.0f) +
                 (inst->wind ? fabsf(inst->winds.amount) * (1.0f + fabsf(inst->winds.flutter)) : 0.0f) +
-                (mesh->hologram > 0.0f ? fabsf(mesh->hologram_glitch) : 0.0f);
+                (mesh->hologram > 0.0f ? fabsf(mesh->hologram_glitch) : 0.0f) + bulge_reach;
             if (reach > 0.0f) {
                 const float smallest = fminf(sx, fminf(sy, sz));
                 inst->cull_margin = smallest > 1e-6f ? reach / smallest : 1e30f;

@@ -508,7 +508,80 @@ static void test_golden_flames(void) {
     wpe_test_assets_destroy(&assets);
 }
 
+/* A floor bent by a ridge leaning right, a ring and a dent, with their shadows. */
+static void test_golden_bulges(void) {
+    WPE_TestAssets assets = wpe_test_assets_create(NULL, 0);
+    const WPE_Material soil = wpe_material_solid(wpe_vec4(0.45f, 0.36f, 0.27f, 1), 0.0f, 0.95f);
+    WPE_Model* floor = NULL;
+    WPE_TEST_ASSERT_OK(
+        wpe_model_create_box_segments(wpe_vec3(14, 2, 6), (const uint32_t[3]){70, 4, 30}, &soil, &floor));
+    const WPE_AssetHandle asset = wpe_test_add_model(assets.assets, "test/floor", floor);
+    WPE_Ecs* ecs = NULL;
+    WPE_TEST_ASSERT_OK(wpe_ecs_create(&ecs));
+    WPE_TEST_ASSERT_OK(wpe_scene_register_components(ecs));
+    WPE_TEST_ASSERT_OK(wpe_graphics_register_components(ecs, assets.assets));
+    const WPE_Entity ground = golden_spawn(ecs, wpe_vec3(0, -1, 0), wpe_quat_identity());
+    WPE_MeshRenderer mesh = wpe_mesh_renderer_default(asset, 0);
+    mesh.bend = 1.0f;
+    WPE_TEST_ASSERT_OK(wpe_ecs_add_component(ecs, ground, WPE_COMP_MESH, &mesh, NULL));
+    WPE_Bulge ridge = wpe_bulge_default();
+    ridge.height = 1.1f;
+    ridge.length = 10.0f;
+    ridge.lean = 0.6f;
+    WPE_Bulge ring = {.shape = WPE_BULGE_RING,
+                      .height = 0.45f,
+                      .width = 1.0f,
+                      .radius = 1.2f,
+                      .depth = 1.0f,
+                      .rough = 0.0f,
+                      .visible = true};
+    WPE_Bulge dent = ring;
+    dent.radius = 0.0f;
+    dent.height = -0.6f;
+    dent.width = 1.8f;
+    WPE_TEST_ASSERT_OK(wpe_ecs_add_component(
+        ecs, golden_spawn(ecs, wpe_vec3(2.2f, 0, 0), wpe_quat_identity()), WPE_COMP_BULGE, &ridge, NULL));
+    WPE_TEST_ASSERT_OK(wpe_ecs_add_component(
+        ecs, golden_spawn(ecs, wpe_vec3(-1.8f, 0, 0.4f), wpe_quat_identity()), WPE_COMP_BULGE, &ring, NULL));
+    WPE_TEST_ASSERT_OK(wpe_ecs_add_component(
+        ecs, golden_spawn(ecs, wpe_vec3(-1.8f, 0, 0.4f), wpe_quat_identity()), WPE_COMP_BULGE, &dent, NULL));
+    const WPE_Entity sun = golden_spawn(ecs, wpe_vec3(0, 0, 0),
+                                        wpe_quat_mul(wpe_quat_from_axis_angle(wpe_vec3(0, 1, 0), 1.1f),
+                                                     wpe_quat_from_axis_angle(wpe_vec3(1, 0, 0), -0.6f)));
+    WPE_TEST_ASSERT_OK(wpe_ecs_add_component(ecs, sun, WPE_COMP_LIGHT,
+                                             &(WPE_Light){.type = WPE_LIGHT_DIRECTIONAL,
+                                                          .color = {{1.0f, 0.95f, 0.85f}},
+                                                          .intensity = 1.0f,
+                                                          .cast_shadows = true},
+                                             NULL));
+    const WPE_Entity camera =
+        golden_spawn(ecs, wpe_vec3(0, 2.6f, 7.0f), wpe_quat_from_axis_angle(wpe_vec3(1, 0, 0), -0.33f));
+    const WPE_Camera cam = wpe_camera_default();
+    WPE_TEST_ASSERT_OK(wpe_ecs_add_component(ecs, camera, WPE_COMP_CAMERA, &cam, NULL));
+    WPE_TEST_ASSERT_OK(wpe_scene_update_transforms(ecs));
+
+    WPE_Renderer* renderer = NULL;
+    WPE_TEST_ASSERT_OK(
+        wpe_renderer_create(&(WPE_RendererDesc){.width = GOLDEN_W, .height = GOLDEN_H}, &renderer));
+    WPE_SceneRenderer* sr = NULL;
+    WPE_TEST_ASSERT_OK(wpe_scene_renderer_create(&sr));
+    WPE_TEST_ASSERT_OK(
+        wpe_renderer_begin_frame(renderer, &(WPE_ClearDesc){.clear_color = true,
+                                                            .color = wpe_color_rgba8(120, 150, 180, 255),
+                                                            .clear_depth = true,
+                                                            .depth = 1}));
+    WPE_TEST_ASSERT_OK(wpe_scene_render(sr, renderer, ecs, camera, NULL, NULL));
+    WPE_TEST_ASSERT_OK(wpe_renderer_end_frame(renderer));
+    compare_with_reference("bulges", wpe_renderer_framebuffer(renderer));
+    wpe_scene_renderer_destroy(sr);
+    wpe_renderer_destroy(renderer);
+    wpe_ecs_destroy(ecs);
+    wpe_asset_release(assets.assets, asset);
+    wpe_test_assets_destroy(&assets);
+}
+
 WPE_TEST_MAIN(WPE_TEST_CASE(test_golden_cubes_scene), WPE_TEST_CASE(test_golden_textured_helmet_with_text),
               WPE_TEST_CASE(test_golden_skinned_figure_posed), WPE_TEST_CASE(test_golden_lights_and_shadows),
               WPE_TEST_CASE(test_golden_post_processing), WPE_TEST_CASE(test_golden_dissolve_and_lightning),
-              WPE_TEST_CASE(test_golden_afterimages), WPE_TEST_CASE(test_golden_flames))
+              WPE_TEST_CASE(test_golden_afterimages), WPE_TEST_CASE(test_golden_flames),
+              WPE_TEST_CASE(test_golden_bulges))

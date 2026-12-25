@@ -120,6 +120,14 @@ static void test_assets_primitive_models(void) {
                            " \"metallic\": 0.5, \"roughness\": 0.25, \"emissive\": [0.1, 0, 0]}");
     write_prim("ball.prim", "{\"shape\": \"sphere\", \"radius\": 1.5, \"rings\": 8, \"segments\": 12}");
     write_prim("floor.prim", "{\"shape\": \"plane\", \"size\": 10, \"segments\": 4, \"double_sided\": true}");
+    write_prim("grid.prim", "{\"shape\": \"box\", \"size\": [2, 4, 6], \"segments\": [4, 2, 3],\n"
+                            " \"faces\": {\"front\": {\"top\": [1, 1, 1], \"bottom\": [0, 0.5, 1]}, "
+                            "\"top\": {\"color\": [1, 0, 0]}}}");
+    write_prim("cubes.prim", "{\"shape\": \"box\", \"segments\": 2}");
+    write_prim("nogrid.prim", "{\"shape\": \"box\", \"segments\": 0}");
+    write_prim("halfgrid.prim", "{\"shape\": \"box\", \"segments\": [1, 1.5, 1]}");
+    write_prim("shortgrid.prim", "{\"shape\": \"box\", \"segments\": [1, 2]}");
+    write_prim("hugegrid.prim", "{\"shape\": \"box\", \"segments\": 1024}");
     write_prim("typo.prim", "{\"shape\": \"box\", \"colour\": [1, 1, 1]}");
     write_prim("shape.prim", "{\"shape\": \"torus\"}");
     write_prim("noshape.prim", "{\"size\": [1, 1, 1]}");
@@ -164,10 +172,44 @@ static void test_assets_primitive_models(void) {
     WPE_TEST_ASSERT(m && m->vertex_count == 25 && m->materials[0].double_sided);
     WPE_TEST_ASSERT_NEAR(5.0, m->meshes[0].bounds.max.x, 1e-6);
 
+    /* A box split into a grid: the same surface, facing outwards, with the front's gradient going on evenly.
+     */
+    WPE_AssetHandle grid = WPE_ASSET_NONE, cubes = WPE_ASSET_NONE;
+    WPE_TEST_ASSERT_OK(wpe_asset_load(t.assets, WPE_ASSET_MODEL, "grid.prim", &grid));
+    m = wpe_asset_model(t.assets, grid);
+    WPE_TEST_ASSERT(m != NULL);
+    WPE_TEST_ASSERT_EQ_UINT(2 * (3 * 4 + 5 * 4 + 5 * 3), m->vertex_count);
+    WPE_TEST_ASSERT_EQ_UINT(2 * (2 * 3 + 4 * 3 + 4 * 2) * 6, m->index_count);
+    WPE_TEST_ASSERT_NEAR(-2.0, m->meshes[0].bounds.min.y, 1e-6);
+    WPE_TEST_ASSERT_NEAR(3.0, m->meshes[0].bounds.max.z, 1e-6);
+    float area = 0.0f;
+    for (uint32_t i = 0; i < m->index_count; i += 3) {
+        const WPE_MeshVertex *a = &m->vertices[m->indices[i]], *b = &m->vertices[m->indices[i + 1]],
+                             *c = &m->vertices[m->indices[i + 2]];
+        const WPE_Vec3 cross =
+            wpe_vec3_cross(wpe_vec3_sub(b->position, a->position), wpe_vec3_sub(c->position, a->position));
+        area += 0.5f * wpe_vec3_length(cross);
+        WPE_TEST_ASSERT_NEAR(1.0, wpe_vec3_dot(wpe_vec3_normalize(cross), a->normal), 1e-5);
+    }
+    WPE_TEST_ASSERT_NEAR(2.0 * (2 * 4 + 2 * 6 + 4 * 6), area, 1e-3);
+    uint32_t middles = 0;
+    for (uint32_t v = 0; v < m->vertex_count; ++v) {
+        const WPE_MeshVertex* vertex = &m->vertices[v];
+        if (vertex->normal.y > 0.5f) WPE_TEST_ASSERT(vertex->color[0] == 1.0f && vertex->color[1] == 0.0f);
+        if (vertex->normal.z < 0.5f || fabsf(vertex->position.y) > 1e-6f) continue;
+        ++middles; /* Halfway down the front. */
+        WPE_TEST_ASSERT_NEAR(0.5, vertex->color[0], 1e-6);
+        WPE_TEST_ASSERT_NEAR(0.75, vertex->color[1], 1e-6);
+    }
+    WPE_TEST_ASSERT_EQ_UINT(5, middles);
+    WPE_TEST_ASSERT_OK(wpe_asset_load(t.assets, WPE_ASSET_MODEL, "cubes.prim", &cubes));
+    WPE_TEST_ASSERT_EQ_UINT(6 * 9, wpe_asset_model(t.assets, cubes)->vertex_count);
+
     /* Mistakes are reported, not ignored. */
     quiet(true);
-    const char* bad[] = {"typo.prim",  "shape.prim",    "noshape.prim", "badsize.prim",
-                         "range.prim", "fraction.prim", "syntax.prim"};
+    const char* bad[] = {"typo.prim",     "shape.prim",     "noshape.prim", "badsize.prim",
+                         "range.prim",    "fraction.prim",  "syntax.prim",  "nogrid.prim",
+                         "halfgrid.prim", "shortgrid.prim", "hugegrid.prim"};
     for (size_t i = 0; i < sizeof bad / sizeof bad[0]; ++i) {
         WPE_AssetHandle h = WPE_ASSET_NONE;
         WPE_TEST_ASSERT_MSG(wpe_asset_load(t.assets, WPE_ASSET_MODEL, bad[i], &h) == WPE_RESULT_ERROR_PARSE,
@@ -180,6 +222,8 @@ static void test_assets_primitive_models(void) {
     wpe_asset_release(t.assets, box);
     wpe_asset_release(t.assets, ball);
     wpe_asset_release(t.assets, floor_model);
+    wpe_asset_release(t.assets, grid);
+    wpe_asset_release(t.assets, cubes);
     wpe_test_assets_destroy(&t);
 }
 

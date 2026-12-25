@@ -17,6 +17,7 @@ add_library(wpe_graphics STATIC
     trail.c
     marks.c
     flame.c
+    bulge.c
     lightning.c
     rope.c
     cloth.c
