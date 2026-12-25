@@ -243,6 +243,8 @@ void wpe__save_particles(wpe__Saver* s, WPE_Entity e) {
     wpe__write_floats(w, "color_start", p->color_start.v, 4);
     wpe__write_floats(w, "color_end", p->color_end.v, 4);
     wpe__write_pair_of(w, "size", p->size_start, p->size_end);
+    wpe_json_write_key(w, "size_vary");
+    wpe_json_write_number(w, p->size_vary);
     wpe_json_write_key(w, "stretch");
     wpe_json_write_number(w, p->stretch);
     wpe_json_write_key(w, "duration");
@@ -302,6 +304,12 @@ void wpe__save_particles(wpe__Saver* s, WPE_Entity e) {
     wpe_json_write_bool(w, p->land);
     wpe_json_write_key(w, "land_y");
     wpe_json_write_number(w, p->land_y);
+    wpe_json_write_key(w, "land_local");
+    wpe_json_write_bool(w, p->land_local);
+    wpe_json_write_key(w, "bounce");
+    wpe_json_write_number(w, p->bounce);
+    wpe_json_write_key(w, "friction");
+    wpe_json_write_number(w, p->friction);
     wpe_json_write_key(w, "random_frame");
     wpe_json_write_bool(w, p->random_frame);
     wpe__save_look(s, p->glow, p->post_layer);
@@ -444,13 +452,13 @@ bool wpe__load_particles(wpe__Loader* l, WPE_Entity e, const WPE_JsonValue* v) {
     WPE_ParticleEmitter p = wpe_particle_emitter_default();
     uint32_t blend = p.blend, shape = p.shape;
     float size[2] = {p.size_start, p.size_end}, spin[2] = {0, 0};
-    if (!WPE__JSON_CHECK_OBJECT(&l->r, v, "particles", "image", "columns", "rows", "frame_count", "blend",
-                                "lit", "color_start", "color_end", "size", "stretch", "playing", "duration",
-                                "loop", "rate", "burst", "max_particles", "world_space", "seed", "shape",
-                                "shape_size", "curve", "lifetime", "speed", "direction", "spread", "outward",
-                                "gravity", "drag", "flutter", "flutter_rate", "attractor", "attraction",
-                                "attractor_radius", "spin", "random_rotation", "tumble", "wind", "land",
-                                "land_y", "random_frame", "glow", "post_layer") ||
+    if (!WPE__JSON_CHECK_OBJECT(
+            &l->r, v, "particles", "image", "columns", "rows", "frame_count", "blend", "lit", "color_start",
+            "color_end", "size", "stretch", "playing", "duration", "loop", "rate", "burst", "max_particles",
+            "world_space", "seed", "shape", "shape_size", "curve", "lifetime", "speed", "direction", "spread",
+            "outward", "gravity", "drag", "flutter", "flutter_rate", "attractor", "attraction",
+            "attractor_radius", "spin", "random_rotation", "tumble", "wind", "land", "land_y", "land_local",
+            "bounce", "friction", "size_vary", "random_frame", "glow", "post_layer") ||
         !wpe__load_look(l, v, &p.glow, &p.post_layer) ||
         !wpe__json_read_uint(&l->r, v, "columns", 1, 256, &p.columns) ||
         !wpe__json_read_uint(&l->r, v, "rows", 1, 256, &p.rows) ||
@@ -491,6 +499,10 @@ bool wpe__load_particles(wpe__Loader* l, WPE_Entity e, const WPE_JsonValue* v) {
         !wpe__json_read_float(&l->r, v, "wind", -100.0, 100.0, &p.wind) ||
         !wpe__json_read_bool(&l->r, v, "land", &p.land) ||
         !wpe__json_read_float(&l->r, v, "land_y", -1e6, 1e6, &p.land_y) ||
+        !wpe__json_read_bool(&l->r, v, "land_local", &p.land_local) ||
+        !wpe__json_read_float(&l->r, v, "bounce", 0.0, 1.0, &p.bounce) ||
+        !wpe__json_read_float(&l->r, v, "friction", 0.0, 100.0, &p.friction) ||
+        !wpe__json_read_float(&l->r, v, "size_vary", 0.0, 1.0, &p.size_vary) ||
         !wpe__json_read_bool(&l->r, v, "random_frame", &p.random_frame))
         return false;
     if (p.frame_count > p.columns * p.rows)

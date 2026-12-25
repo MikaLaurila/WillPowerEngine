@@ -1073,6 +1073,7 @@ static WPE_Result wpe__render_particles(WPE_SceneRenderer* sr, WPE_Renderer* ren
         if (n == 0) continue;
         const WPE_Transform* t = wpe_ecs_get_component(ecs, it.entity, WPE_COMP_TRANSFORM);
         const WPE_Mat4 world = t ? t->world : wpe_mat4_identity();
+        const bool debris = e->land && e->world_space && e->bounce > 0.0f;
         /* World positions, and the bounds they and their largest quad fill. */
         WPE_Vec3* positions = wpe_arena_alloc(&sr->frame, (size_t)n * sizeof *positions, 0);
         if (!positions) return WPE_RESULT_ERROR_OUT_OF_MEMORY;
@@ -1089,6 +1090,13 @@ static WPE_Result wpe__render_particles(WPE_SceneRenderer* sr, WPE_Renderer* ren
         for (uint32_t i = 0; i < n; ++i) {
             positions[i] = e->world_space ? e->particles[i].position
                                           : wpe_mat4_transform_point(&world, e->particles[i].position);
+            /* Debris lies on the ground, not half in it, and flies as high above its point, so that it
+             * doesn't jump when it stops. */
+            if (debris) {
+                const WPE_Particle* p = &e->particles[i];
+                const float life = fminf(fmaxf(p->age / p->lifetime, 0.0f), 1.0f);
+                positions[i].y += (e->size_start + (e->size_end - e->size_start) * life) * 0.5f * p->scale;
+            }
             wpe__grow_box(&box, positions[i]);
             if (trails) {
                 const WPE_Vec3 velocity = e->world_space
@@ -1120,17 +1128,18 @@ static WPE_Result wpe__render_particles(WPE_SceneRenderer* sr, WPE_Renderer* ren
         for (uint32_t k = 0; k < n; ++k) {
             const WPE_Particle* p = &e->particles[order[k].index];
             const float life = fminf(fmaxf(p->age / p->lifetime, 0.0f), 1.0f);
-            const float half = (e->size_start + (e->size_end - e->size_start) * life) * 0.5f;
+            const float half = (e->size_start + (e->size_end - e->size_start) * life) * 0.5f * p->scale;
             WPE_Vec3 at = positions[order[k].index];
             WPE_Vec3 r, u;
             if (!trails ||
                 !wpe__particle_streak(at, trails[order[k].index], pass->camera_position, half, &at, &r, &u)) {
-                /* Landed ones lie low and level, resting on the ground; tumbling ones narrow to their edge
-                 * and open again (a negative width shows the back). */
-                const float angle = p->landed ? 0.0f : p->rotation;
+                /* Landed ones lie low and level, resting on the ground (debris as it came to rest); tumbling
+                 * ones narrow to their edge and open again (a negative width shows the back). */
+                const bool lying = p->landed && !debris;
+                const float angle = lying ? 0.0f : p->rotation;
                 const float c = cosf(angle), s = sinf(angle);
                 float width = 1.0f, height = 1.0f;
-                if (p->landed) {
+                if (lying) {
                     height = 0.35f;
                     at = wpe_vec3_add(at, wpe_vec3_scale(up, half * height));
                 } else if (e->tumble_max > 0.0f) {

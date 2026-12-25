@@ -12,6 +12,12 @@ All notable changes to WillPowerEngine are recorded here. Backward-incompatible 
   longer visit triggers.
 
 ### Added
+- Bouncing debris: a particle emitter's `bounce` (with `land`) makes particles jump back off the ground, lower
+  each time and each piece a little differently, slide on, stop, and tip onto a flat side; `friction` is what
+  the ground takes from their speed along it (the same at any frame rate). `land_local` measures `land_y` from
+  the emitter's height, so one effect works on any floor, and `size_vary` draws particles in different sizes.
+  `prefabs/debris.prefab` in the sample project is ready to place. C: `WPE_ParticleEmitter.bounce`,
+  `friction`, `land_local`, `size_vary`.
 - Holograms (mesh keys `hologram`, `hologram_color`, `hologram_lines`, `hologram_flicker`, `hologram_glitch`;
   `wpe.set/get_hologram`): a mesh turns into a see-through projection in the tones of one color, brightest at
   its outline, with scanlines, a drifting band of light, a flicker and slices that jump sideways now and then.

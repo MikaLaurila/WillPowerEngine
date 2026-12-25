@@ -374,6 +374,7 @@
     {"id": 39, "name": "fire", "transform": {"position": [-1, 0, -6]}, "prefab": {"path": "prefabs/fire.prefab"}},
     {"id": 40, "name": "smoke", "transform": {"position": [-1, 0.8, -6]}, "prefab": {"path": "prefabs/smoke.prefab"}},
     {"id": 41, "name": "sparks", "transform": {"position": [4, 0.2, -4]}, "prefab": {"path": "prefabs/sparks.prefab"}},
+    {"id": 67, "name": "debris", "transform": {"position": [-3, 0.02, -3]}, "prefab": {"path": "prefabs/debris.prefab"}},
     {
       "id": 42,
       "name": "local fountain",

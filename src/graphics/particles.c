@@ -34,7 +34,8 @@ WPE_ParticleEmitter wpe_particle_emitter_default(void) {
         .speed_max = 2.0f,
         .direction = wpe_vec3(0, 1, 0),
         .spread = 15.0f * WPE_PI / 180.0f,
-        .flutter_rate = 1.0f};
+        .flutter_rate = 1.0f,
+        .friction = 0.5f};
 }
 
 /* ---- Random numbers: xorshift64*, seeded through splitmix64 so nearby seeds differ. ------------------- */
@@ -195,6 +196,8 @@ static uint32_t wpe__emit(WPE_ParticleEmitter* e, const WPE_Mat4* world, uint32_
                                                        : velocity;
         }
         e->particles[e->count++] = (WPE_Particle){
+            .scale = 1.0f,
+            .ground = e->land_local ? world->m[3][1] : 0.0f,
             .position = position,
             .velocity = velocity,
             .lifetime = fmaxf(wpe__between(&e->random, e->lifetime_min, e->lifetime_max), 1e-3f),
@@ -215,6 +218,10 @@ static uint32_t wpe__emit(WPE_ParticleEmitter* e, const WPE_Mat4* world, uint32_
             p->tumble_rate = wpe__between(&e->random, e->tumble_min, e->tumble_max) * WPE__TWO_PI *
                              (wpe__unit(&e->random) < 0.5f ? -1.0f : 1.0f);
         }
+        if (e->bounce > 0.0f)
+            e->particles[e->count - 1].bounce = e->bounce * wpe__between(&e->random, 0.6f, 1.0f);
+        if (e->size_vary > 0.0f)
+            e->particles[e->count - 1].scale = 1.0f - e->size_vary * wpe__unit(&e->random);
     }
     return emitted;
 }
@@ -232,10 +239,44 @@ typedef struct wpe__Integrate {
     /* The wind's drift (world space; only for world-space emitters): along (dir_x, dir_z) at `wind` meters
      * per second, a quarter always and the rest in gusts. */
     float wind, wind_dir_x, wind_dir_z, gust_k, gust_shift;
-    bool land;
-    float land_y;
+    bool land, bounce;
+    float land_y, friction;
+    float flat_turn; /* Debris at rest lies at a multiple of this rotation (radians). */
     float dt;
 } wpe__Integrate;
+
+#define WPE__REST_SPEED 0.25f /* Bounces slower than this (units per second) end in a slide... */
+#define WPE__STOP_SPEED 0.05f /* ...and slides slower than this in rest. */
+#define WPE__TIP_SPEED 10.0f  /* Radians per second a piece at rest tips onto its side with. */
+
+/* `angle` moved at most `step` toward the nearest multiple of `turn`. */
+static float wpe__toward_multiple(float angle, float turn, float step) {
+    const float goal = roundf(angle / turn) * turn;
+    return angle + fminf(fmaxf(goal - angle, -step), step);
+}
+
+/* A piece of debris that has just gone down through the ground at height `ground`: back up, sliding along
+ * it, or at rest. The ground brakes it along itself by `friction` times the speed it gives it upward
+ * (Coulomb friction), so many small touches brake a sliding piece as much as a few large ones. */
+static void wpe__hit_ground(const wpe__Integrate* s, WPE_Particle* p, float ground, float fall_step) {
+    const float down = fmaxf(-p->velocity.y, 0.0f);
+    float up = down * p->bounce;
+    /* (Resting on the ground, a step's gravity alone gives `fall_step`: never a bounce.) */
+    const bool sliding = up < WPE__REST_SPEED + fall_step;
+    if (sliding) up = 0.0f;
+    const float along = sqrtf(p->velocity.x * p->velocity.x + p->velocity.z * p->velocity.z);
+    const float lost = s->friction * (down + up);
+    const float kept = along > lost ? 1.0f - lost / along : 0.0f;
+    p->velocity = wpe_vec3(p->velocity.x * kept, up, p->velocity.z * kept);
+    p->position.y = sliding ? ground : ground + (ground - p->position.y) * p->bounce;
+    const float turning = sliding ? kept : 0.4f + 0.6f * p->bounce;
+    p->spin *= turning;
+    p->tumble_rate *= turning;
+    if (sliding && along * kept < WPE__STOP_SPEED) {
+        p->velocity = wpe_vec3(0, 0, 0);
+        p->landed = true;
+    }
+}
 
 /* The squared distance from `point` to the segment a-b. */
 static float wpe__segment_distance_sq(WPE_Vec3 a, WPE_Vec3 b, WPE_Vec3 point) {
@@ -253,7 +294,13 @@ static void wpe__integrate(void* context, uint32_t begin, uint32_t end, uint32_t
     for (uint32_t i = begin; i < end; ++i) {
         WPE_Particle* p = &s->particles[i];
         p->age += s->dt;
-        if (p->landed) continue; /* At rest for the rest of its life. */
+        if (p->landed) { /* At rest for the rest of its life; debris still tips onto a flat side. */
+            if (p->bounce > 0.0f) {
+                p->rotation = wpe__toward_multiple(p->rotation, s->flat_turn, WPE__TIP_SPEED * s->dt);
+                p->tumble = wpe__toward_multiple(p->tumble, WPE_PI, WPE__TIP_SPEED * s->dt);
+            }
+            continue;
+        }
         WPE_Vec3 acceleration = s->gravity;
         if (s->attraction != 0.0f) {
             const WPE_Vec3 to = wpe_vec3_sub(s->attractor, p->position);
@@ -280,10 +327,15 @@ static void wpe__integrate(void* context, uint32_t begin, uint32_t end, uint32_t
             p->position.z += s->wind_dir_z * drift;
         }
         p->tumble += p->tumble_rate * s->dt;
-        if (s->land && p->position.y <= s->land_y && from.y >= s->land_y) {
-            p->position.y = s->land_y;
-            p->velocity = wpe_vec3(0, 0, 0);
-            p->landed = true;
+        const float ground = s->land_y + p->ground;
+        if (s->land && p->position.y <= ground && from.y >= ground) {
+            if (s->bounce && p->bounce > 0.0f) {
+                wpe__hit_ground(s, p, ground, fabsf(acceleration.y) * s->dt);
+            } else {
+                p->position.y = ground;
+                p->velocity = wpe_vec3(0, 0, 0);
+                p->landed = true;
+            }
         }
         /* Swallowed: anywhere along this step's path, so fast particles can't skip past the attractor. */
         if (s->attractor_radius > 0.0f && wpe__segment_distance_sq(from, p->position, s->attractor) <=
@@ -310,6 +362,9 @@ static WPE_Result wpe__advance(WPE_ParticleEmitter* e, const WPE_Mat4* world, WP
                             .flutter_omega = e->flutter_rate * WPE__TWO_PI,
                             .land = e->land && e->world_space,
                             .land_y = e->land_y,
+                            .bounce = e->bounce > 0.0f,
+                            .friction = e->friction,
+                            .flat_turn = e->texture ? WPE_PI : 0.5f * WPE_PI,
                             .dt = dt};
         const float dir_length =
             wind ? sqrtf(wind->direction.x * wind->direction.x + wind->direction.y * wind->direction.y)

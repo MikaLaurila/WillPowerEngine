@@ -4132,6 +4132,13 @@ static WPE_ParticleEmitter wpe__check_particles(lua_State* L, int table, WPE_Par
     base.random_frame = wpe__field_bool(L, table, "random_frame", base.random_frame);
     base.land_y = wpe__field_number(L, table, "land_y", base.land_y);
     if (!isfinite(base.land_y)) luaL_errorL(L, "land_y must be a number");
+    base.land_local = wpe__field_bool(L, table, "land_local", base.land_local);
+    base.bounce = wpe__field_number(L, table, "bounce", base.bounce);
+    base.friction = wpe__field_number(L, table, "friction", base.friction);
+    base.size_vary = wpe__field_number(L, table, "size_vary", base.size_vary);
+    if (!(base.bounce >= 0.0f && base.bounce <= 1.0f && base.size_vary >= 0.0f && base.size_vary <= 1.0f))
+        luaL_errorL(L, "bounce and size_vary must be 0..1");
+    if (!(base.friction >= 0.0f && base.friction <= 100.0f)) luaL_errorL(L, "friction must be 0..100");
     float size_low = base.size_start, size_high = base.size_end;
     lua_getfield(L, table, "size"); /* {start, end}: a size may shrink, so not a low-high range. */
     if (!lua_isnil(L, -1)) {
@@ -4218,10 +4225,10 @@ static int wpe__api_get_particles(lua_State* L) {
     const struct {
         const char* key;
         bool value;
-    } flags[] = {{"playing", e.playing},          {"loop", e.loop},
-                 {"world_space", e.world_space},  {"random_rotation", e.random_rotation},
-                 {"outward", e.outward},          {"land", e.land},
-                 {"random_frame", e.random_frame}};
+    } flags[] = {{"playing", e.playing},           {"loop", e.loop},
+                 {"world_space", e.world_space},   {"random_rotation", e.random_rotation},
+                 {"outward", e.outward},           {"land", e.land},
+                 {"random_frame", e.random_frame}, {"land_local", e.land_local}};
     for (size_t i = 0; i < sizeof flags / sizeof flags[0]; ++i) {
         lua_pushboolean(L, flags[i].value);
         lua_setfield(L, -2, flags[i].key);
@@ -4242,7 +4249,10 @@ static int wpe__api_get_particles(lua_State* L) {
                    {"attraction", e.attraction},
                    {"attractor_radius", e.attractor_radius},
                    {"wind", e.wind},
-                   {"land_y", e.land_y}};
+                   {"land_y", e.land_y},
+                   {"bounce", e.bounce},
+                   {"friction", e.friction},
+                   {"size_vary", e.size_vary}};
     for (size_t i = 0; i < sizeof numbers / sizeof numbers[0]; ++i) {
         lua_pushnumber(L, numbers[i].value);
         lua_setfield(L, -2, numbers[i].key);

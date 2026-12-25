@@ -1,0 +1,21 @@
+{
+  "format": "wpe.prefab",
+  "version": 1,
+  "entities": [
+    {
+      "id": 1,
+      "name": "debris",
+      "transform": {},
+      "particles": {
+        "image": "sprites/stones.png", "columns": 4, "rows": 2, "random_frame": true, "blend": "cutout", "lit": true,
+        "rate": 0, "burst": 40, "duration": 4, "loop": true, "max_particles": 160,
+        "shape": "disk", "shape_size": [0.5, 0, 0],
+        "lifetime": [3, 4], "speed": [3, 9], "direction": [0, 1, 0], "spread": 50,
+        "gravity": [0, -18, 0], "size": [0.28, 0.28], "size_vary": 0.75,
+        "color_start": [0.8, 0.74, 0.68, 1], "color_end": [0.7, 0.65, 0.6, 1],
+        "random_rotation": true, "spin": [-720, 720], "tumble": [0, 2],
+        "land": true, "land_local": true, "land_y": 0, "bounce": 0.5, "friction": 0.5
+      }
+    }
+  ]
+}

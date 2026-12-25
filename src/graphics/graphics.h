@@ -331,6 +331,9 @@ typedef struct WPE_Particle {
     float flutter_phase;  /* Radians: where in its sway the particle started (the emitter's `flutter`). */
     float tumble, tumble_rate; /* Radians and radians per second of its flip (the emitter's `tumble`). */
     bool landed;               /* Lying where it reached the emitter's `land_y`. */
+    float ground;              /* Added to the emitter's `land_y` for this particle (`land_local`). */
+    float bounce;              /* Its own share of the emitter's `bounce`. */
+    float scale;               /* Its size as a share of the emitter's (`size_vary`). */
     uint32_t frame;            /* Its sprite-sheet frame, with the emitter's `random_frame`. */
 } WPE_Particle;
 
@@ -349,6 +352,9 @@ typedef struct WPE_ParticleEmitter {
     bool lit;
     WPE_Vec4 color_start, color_end; /* RGBA (0..1) over each particle's life. */
     float size_start, size_end;      /* World units over each particle's life. */
+    /* 0 (default) .. 1: how much smaller than that a particle may be: each is drawn at a random share of the
+     * size between 1 - size_vary and 1 (rubble, snow). */
+    float size_vary;
     /* Seconds of motion each particle is drawn along (0: square quads). Above 0 a particle is a streak,
      * `size` wide, from where it is back to where its velocity had it `stretch` seconds before (plus half its
      * size at each end), the image's top at the head: rain, sparks, blown sand. Its rotation is then ignored.
@@ -399,6 +405,18 @@ typedef struct WPE_ParticleEmitter {
      * more motion, spin or flip; drawn lower, lying on the ground) for the rest of their life. */
     bool land;
     float land_y;
+    /* `land_y` is measured from the emitter's height when each particle appears, not from the world's zero:
+     * one effect then works on any floor, and what it left on another floor stays there. */
+    bool land_local;
+    /* Debris (with `land`): 0 (default) comes to rest at the first touch, as above; above 0 a particle jumps
+     * back up at `bounce` (.. 1; each particle its own 60..100% of it) times the speed it fell at, until it
+     * no longer leaves the ground, slides on and stops. Then it tips onto a flat side (plain squares to the
+     * nearest quarter turn, images to the nearest half, flips to flat) and lies there at its full size. */
+    float bounce;
+    /* What the ground takes from the speed along it at each touch, per speed lost to the impact, as real
+     * friction does (0 ice, 0.5 default, 1 rough): hard hits brake more, and a slide lasts as long at any
+     * frame rate. Only with `bounce`. */
+    float friction;
     /* Post-processing looks (also scripts: wpe.set_glow / set_post_layer): glow 0 (default) .. 1, how much it
      * shines for a bloom effect; post_layer 0 (default) .. WPE_MAX_POST_LAYER, which effects with that layer
      * in their skip_layers leave alone. */

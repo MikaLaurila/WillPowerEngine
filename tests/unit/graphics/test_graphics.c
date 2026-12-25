@@ -2210,6 +2210,142 @@ static void test_graphics_particles_leaves(void) {
     wpe_test_assets_destroy(&t);
 }
 
+/* Debris dropped or thrown over level ground at height 1, `along` meters per second sideways. */
+static WPE_ParticleEmitter debris_settings(float along, float bounce, float friction) {
+    WPE_ParticleEmitter settings = wpe_particle_emitter_default();
+    settings.rate = 0.0f;
+    settings.spread = 0.0f;
+    settings.direction = wpe_vec3(1, 0, 0);
+    settings.speed_min = settings.speed_max = along;
+    settings.lifetime_min = settings.lifetime_max = 60.0f;
+    settings.shape = WPE_PARTICLES_POINT;
+    settings.gravity = wpe_vec3(0, -10, 0);
+    settings.land = true;
+    settings.land_y = 1.0f;
+    settings.bounce = bounce;
+    settings.friction = friction;
+    return settings;
+}
+
+/* `bounce`: debris jumps lower each time, slides, stops, and tips onto a flat side. */
+static void test_graphics_particles_bounce(void) {
+    WPE_TestAssets t = wpe_test_assets_create(NULL, 0);
+    WPE_Ecs* ecs = make_world(t.assets);
+    WPE_ParticleEmitter settings = debris_settings(2.0f, 0.5f, 0.0f);
+    settings.spin_min = settings.spin_max = 7.0f;
+    settings.tumble_min = settings.tumble_max = 1.3f;
+    settings.random_rotation = true;
+    const WPE_Entity ice = spawn_emitter(ecs, wpe_vec3(0, 3, 0), &settings);
+    settings.friction = 0.4f;
+    const WPE_Entity stones = spawn_emitter(ecs, wpe_vec3(0, 3, 0), &settings);
+    WPE_TEST_ASSERT_EQ_UINT(20, wpe_particles_emit(ecs, ice, 20));
+    WPE_TEST_ASSERT_EQ_UINT(20, wpe_particles_emit(ecs, stones, 20));
+    float peak[2][20] = {{0}}, second[20] = {0}, before[20] = {0};
+    int hits[20] = {0};
+    bool differ = false;
+    for (int step = 0; step < 1200; ++step) {
+        for (uint32_t i = 0; i < 20; ++i)
+            before[i] = emitter_of(ecs, stones)->particles[i].velocity.y;
+        WPE_TEST_ASSERT_OK(wpe_particles_update(ecs, NULL, 1.0f / 240.0f));
+        for (uint32_t i = 0; i < 20; ++i) {
+            const WPE_Particle* p = &emitter_of(ecs, stones)->particles[i];
+            WPE_TEST_ASSERT(p->position.y >= 1.0f); /* Never under the ground. */
+            if (p->velocity.y > 0.0f && before[i] < 0.0f) ++hits[i];
+            if (hits[i] == 1) peak[0][i] = fmaxf(peak[0][i], p->position.y - 1.0f);
+            if (hits[i] == 2) second[i] = fmaxf(second[i], p->position.y - 1.0f);
+        }
+    }
+    for (uint32_t i = 0; i < 20; ++i) {
+        const WPE_Particle* p = &emitter_of(ecs, stones)->particles[i];
+        /* Up at b times the speed is b^2 times the height: 2 m x (0.3..0.5)^2, then that again. */
+        WPE_TEST_ASSERT(p->bounce >= 0.3f - 1e-5f && p->bounce <= 0.5f + 1e-5f);
+        differ |= fabsf(p->bounce - emitter_of(ecs, stones)->particles[0].bounce) > 0.02f;
+        const float share = p->bounce * p->bounce;
+        WPE_TEST_ASSERT_MSG(fabsf(peak[0][i] - 2.0f * share) < 0.03f, "peak %g for bounce %g",
+                            (double)peak[0][i], (double)p->bounce);
+        WPE_TEST_ASSERT(hits[i] >= 2 && fabsf(second[i] - 2.0f * share * share) < 0.03f);
+        /* At rest on the ground, on a flat side: plain squares on a quarter turn, flat to the viewer. */
+        WPE_TEST_ASSERT(p->landed && p->position.y == 1.0f && wpe_vec3_length(p->velocity) == 0.0f);
+        const float quarter = p->rotation / (0.5f * WPE_PI), flip = p->tumble / WPE_PI;
+        WPE_TEST_ASSERT(fabsf(quarter - roundf(quarter)) < 1e-3f && fabsf(flip - roundf(flip)) < 1e-3f);
+        /* Without friction nothing slows it along the ground: it slides on forever. */
+        const WPE_Particle* q = &emitter_of(ecs, ice)->particles[i];
+        WPE_TEST_ASSERT(!q->landed && q->position.y == 1.0f && fabsf(q->velocity.x - 2.0f) < 1e-4f);
+    }
+    WPE_TEST_ASSERT(differ); /* Each piece bounces a little differently. */
+    wpe_ecs_destroy(ecs);
+    wpe_test_assets_destroy(&t);
+}
+
+/* How far debris slides doesn't depend on the frame rate: v^2 / (2 x friction x gravity), as real friction.
+ */
+static void test_graphics_particles_slide(void) {
+    WPE_TestAssets t = wpe_test_assets_create(NULL, 0);
+    WPE_Ecs* ecs = make_world(t.assets);
+    const WPE_ParticleEmitter settings = debris_settings(4.0f, 0.3f, 0.4f);
+    const int rates[] = {30, 60, 240};
+    for (size_t r = 0; r < 3; ++r) {
+        const WPE_Entity e = spawn_emitter(ecs, wpe_vec3(0, 1, 0), &settings); /* On the ground already. */
+        WPE_TEST_ASSERT_EQ_UINT(8, wpe_particles_emit(ecs, e, 8));
+        for (int step = 0; step < 3 * rates[r]; ++step)
+            WPE_TEST_ASSERT_OK(wpe_particles_update(ecs, NULL, 1.0f / (float)rates[r]));
+        for (uint32_t i = 0; i < 8; ++i) {
+            const WPE_Particle* p = &emitter_of(ecs, e)->particles[i];
+            WPE_TEST_ASSERT_MSG(p->landed && fabsf(p->position.x - 2.0f) < 0.1f, "slid %g m at %d fps",
+                                (double)p->position.x, rates[r]);
+        }
+        WPE_TEST_ASSERT_OK(wpe_ecs_despawn(ecs, e));
+    }
+    wpe_ecs_destroy(ecs);
+    wpe_test_assets_destroy(&t);
+}
+
+/* `land_local`: the ground goes with the emitter, for what it emits from then on. `size_vary`: random sizes.
+ * Emitters without the new settings draw the same random numbers as before. */
+static void test_graphics_particles_debris_settings(void) {
+    WPE_TestAssets t = wpe_test_assets_create(NULL, 0);
+    WPE_Ecs* ecs = make_world(t.assets);
+    WPE_ParticleEmitter settings = debris_settings(1.0f, 0.4f, 0.5f);
+    settings.land_y = -0.5f;
+    settings.land_local = true;
+    settings.size_vary = 0.6f;
+    const WPE_Entity e = spawn_emitter(ecs, wpe_vec3(0, 7, 0), &settings);
+    WPE_TEST_ASSERT_EQ_UINT(30, wpe_particles_emit(ecs, e, 30));
+    ((WPE_Transform*)wpe_ecs_get_component(ecs, e, WPE_COMP_TRANSFORM))->position = wpe_vec3(0, -4, 0);
+    WPE_TEST_ASSERT_EQ_UINT(1, wpe_particles_emit(ecs, e, 1));
+    WPE_TEST_ASSERT_OK(wpe_scene_update_transforms(ecs));
+    for (int step = 0; step < 240; ++step)
+        WPE_TEST_ASSERT_OK(wpe_particles_update(ecs, NULL, 1.0f / 60.0f));
+    float smallest = 1.0f, largest = 0.0f;
+    for (uint32_t i = 0; i < 31; ++i) {
+        const WPE_Particle* p = &emitter_of(ecs, e)->particles[i];
+        WPE_TEST_ASSERT(p->landed && p->position.y == (i < 30 ? 6.5f : -4.5f));
+        smallest = fminf(smallest, p->scale);
+        largest = fmaxf(largest, p->scale);
+    }
+    WPE_TEST_ASSERT(smallest >= 0.4f && smallest < 0.55f && largest > 0.85f && largest <= 1.0f);
+
+    settings = wpe_particle_emitter_default();
+    settings.rate = 0.0f;
+    settings.seed = 7;
+    const WPE_Entity plain = spawn_emitter(ecs, wpe_vec3(0, 0, 0), &settings);
+    settings.land = true;
+    settings.land_y = -100.0f;
+    settings.land_local = true;
+    settings.friction = 2.0f; /* (Only `bounce` and `size_vary` draw numbers.) */
+    const WPE_Entity other = spawn_emitter(ecs, wpe_vec3(0, 0, 0), &settings);
+    WPE_TEST_ASSERT_EQ_UINT(10, wpe_particles_emit(ecs, plain, 10));
+    WPE_TEST_ASSERT_EQ_UINT(10, wpe_particles_emit(ecs, other, 10));
+    for (uint32_t i = 0; i < 10; ++i) {
+        const WPE_Particle* a = &emitter_of(ecs, plain)->particles[i];
+        const WPE_Particle* b = &emitter_of(ecs, other)->particles[i];
+        WPE_TEST_ASSERT(a->scale == 1.0f && b->scale == 1.0f && a->bounce == 0.0f && b->bounce == 0.0f);
+        WPE_TEST_ASSERT(a->velocity.x == b->velocity.x && a->velocity.y == b->velocity.y);
+    }
+    wpe_ecs_destroy(ecs);
+    wpe_test_assets_destroy(&t);
+}
+
 /* `outward` aims each particle away from the emitter's origin; sphere_edge spawns on the surface. */
 static void test_graphics_particles_burst_outward(void) {
     WPE_TestAssets t = wpe_test_assets_create(NULL, 0);
@@ -2387,6 +2523,46 @@ static ColorBox color_box(const WPE_Framebuffer* fb, uint32_t color) {
         }
     }
     return box;
+}
+
+/* Debris lies on the ground at its full (varied) size; anything else that lands lies flattened there. */
+static void test_graphics_particles_draw_debris(void) {
+    WPE_TestAssets t = wpe_test_assets_create(NULL, 0);
+    WPE_Ecs* ecs = make_world(t.assets);
+    const WPE_Entity camera = spawn_camera(ecs, wpe_vec3(0, 0, 5), wpe_quat_identity());
+    WPE_ParticleEmitter settings = debris_settings(0.0f, 0.3f, 0.5f);
+    settings.land_y = 0.0f;
+    settings.size_start = settings.size_end = 1.0f;
+    settings.color_start = settings.color_end = wpe_vec4(1, 0, 0, 1);
+    const WPE_Entity e = spawn_emitter(ecs, wpe_vec3(0, 0.5f, 0), &settings);
+    WPE_TEST_ASSERT_EQ_UINT(1, wpe_particles_emit(ecs, e, 1));
+    for (int step = 0; step < 120; ++step)
+        WPE_TEST_ASSERT_OK(wpe_particles_update(ecs, NULL, 1.0f / 60.0f));
+    WPE_TEST_ASSERT(emitter_of(ecs, e)->particles[0].landed);
+
+    WPE_Renderer* renderer = NULL;
+    WPE_TEST_ASSERT_OK(wpe_renderer_create(&(WPE_RendererDesc){.width = 160, .height = 120}, &renderer));
+    WPE_SceneRenderer* sr = NULL;
+    WPE_TEST_ASSERT_OK(wpe_scene_renderer_create(&sr));
+    WPE_SceneRenderStats stats;
+    /* The ground's height is the middle row (60). */
+    const ColorBox lying = color_box(render_scene(renderer, sr, ecs, camera, &stats), 0xFFFF0000u);
+    const int width = lying.max_x - lying.min_x + 1, height = lying.max_y - lying.min_y + 1;
+    WPE_TEST_ASSERT_MSG(width > 10 && abs(width - height) <= 1 && abs(lying.max_y - 59) <= 1,
+                        "%d x %d down to %d", width, height, lying.max_y);
+    WPE_ParticleEmitter* live = wpe_ecs_get_component(ecs, e, WPE_COMP_PARTICLES);
+    live->particles[0].scale = 0.5f; /* Half the size, still on the ground. */
+    const ColorBox half = color_box(render_scene(renderer, sr, ecs, camera, &stats), 0xFFFF0000u);
+    WPE_TEST_ASSERT(abs(2 * (half.max_x - half.min_x + 1) - width) <= 2 && abs(half.max_y - 59) <= 1);
+    live->particles[0].scale = 1.0f;
+    live->bounce = 0.0f; /* A leaf: flat. */
+    const ColorBox leaf = color_box(render_scene(renderer, sr, ecs, camera, &stats), 0xFFFF0000u);
+    WPE_TEST_ASSERT(2 * (leaf.max_y - leaf.min_y + 1) < height && abs(leaf.max_y - 59) <= 1);
+
+    wpe_scene_renderer_destroy(sr);
+    wpe_renderer_destroy(renderer);
+    wpe_ecs_destroy(ecs);
+    wpe_test_assets_destroy(&t);
 }
 
 /* With `stretch`, a particle is a streak from its position back along its velocity; an emitter that isn't
@@ -4324,8 +4500,11 @@ WPE_TEST_MAIN(
     WPE_TEST_CASE(test_graphics_particles_stretch_into_streaks),
     WPE_TEST_CASE(test_graphics_particles_spawn_shapes), WPE_TEST_CASE(test_graphics_particles_burst_outward),
     WPE_TEST_CASE(test_graphics_particles_flutter), WPE_TEST_CASE(test_graphics_particles_leaves),
-    WPE_TEST_CASE(test_graphics_particles_attractor), WPE_TEST_CASE(test_graphics_trail_records_and_draws),
-    WPE_TEST_CASE(test_graphics_marks_lay_and_draw), WPE_TEST_CASE(test_graphics_lightning_shapes_and_draws),
+    WPE_TEST_CASE(test_graphics_particles_bounce), WPE_TEST_CASE(test_graphics_particles_slide),
+    WPE_TEST_CASE(test_graphics_particles_debris_settings),
+    WPE_TEST_CASE(test_graphics_particles_draw_debris), WPE_TEST_CASE(test_graphics_particles_attractor),
+    WPE_TEST_CASE(test_graphics_trail_records_and_draws), WPE_TEST_CASE(test_graphics_marks_lay_and_draw),
+    WPE_TEST_CASE(test_graphics_lightning_shapes_and_draws),
     WPE_TEST_CASE(test_graphics_rope_hangs_swings_and_draws),
     WPE_TEST_CASE(test_graphics_cloth_hangs_blows_and_draws),
     WPE_TEST_CASE(test_graphics_spring_bone_trails_and_settles),

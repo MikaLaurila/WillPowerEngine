@@ -116,7 +116,7 @@ NOTE(limitation): billboards don't cast shadows yet, and their images are sample
 
 ## Particles
 
-A `particles` component emits particles from its entity and simulates them: screen-facing quads, many per draw, shaded like billboards (depth tested, fogged, the same blending and optional lighting). `prefabs/fire.prefab`, `smoke.prefab` and `sparks.prefab` are ready-made effects to place and tweak.
+A `particles` component emits particles from its entity and simulates them: screen-facing quads, many per draw, shaded like billboards (depth tested, fogged, the same blending and optional lighting). `prefabs/fire.prefab`, `smoke.prefab`, `sparks.prefab` and `debris.prefab` are ready-made effects to place and tweak.
 
 | Key | Meaning (default) |
 |---|---|
@@ -124,6 +124,7 @@ A `particles` component emits particles from its entity and simulates them: scre
 | `blend`, `lit` | As for billboards (`"alpha"`, false). Alpha-blended particles are sorted back to front within the emitter. |
 | `color_start`, `color_end` | RGBA (0..1) from birth to death (white to transparent white). |
 | `size` | `[start, end]` in world units over each particle's life (`[0.2, 0.05]`). |
+| `size_vary` | How much smaller than `size` a particle may be (0): each is drawn at a random share of it between 1 − `size_vary` and 1, for rubble or snow. |
 | `stretch` | Seconds of motion each particle is drawn along (0: square quads). Above 0 a particle is a streak, `size` wide, from where it is back to where its velocity had it `stretch` seconds before (and half its size past each end), the image's top at the head: rain, sparks, blown sand. Faster particles make longer streaks; spin and `random_rotation` don't apply to streaks. |
 | `playing` | Emitting now (true). Particles already out live on when it stops. |
 | `rate` | Particles per second while playing (20). |
@@ -145,6 +146,8 @@ A `particles` component emits particles from its entity and simulates them: scre
 | `tumble` | `[low, high]` flips per second (`[0, 0]`: flat): each particle turns over at a random rate between them, either way round, narrowing to its edge and opening again with its back showing, like a falling leaf. |
 | `wind` | How much the scene's wind (the environment's `wind`, as zones make it around the camera) carries the particles (0): they drift along its direction at its strength × `wind` meters per second, a quarter of that always and the rest as its gusts roll by. World-space emitters only. |
 | `land`, `land_y` | Particles reaching world height `land_y` (0) from above come to rest there (false): no more motion, spin or flipping, drawn lower, lying on the ground, until their life ends. World-space emitters only; the ground is one height, so place leaf emitters over level ground. |
+| `land_local` | `land_y` is measured from the emitter's height when each particle appears instead of from the world's zero (false): one effect works on any floor, and what it left on another floor stays there. |
+| `bounce`, `friction` | Debris, with `land`: above 0, `bounce` (0..1, default 0) is the share of its falling speed a particle jumps back up with at each touch, every piece its own 60..100% of it. When it no longer leaves the ground it slides on, stops, and tips onto a flat side, where it lies at its full size (plain squares on the nearest quarter turn, images on the nearest half, so draw them lying down). `friction` (0.5) is what the ground takes from its speed along it, as real friction does: 0 ice, 1 rough. |
 
 The simulation runs while the game plays (after transforms each frame); large emitters are spread over the worker threads with the same result. In the editor, the selected emitter plays in edit mode so it can be tuned without pressing Play.
 
@@ -159,6 +162,8 @@ Falling leaves (`sprites/leaves.png` in the sample project is a 4 × 2 sheet of 
                "random_rotation": true, "spin": [-60, 60], "tumble": [0.4, 1], "wind": 3,
                "land": true, "land_y": 0}}
 ```
+
+Debris: `prefabs/debris.prefab` (with `sprites/stones.png`, a 4 × 2 sheet of grey stones to tint) throws up stones that bounce, slide and stay lying a while. Stand it on the floor (`land_local` takes the floor's height from it) and set `playing` false to throw them from a script: `wpe.emit_particles(debris, 40)` where the hammer hits. Particles born below the ground fall on through it, so give it a flat shape (`"disk"`) or a `"hemisphere"`. The ground is one level height: pieces don't meet walls, steps or slopes. For a few big pieces that must, use rigid bodies.
 
 ```json
 {"id": 12, "name": "campfire", "transform": {"position": [0, 0, -4]}, "prefab": {"path": "prefabs/fire.prefab"}},
