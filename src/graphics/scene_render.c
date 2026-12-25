@@ -894,6 +894,34 @@ static void wpe__grow_box(WPE_Aabb* box, WPE_Vec3 p) {
     box->max = wpe_vec3(fmaxf(box->max.x, p.x), fmaxf(box->max.y, p.y), fmaxf(box->max.z, p.z));
 }
 
+/* An effect's render state for its blend mode; returns its sort key (`farthest`: before all other
+ * transparent draws). */
+static uint64_t wpe__effect_state(const wpe__BillboardPass* pass, WPE_BillboardBlend blend, WPE_Vec3 center,
+                                  bool farthest, float depth_bias, WPE_RenderState* out_state) {
+    WPE_RenderState state = wpe_render_state_default();
+    state.cull = WPE_CULL_NONE;
+    state.depth_bias = depth_bias;
+    bool transparent = false;
+    if (blend == WPE_BILLBOARD_ADDITIVE) {
+        state.blend = WPE_BLEND_ADDITIVE;
+        state.depth_write = false;
+        transparent = true;
+    } else if (blend == WPE_BILLBOARD_ALPHA) {
+        if (pass->settings->dither_transparency) {
+            state.blend = WPE_BLEND_ALPHA_DITHER;
+        } else {
+            state.blend = WPE_BLEND_ALPHA;
+            state.depth_write = false;
+            transparent = true;
+        }
+    }
+    *out_state = state;
+    const uint32_t depth_key =
+        wpe__depth_key(farthest ? FLT_MAX : -wpe_mat4_transform_point(pass->view, center).z);
+    return transparent ? (UINT64_C(1) << 63) | ((uint64_t)(UINT32_MAX - depth_key) << 30)
+                       : (uint64_t)depth_key << 30;
+}
+
 /* Submits quads (4 vertices and 6 indices each, living in the frame arena) through the billboard shader:
  * cut-outs with the opaque geometry, blended ones back to front with the other transparent geometry. */
 /* `farthest`: sorted as if behind everything (marks on the ground, drawn before what is seen through above
@@ -927,27 +955,8 @@ static WPE_Result wpe__submit_quads_wrapped(WPE_SceneRenderer* sr, WPE_Renderer*
             wpe__select_lights(pass->lights, pass->light_count, center,
                                wpe_vec3_length(wpe_vec3_sub(box.max, center)), uniforms.lights);
     }
-    WPE_RenderState state = wpe_render_state_default();
-    state.cull = WPE_CULL_NONE;
-    state.depth_bias = depth_bias;
-    bool transparent = false;
-    if (blend == WPE_BILLBOARD_ADDITIVE) {
-        state.blend = WPE_BLEND_ADDITIVE;
-        state.depth_write = false;
-        transparent = true;
-    } else if (blend == WPE_BILLBOARD_ALPHA) {
-        if (pass->settings->dither_transparency) {
-            state.blend = WPE_BLEND_ALPHA_DITHER;
-        } else {
-            state.blend = WPE_BLEND_ALPHA;
-            state.depth_write = false;
-            transparent = true;
-        }
-    }
-    const uint32_t depth_key =
-        wpe__depth_key(farthest ? FLT_MAX : -wpe_mat4_transform_point(pass->view, center).z);
-    const uint64_t sort_key = transparent ? (UINT64_C(1) << 63) | ((uint64_t)(UINT32_MAX - depth_key) << 30)
-                                          : (uint64_t)depth_key << 30;
+    WPE_RenderState state;
+    const uint64_t sort_key = wpe__effect_state(pass, blend, center, farthest, depth_bias, &state);
     return wpe_renderer_submit(renderer, &(WPE_DrawDesc){.program = wpe__shader_billboard(),
                                                          .uniforms = &uniforms,
                                                          .uniforms_size = sizeof uniforms,
@@ -1436,6 +1445,88 @@ static WPE_Result wpe__render_lightning(WPE_SceneRenderer* sr, WPE_Renderer* ren
     return result;
 }
 
+/* ---- Flames --------------------------------------------------------------------------------------- */
+
+/* One draw per flame: a camera-facing ribbon along its middle line, wider than the flame itself; the shader
+ * cuts the flame out of it. */
+static WPE_Result wpe__render_flames(WPE_SceneRenderer* sr, WPE_Renderer* renderer, const WPE_Ecs* ecs,
+                                     const wpe__BillboardPass* pass) {
+    const wpe__Frustum frustum = wpe__frustum_from_matrix(pass->view_projection);
+    WPE_Result result = WPE_RESULT_OK;
+    WPE_EcsIter it = wpe_ecs_query((WPE_Ecs*)ecs, (WPE_EcsQuery){.all = WPE_ECS_MASK(WPE_COMP_FLAME) |
+                                                                        WPE_ECS_MASK(WPE_COMP_TRANSFORM)});
+    while (wpe_ecs_iter_next(&it) && result == WPE_RESULT_OK) {
+        const WPE_Flame* f = wpe_ecs_iter_get(&it, WPE_COMP_FLAME);
+        const WPE_Transform* t = wpe_ecs_iter_get(&it, WPE_COMP_TRANSFORM);
+        WPE_Vec3 points[WPE_FLAME_POINTS];
+        float width = 0.0f;
+        if (!f->visible || !wpe_flame_spine(f, &t->world, points, &width)) continue;
+        const float half = 0.5f * width * WPE__FLAME_MARGIN;
+        const uint32_t segments = WPE_FLAME_POINTS - 1u;
+        wpe__FlameVertex* vertices =
+            wpe_arena_alloc(&sr->frame, (size_t)WPE_FLAME_POINTS * 2 * sizeof *vertices, 0);
+        uint32_t* indices = wpe_arena_alloc(&sr->frame, (size_t)segments * 6 * sizeof *indices, 0);
+        if (!vertices || !indices) return WPE_RESULT_ERROR_OUT_OF_MEMORY;
+        const WPE_Vec3 right =
+            wpe_vec3(pass->camera_world.m[0][0], pass->camera_world.m[0][1], pass->camera_world.m[0][2]);
+        WPE_Aabb box = {.min = points[0], .max = points[0]};
+        for (uint32_t k = 0; k < WPE_FLAME_POINTS; ++k) {
+            const WPE_Vec3 tangent =
+                wpe_vec3_sub(points[k < segments ? k + 1 : k], points[k > 0 ? k - 1 : k]);
+            WPE_Vec3 side = wpe_vec3_cross(tangent, wpe_vec3_sub(pass->camera_position, points[k]));
+            const float length = wpe_vec3_length(side);
+            side = length > 1e-9f ? wpe_vec3_scale(side, half / length) : wpe_vec3_scale(right, half);
+            const float up = (float)k / (float)segments;
+            vertices[(size_t)k * 2] =
+                (wpe__FlameVertex){.position = wpe_vec3_sub(points[k], side), .across = -1.0f, .up = up};
+            vertices[(size_t)k * 2 + 1] =
+                (wpe__FlameVertex){.position = wpe_vec3_add(points[k], side), .across = 1.0f, .up = up};
+            wpe__grow_box(&box, vertices[(size_t)k * 2].position);
+            wpe__grow_box(&box, vertices[(size_t)k * 2 + 1].position);
+            if (k == segments) break;
+            const uint32_t first = k * 2;
+            const uint32_t quad[6] = {first, first + 1, first + 3, first, first + 3, first + 2};
+            memcpy(&indices[(size_t)k * 6], quad, sizeof quad);
+        }
+        if (pass->settings->frustum_culling && !wpe__aabb_visible(&frustum, &box)) continue;
+        /* The tongues keep their size as it dies down: height and rise are counted in its full width. */
+        const float full = width / fmaxf(sqrtf(fminf(fmaxf(f->strength, 0.0f), 1.0f)), 1e-3f);
+        const wpe__FlameUniforms uniforms = {
+            .view_projection = *pass->view_projection,
+            .camera_position = pass->camera_position,
+            .fog = *pass->fog,
+            .core_color = f->core_color,
+            .color = f->color,
+            .edge_color = f->edge_color,
+            .turbulence = f->turbulence,
+            .tongues = f->tongues,
+            .soft = f->soft,
+            .glow = f->glow,
+            .aspect = wpe_vec3_length(wpe_vec3_sub(points[segments], points[0])) / full,
+            .risen = f->rise / full,
+            .seed = f->seed * 0x9E3779B1u ^ (it.entity & (WPE_ECS_MAX_ENTITIES - 1u)) * 0x85EBCA77u,
+            .cutout = f->blend == WPE_BILLBOARD_CUTOUT,
+            .additive = f->blend == WPE_BILLBOARD_ADDITIVE,
+        };
+        WPE_RenderState state;
+        const WPE_Vec3 center = wpe_vec3_scale(wpe_vec3_add(box.min, box.max), 0.5f);
+        const uint64_t sort_key = wpe__effect_state(pass, f->blend, center, false, 0.0f, &state);
+        result = wpe_renderer_submit(renderer, &(WPE_DrawDesc){.program = wpe__shader_flame(),
+                                                               .uniforms = &uniforms,
+                                                               .uniforms_size = sizeof uniforms,
+                                                               .vertices = vertices,
+                                                               .vertex_stride = sizeof *vertices,
+                                                               .vertex_count = WPE_FLAME_POINTS * 2u,
+                                                               .indices = indices,
+                                                               .index_count = segments * 6u,
+                                                               .state = state,
+                                                               .sort_key = sort_key,
+                                                               .vertex_snap = pass->settings->vertex_snap,
+                                                               .post_layer = f->post_layer});
+    }
+    return result;
+}
+
 /* ---- Slashes -------------------------------------------------------------------------------------- */
 
 /* One draw per rope: a camera-facing ribbon through its points, Catmull-Rom smoothed (two pieces per
@@ -1892,6 +1983,7 @@ WPE_Result wpe_scene_render(WPE_SceneRenderer* sr, WPE_Renderer* renderer, const
                                     wpe_ecs_component_count(ecs, WPE_COMP_TRAIL) > 0 ||
                                     wpe_ecs_component_count(ecs, WPE_COMP_MARKS) > 0 ||
                                     wpe_ecs_component_count(ecs, WPE_COMP_LIGHTNING) > 0 ||
+                                    wpe_ecs_component_count(ecs, WPE_COMP_FLAME) > 0 ||
                                     wpe_ecs_component_count(ecs, WPE_COMP_ROPE) > 0 ||
                                     wpe_ecs_component_count(ecs, WPE_COMP_CLOTH) > 0 ||
                                     wpe_ecs_component_count(ecs, WPE_COMP_SLASH) > 0)) {
@@ -1913,6 +2005,7 @@ WPE_Result wpe_scene_render(WPE_SceneRenderer* sr, WPE_Renderer* renderer, const
             if (result == WPE_RESULT_OK) result = wpe__render_cloths(sr, renderer, ecs, &pass);
             if (result == WPE_RESULT_OK) result = wpe__render_slashes(sr, renderer, ecs, &pass);
             if (result == WPE_RESULT_OK) result = wpe__render_lightning(sr, renderer, ecs, &pass);
+            if (result == WPE_RESULT_OK) result = wpe__render_flames(sr, renderer, ecs, &pass);
         }
     }
     if (out_stats) *out_stats = stats;

@@ -38,6 +38,9 @@
  *   the pose its animation gives it (wpe_spring_bones_update()): coat tails, hair, ears, tails, antennae.
  * - WPE_COMP_SLASH (WPE_Slash): a slash sweeping along a Bezier curve (wpe_slash_update()), drawn by
  *   wpe_scene_render() as a camera-facing ribbon, thin at both ends.
+ * - WPE_COMP_FLAME (WPE_Flame): a stylized flame burning up from the entity's origin, leaning back from its
+ *   movement and with the wind (wpe_flame_update() remembers where it was); drawn by wpe_scene_render() as a
+ *   camera-facing ribbon: torches, burning enemies, soul fire.
  * - WPE_COMP_AFTERIMAGES (WPE_Afterimages): fading, tinted copies of the entity's model left where it was
  *   (wpe_afterimages_update()), drawn by wpe_scene_render() like meshes: dashes, double jumps, drifts.
  * - WPE_COMP_BLOB_SHADOW (WPE_BlobShadow): a round shadow on whatever is below the entity.
@@ -680,6 +683,79 @@ uint32_t wpe_lightning_build(const WPE_Lightning* lightning, uint32_t salt, WPE_
  */
 bool wpe_lightning_ends(const WPE_Ecs* ecs, WPE_Entity entity, WPE_Vec3* out_start, WPE_Vec3* out_end);
 
+/** Places a flame remembers (its past from the root to the tip). */
+#define WPE_FLAME_SAMPLES 24u
+/** Points along a flame (wpe_flame_spine()). */
+#define WPE_FLAME_POINTS 13u
+/** The longest ago (seconds) a flame's tip looks back, however tall and slow it is. */
+#define WPE_FLAME_MAX_LIFE 4.0f
+/** The largest flame seed (scripts and scene files keep seeds exact as numbers). */
+#define WPE_FLAME_MAX_SEED 16777215u
+
+/** Where a flame's source was `age` seconds ago, and how far the air has carried what left it since. */
+typedef struct WPE_FlameSample {
+    WPE_Vec3 position, drift;
+    float age;
+} WPE_FlameSample;
+
+/**
+ * A stylized flame: it burns up (world +Y, however the entity is turned) from the entity's origin, round at
+ * the foot, drawn out to a licking tip, in three flat bands of color. What burns at its tip left the source
+ * `height / speed` seconds ago, so it leans back from movement, whips round in turns, flattens in a jump and
+ * streams up in a fall by itself; the scene's wind bends it. Drawn facing the camera (a flame seen from
+ * straight above or below shows little of itself). The entity's scale sizes it (X its width, Y its height).
+ */
+typedef struct WPE_Flame {
+    float height;     /* Meters from the source to the tip, standing still. */
+    float width;      /* Meters across at its widest. */
+    float strength;   /* 0..1: how high it burns (0: out); tween it to light it or put it out. */
+    float speed;      /* Meters a second it rises: faster licks quicker, and trails less behind movement. */
+    float trail;      /* 0..2: how much it is left behind by movement (0: upright, 1: as real smoke). */
+    float wind;       /* How much the scene's wind bends it (0: not at all). */
+    float turbulence; /* 0..1: how wildly it licks and breaks up (0: a smooth drop). */
+    float tongues;    /* 1..16: how many tongues fit across it. */
+    float soft;       /* 0..1: how much its bands blend into each other (0: flat, like a cartoon's). */
+    WPE_Vec4 core_color, color, edge_color; /* From the inside out (RGBA 0..1). */
+    uint32_t seed; /* 0..WPE_FLAME_MAX_SEED: its licking comes from it and the entity. */
+    WPE_BillboardBlend blend;
+    bool visible;
+    /* Post-processing looks (also scripts: wpe.set_glow / set_post_layer): glow 0 .. 1 (default 1), how much
+     * it shines for a bloom effect; post_layer 0 (default) .. WPE_MAX_POST_LAYER. */
+    float glow;
+    uint32_t post_layer;
+    /* Runtime state (not saved): its past, newest first; where it was at the last update; meters risen. */
+    WPE_FlameSample samples[WPE_FLAME_SAMPLES];
+    uint32_t sample_count;
+    WPE_Vec3 last;
+    bool placed;
+    float rise;
+} WPE_Flame;
+
+/** @return A visible warm flame, 1 m tall and 0.5 m wide, rising at 2.5 m/s, trail 0.5, wind 1, turbulence
+ * 0.6, 3 tongues, soft 0.15, alpha blended, glow 1. @thread_safety Any thread */
+WPE_Flame wpe_flame_default(void);
+
+/**
+ * Moves every flame on: it rises, and remembers where its entity is now. An entity that jumps more than 3 m
+ * in one update takes its flame along whole. Call it after wpe_scene_update_transforms(); `wind` may be NULL
+ * (still air).
+ *
+ * @thread_safety Thread owning the world
+ */
+void wpe_flame_update(WPE_Ecs* ecs, float dt, const struct WPE_WindSettings* wind);
+
+/**
+ * A flame's middle line now, from its foot (a little below the source) to its tip, in world space.
+ *
+ * @param world The entity's world matrix.
+ * @param out_width Receives its width in meters (scaled, and thinner as `strength` goes to 0).
+ * @return false when there is nothing to draw (strength, height, width or the scale is 0) or an argument is
+ *         NULL.
+ * @thread_safety Any thread
+ */
+bool wpe_flame_spine(const WPE_Flame* flame, const WPE_Mat4* world, WPE_Vec3 out_points[WPE_FLAME_POINTS],
+                     float* out_width);
+
 /** The most segments a rope has (WPE_Rope.segments); it has one point more. */
 #define WPE_ROPE_MAX_SEGMENTS 32u
 /** Seconds of one step of a rope's simulation (ropes step this often whatever the frame rate). */
@@ -1066,9 +1142,9 @@ WPE_Light wpe_light_default(WPE_LightType type);
 
 /**
  * Registers WPE_COMP_MESH, WPE_COMP_CAMERA, WPE_COMP_LIGHT, WPE_COMP_ANIMATOR, WPE_COMP_BILLBOARD and
- * WPE_COMP_PARTICLES, WPE_COMP_TRAIL, WPE_COMP_MARKS, WPE_COMP_LIGHTNING, WPE_COMP_ROPE, WPE_COMP_CLOTH,
- * WPE_COMP_SPRING_BONE, WPE_COMP_SLASH, WPE_COMP_WATER, WPE_COMP_BLOB_SHADOW, WPE_COMP_ANIM_STATES and
- * WPE_COMP_ENV_ZONE (graphics/env_zone.h). Scene components must be registered too
+ * WPE_COMP_PARTICLES, WPE_COMP_TRAIL, WPE_COMP_MARKS, WPE_COMP_LIGHTNING, WPE_COMP_FLAME, WPE_COMP_ROPE,
+ * WPE_COMP_CLOTH, WPE_COMP_SPRING_BONE, WPE_COMP_SLASH, WPE_COMP_WATER, WPE_COMP_BLOB_SHADOW,
+ * WPE_COMP_ANIM_STATES and WPE_COMP_ENV_ZONE (graphics/env_zone.h). Scene components must be registered too
  * (wpe_scene_register_components()).
  *
  * @param assets Borrowed; must outlive the world (component hooks release model references).

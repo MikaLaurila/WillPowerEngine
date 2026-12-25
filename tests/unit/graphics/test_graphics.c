@@ -5,6 +5,7 @@
 #include "assets/procedural.h"
 #include "graphics/anim_states.h"
 #include "graphics/animation.h"
+#include "graphics/billboard_internal.h" /* The flame's shape. */
 #include "graphics/debug_lines.h"
 #include "graphics/draw2d.h"
 #include "graphics/graphics.h"
@@ -2953,6 +2954,195 @@ static float bolt_deviation(const WPE_Vec3* points, const WPE_LightningBolt* bol
     return most;
 }
 
+/* Moves a flame's entity at `velocity` for `seconds` in frames of `dt`; returns its tip relative to it. */
+static WPE_Vec3 flame_tip_after(WPE_Ecs* ecs, WPE_Entity e, WPE_Vec3 velocity, float seconds, float dt,
+                                const WPE_WindSettings* wind) {
+    const int frames = (int)lroundf(seconds / dt);
+    for (int i = 0; i < frames; ++i) {
+        WPE_Transform* t = wpe_ecs_get_component(ecs, e, WPE_COMP_TRANSFORM);
+        t->position = wpe_vec3_add(t->position, wpe_vec3_scale(velocity, dt));
+        WPE_TEST_ASSERT_OK(wpe_scene_update_transforms(ecs));
+        wpe_flame_update(ecs, dt, wind);
+    }
+    const WPE_Transform* t = wpe_ecs_get_component(ecs, e, WPE_COMP_TRANSFORM);
+    WPE_Vec3 points[WPE_FLAME_POINTS];
+    float width = 0.0f;
+    WPE_TEST_ASSERT(
+        wpe_flame_spine(wpe_ecs_get_component(ecs, e, WPE_COMP_FLAME), &t->world, points, &width));
+    return wpe_vec3_sub(points[WPE_FLAME_POINTS - 1], t->position);
+}
+
+/* A flame's middle line: upright at rest, behind its source by what it moved since the tip left it (whatever
+ * the frame rate), never turned over by a jump, bent by the wind, whole after a teleport. */
+static void test_graphics_flame_trails(void) {
+    WPE_TestAssets t = wpe_test_assets_create(NULL, 0);
+    WPE_Ecs* ecs = make_world(t.assets);
+    const WPE_Entity e = spawn_point(ecs, wpe_vec3(1, 2, 3));
+    WPE_Flame settings = wpe_flame_default(); /* 1 m at 2.5 m/s: the tip is 0.4 s old. */
+    settings.sample_count = 5;                /* (A copy's: adding it starts without a past.) */
+    settings.placed = true;
+    WPE_TEST_ASSERT_OK(wpe_ecs_add_component(ecs, e, WPE_COMP_FLAME, &settings, NULL));
+    WPE_Flame* f = wpe_ecs_get_component(ecs, e, WPE_COMP_FLAME);
+    WPE_TEST_ASSERT(f->sample_count == 0 && !f->placed);
+
+    WPE_Vec3 points[WPE_FLAME_POINTS];
+    float width = 0.0f;
+    WPE_Mat4 world = wpe_mat4_from_trs(wpe_vec3(1, 2, 3), wpe_quat_identity(), wpe_vec3(1, 1, 1));
+    WPE_TEST_ASSERT(wpe_flame_spine(f, &world, points, &width));
+    WPE_TEST_ASSERT_NEAR(0.5, width, 1e-6);
+    WPE_TEST_ASSERT_NEAR(3.0, points[WPE_FLAME_POINTS - 1].y, 1e-5);
+    WPE_TEST_ASSERT(points[0].y < 2.0f && points[0].y > 1.7f); /* The round foot. */
+    for (uint32_t i = 0; i < WPE_FLAME_POINTS; ++i) {
+        WPE_TEST_ASSERT_NEAR(1.0, points[i].x, 1e-6);
+        WPE_TEST_ASSERT(i == 0 || points[i].y > points[i - 1].y);
+    }
+    /* Half as strong: half as high and thinner; out: nothing. The entity's scale sizes it. */
+    f->strength = 0.5f;
+    WPE_TEST_ASSERT(wpe_flame_spine(f, &world, points, &width));
+    WPE_TEST_ASSERT_NEAR(2.5, points[WPE_FLAME_POINTS - 1].y, 1e-5);
+    WPE_TEST_ASSERT(width < 0.5f && width > 0.25f);
+    f->strength = 0.0f;
+    WPE_TEST_ASSERT(!wpe_flame_spine(f, &world, points, &width));
+    f->strength = 1.0f;
+    world = wpe_mat4_from_trs(wpe_vec3(0, 0, 0), wpe_quat_from_axis_angle(wpe_vec3(0, 0, 1), 1.0f),
+                              wpe_vec3(2, 3, 2));
+    WPE_TEST_ASSERT(wpe_flame_spine(f, &world, points, &width));
+    WPE_TEST_ASSERT_NEAR(1.0, width, 1e-5);
+    WPE_TEST_ASSERT_NEAR(3.0, points[WPE_FLAME_POINTS - 1].y, 1e-4); /* (Up, however it is turned.) */
+    WPE_TEST_ASSERT_NEAR(0.0, points[WPE_FLAME_POINTS - 1].x, 1e-4);
+
+    /* Running at 3 m/s: the tip hangs 0.4 s x 3 m/s x 0.5 behind, at any frame rate. */
+    WPE_Vec3 tip = flame_tip_after(ecs, e, wpe_vec3(3, 0, 0), 1.0f, 1.0f / 60.0f, NULL);
+    WPE_TEST_ASSERT_NEAR(-0.6, tip.x, 0.02);
+    WPE_TEST_ASSERT_NEAR(1.0, tip.y, 1e-3);
+    const uint32_t kept = f->sample_count;
+    WPE_TEST_ASSERT(kept > 4 && kept <= WPE_FLAME_SAMPLES);
+    tip = flame_tip_after(ecs, e, wpe_vec3(3, 0, 0), 1.0f, 1.0f / 240.0f, NULL);
+    WPE_TEST_ASSERT_NEAR(-0.6, tip.x, 0.02);
+    tip = flame_tip_after(ecs, e, wpe_vec3(3, 0, 0), 1.0f, 0.1f, NULL);
+    WPE_TEST_ASSERT_NEAR(-0.6, tip.x, 0.02);
+    /* Just turned: the tip still hangs where it ran from; a moment on it is behind the other way. */
+    tip = flame_tip_after(ecs, e, wpe_vec3(-3, 0, 0), 0.1f, 1.0f / 60.0f, NULL);
+    WPE_TEST_ASSERT(tip.x < -0.2f);
+    tip = flame_tip_after(ecs, e, wpe_vec3(-3, 0, 0), 0.9f, 1.0f / 60.0f, NULL);
+    WPE_TEST_ASSERT_NEAR(0.6, tip.x, 0.02);
+    /* A teleport takes it along as it is; a hit-stop (no time passes) leaves it as it is. */
+    WPE_Transform* at = wpe_ecs_get_component(ecs, e, WPE_COMP_TRANSFORM);
+    at->position = wpe_vec3_add(at->position, wpe_vec3(50, 0, 0));
+    WPE_TEST_ASSERT_OK(wpe_scene_update_transforms(ecs));
+    wpe_flame_update(ecs, 0.0f, NULL);
+    tip = flame_tip_after(ecs, e, wpe_vec3(0, 0, 0), 0.0f, 1.0f / 60.0f, NULL);
+    WPE_TEST_ASSERT_NEAR(0.6, tip.x, 0.02);
+    /* Standing still it stands up again. */
+    tip = flame_tip_after(ecs, e, wpe_vec3(0, 0, 0), 1.0f, 1.0f / 60.0f, NULL);
+    WPE_TEST_ASSERT_NEAR(0.0, tip.x, 1e-3);
+    /* Shot up faster than it rises it flattens but stays up; falling it streams up higher. */
+    tip = flame_tip_after(ecs, e, wpe_vec3(0, 20, 0), 1.0f, 1.0f / 60.0f, NULL);
+    WPE_TEST_ASSERT_NEAR(0.35, tip.y, 1e-3);
+    tip = flame_tip_after(ecs, e, wpe_vec3(0, -5, 0), 1.0f, 1.0f / 60.0f, NULL);
+    WPE_TEST_ASSERT_NEAR(2.0, tip.y, 0.03);
+
+    /* Wind toward +Z bends it that way, `wind` 0 not at all. */
+    WPE_WindSettings wind = wpe_wind_default();
+    wind.direction = (WPE_Vec2){.x = 0.0f, .y = 2.0f};
+    wind.gust_speed = 0.0f;
+    tip = flame_tip_after(ecs, e, wpe_vec3(0, 0, 0), 1.0f, 1.0f / 60.0f, &wind);
+    WPE_TEST_ASSERT(tip.z > 0.1f && tip.z < 0.45f);
+    WPE_TEST_ASSERT_NEAR(0.0, tip.x, 1e-3);
+    f->wind = 0.0f;
+    tip = flame_tip_after(ecs, e, wpe_vec3(0, 0, 0), 0.0f, 1.0f / 60.0f, &wind);
+    WPE_TEST_ASSERT_NEAR(0.0, tip.z, 1e-3);
+    wpe_ecs_destroy(ecs);
+    wpe_test_assets_destroy(&t);
+}
+
+/* A flame's outline (calm: a drop on its middle; wild: licking, in pieces, never cut off by its ribbon's
+ * sides), and its pixels: core, body and edge colors from the inside out, shining for bloom. */
+static void test_graphics_flame_shape_and_draws(void) {
+    wpe__FlameUniforms u = {.tongues = 3.0f, .aspect = 2.0f, .turbulence = 0.0f, .seed = 5};
+    WPE_TEST_ASSERT(wpe__flame_heat(&u, 0.0f, 0.2f) > 0.9f);
+    WPE_TEST_ASSERT(wpe__flame_heat(&u, 0.0f, 0.97f) > 0.0f && wpe__flame_heat(&u, 0.0f, 1.0f) < 0.0f);
+    WPE_TEST_ASSERT(wpe__flame_heat(&u, 0.3f, 0.2f) > 0.0f && wpe__flame_heat(&u, 0.3f, 0.02f) < 0.0f);
+    WPE_TEST_ASSERT_NEAR(wpe__flame_heat(&u, 0.3f, 0.5f), wpe__flame_heat(&u, -0.3f, 0.5f), 1e-6);
+    u.turbulence = 1.0f;
+    uint32_t loose = 0, changed = 0, cut = 0;
+    for (int step = 0; step < 200; ++step) {
+        u.risen = 0.13f * (float)step;
+        bool gap = false, over_gap = false;
+        for (int i = 1; i < 100; ++i) {
+            const float up = (float)i / 100.0f;
+            cut += wpe__flame_heat(&u, 0.99f, up) > 0.0f || wpe__flame_heat(&u, -0.99f, up) > 0.0f;
+            bool burns = false;
+            for (int k = -20; k <= 20 && !burns; ++k)
+                burns = wpe__flame_heat(&u, (float)k / 20.0f, up) > 0.0f;
+            if (!burns) gap = true;
+            if (burns && gap) over_gap = true;
+        }
+        loose += over_gap;
+        const float before = wpe__flame_heat(&u, 0.1f, 0.6f);
+        u.risen += 0.13f;
+        changed += fabsf(wpe__flame_heat(&u, 0.1f, 0.6f) - before) > 0.02f;
+    }
+    WPE_TEST_ASSERT_MSG(loose > 10 && loose < 190, "%u of 200 have loose pieces", loose);
+    WPE_TEST_ASSERT_MSG(changed > 150, "only %u of 200 licked", changed);
+    WPE_TEST_ASSERT_MSG(cut < 100, "%u of 19800 rows cut off at the sides", cut); /* (Half a percent.) */
+
+    WPE_TestAssets t = wpe_test_assets_create(NULL, 0);
+    WPE_Ecs* ecs = make_world(t.assets);
+    const WPE_Entity e = spawn_point(ecs, wpe_vec3(0, -0.8f, 0));
+    WPE_Flame settings = wpe_flame_default();
+    settings.height = 2.0f;
+    settings.width = 1.4f;
+    settings.turbulence = 0.0f;
+    settings.soft = 0.0f;
+    settings.core_color = wpe_vec4(1, 0, 0, 1);
+    settings.color = wpe_vec4(0, 1, 0, 1);
+    settings.edge_color = wpe_vec4(0, 0, 1, 1);
+    WPE_TEST_ASSERT_OK(wpe_ecs_add_component(ecs, e, WPE_COMP_FLAME, &settings, NULL));
+    const WPE_Entity camera = spawn_camera(ecs, wpe_vec3(0, 0, 4), wpe_quat_identity());
+    WPE_TEST_ASSERT_OK(wpe_scene_update_transforms(ecs));
+    WPE_Renderer* renderer = NULL;
+    WPE_SceneRenderer* sr = NULL;
+    WPE_TEST_ASSERT_OK(wpe_renderer_create(&(WPE_RendererDesc){.width = 64, .height = 64}, &renderer));
+    WPE_TEST_ASSERT_OK(wpe_scene_renderer_create(&sr));
+    WPE_SceneRenderStats stats;
+    const WPE_Framebuffer* fb = render_scene(renderer, sr, ecs, camera, &stats);
+    const WPE_Color red = wpe_color_rgba8(255, 0, 0, 255), green = wpe_color_rgba8(0, 255, 0, 255),
+                    blue = wpe_color_rgba8(0, 0, 255, 255);
+    /* From the middle of the belly outward: core, body, edge, nothing. */
+    int order = 0;
+    const WPE_Color bands[3] = {red, green, blue};
+    const uint32_t row = 41;
+    WPE_TEST_ASSERT_EQ_UINT(red, fb->color[row * 64 + 32]);
+    for (uint32_t x = 32; x < 64; ++x) {
+        const WPE_Color c = fb->color[row * 64 + x];
+        while (order < 3 && c != bands[order])
+            ++order;
+        if (order == 3) break;
+    }
+    WPE_TEST_ASSERT_EQ_INT(3, order);
+    uint32_t counts[3] = {0};
+    for (uint32_t i = 0; i < 64 * 64; ++i) {
+        for (int b = 0; b < 3; ++b)
+            counts[b] += fb->color[i] == bands[b];
+    }
+    WPE_TEST_ASSERT_MSG(counts[0] > 20 && counts[1] > 40 && counts[2] > 20, "%u core, %u body, %u edge",
+                        counts[0], counts[1], counts[2]);
+    /* Hidden, or out: nothing. */
+    WPE_Flame* f = wpe_ecs_get_component(ecs, e, WPE_COMP_FLAME);
+    f->visible = false;
+    fb = render_scene(renderer, sr, ecs, camera, &stats);
+    WPE_TEST_ASSERT(fb->color[row * 64 + 32] != red);
+    f->visible = true;
+    f->strength = 0.0f;
+    fb = render_scene(renderer, sr, ecs, camera, &stats);
+    WPE_TEST_ASSERT(fb->color[row * 64 + 32] != red);
+    wpe_scene_renderer_destroy(sr);
+    wpe_renderer_destroy(renderer);
+    wpe_ecs_destroy(ecs);
+    wpe_test_assets_destroy(&t);
+}
+
 /* A lightning arc: its main bolt runs exactly between its ends, forks start on bolts before them, the shape
  * replays for the same settings and changes with every flicker; voltage makes it more jagged; a strike shows
  * it for its duration; drawn as one draw between the ends. */
@@ -4504,7 +4694,8 @@ WPE_TEST_MAIN(
     WPE_TEST_CASE(test_graphics_particles_debris_settings),
     WPE_TEST_CASE(test_graphics_particles_draw_debris), WPE_TEST_CASE(test_graphics_particles_attractor),
     WPE_TEST_CASE(test_graphics_trail_records_and_draws), WPE_TEST_CASE(test_graphics_marks_lay_and_draw),
-    WPE_TEST_CASE(test_graphics_lightning_shapes_and_draws),
+    WPE_TEST_CASE(test_graphics_lightning_shapes_and_draws), WPE_TEST_CASE(test_graphics_flame_trails),
+    WPE_TEST_CASE(test_graphics_flame_shape_and_draws),
     WPE_TEST_CASE(test_graphics_rope_hangs_swings_and_draws),
     WPE_TEST_CASE(test_graphics_cloth_hangs_blows_and_draws),
     WPE_TEST_CASE(test_graphics_spring_bone_trails_and_settles),

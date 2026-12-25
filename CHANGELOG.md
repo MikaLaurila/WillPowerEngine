@@ -12,6 +12,10 @@ All notable changes to WillPowerEngine are recorded here. Backward-incompatible 
   longer visit triggers.
 
 ### Added
+- Flames (`WPE_Flame`, `WPE_COMP_FLAME` 39, scene key `flame`, `wpe.set/get/remove_flame`): a stylized flame in
+  three flat bands of color that licks, throws off loose pieces, streams back from its entity's movement, whips
+  round in turns, flattens in a jump and bends in the scene's wind. `strength` 1 to 0 puts it out. The sample
+  project has `prefabs/soul_fire.prefab` (pale green) and `prefabs/flame.prefab` (warm), with embers and a light.
 - Bouncing debris: a particle emitter's `bounce` (with `land`) makes particles jump back off the ground, lower
   each time and each piece a little differently, slide on, stop, and tip onto a flat side; `friction` is what
   the ground takes from their speed along it (the same at any frame rate). `land_local` measures `land_y` from

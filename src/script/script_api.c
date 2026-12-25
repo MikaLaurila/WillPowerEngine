@@ -952,6 +952,8 @@ static void wpe__set_tree_look(WPE_Ecs* ecs, WPE_Entity entity, bool glow, float
         if (slash) wpe__set_look(&slash->glow, &slash->post_layer, glow, amount, layer);
         WPE_Lightning* lightning = wpe_ecs_get_component(ecs, e, WPE_COMP_LIGHTNING);
         if (lightning) wpe__set_look(&lightning->glow, &lightning->post_layer, glow, amount, layer);
+        WPE_Flame* flame = wpe_ecs_get_component(ecs, e, WPE_COMP_FLAME);
+        if (flame) wpe__set_look(&flame->glow, &flame->post_layer, glow, amount, layer);
         WPE_Rope* rope = wpe_ecs_get_component(ecs, e, WPE_COMP_ROPE);
         if (rope) wpe__set_look(&rope->glow, &rope->post_layer, glow, amount, layer);
         WPE_Cloth* cloth = wpe_ecs_get_component(ecs, e, WPE_COMP_CLOTH);
@@ -4698,6 +4700,112 @@ static int wpe__api_remove_lightning(lua_State* L) {
     return 0;
 }
 
+/* ---- Flames ---------------------------------------------------------------------------------------- */
+
+/* Changes (or adds) an entity's flame; it burns on from where it is. */
+static int wpe__api_set_flame(lua_State* L) {
+    const WPE_Entity entity = wpe__check_entity(L, 1);
+    WPE_ScriptHost* host = wpe__script_host_from(L);
+    const int table = 2;
+    luaL_checktype(L, table, LUA_TTABLE);
+    const WPE_Flame* existing = wpe_ecs_get_component(host->ecs, entity, WPE_COMP_FLAME);
+    WPE_Flame f = existing ? *existing : wpe_flame_default();
+    f.visible = wpe__field_bool(L, table, "visible", f.visible);
+    const struct {
+        const char* key;
+        float* value;
+        float min, max;
+    } numbers[] = {{"height", &f.height, 0.0f, 1000.0f},
+                   {"width", &f.width, 0.0f, 1000.0f},
+                   {"strength", &f.strength, 0.0f, 1.0f},
+                   {"speed", &f.speed, 0.0f, 100.0f},
+                   {"trail", &f.trail, 0.0f, 2.0f},
+                   {"wind", &f.wind, 0.0f, 100.0f},
+                   {"turbulence", &f.turbulence, 0.0f, 1.0f},
+                   {"tongues", &f.tongues, 1.0f, 16.0f},
+                   {"soft", &f.soft, 0.0f, 1.0f},
+                   {"glow", &f.glow, 0.0f, 1.0f}};
+    for (size_t i = 0; i < sizeof numbers / sizeof numbers[0]; ++i) {
+        *numbers[i].value = wpe__field_number(L, table, numbers[i].key, *numbers[i].value);
+        if (!(*numbers[i].value >= numbers[i].min && *numbers[i].value <= numbers[i].max))
+            luaL_errorL(L, "%s must be %g..%g", numbers[i].key, (double)numbers[i].min,
+                        (double)numbers[i].max);
+    }
+    f.seed = wpe__field_count(L, table, "seed", 0, WPE_FLAME_MAX_SEED, f.seed);
+    const char* colors[] = {"core_color", "color", "edge_color"};
+    WPE_Vec4* color_targets[] = {&f.core_color, &f.color, &f.edge_color};
+    for (int i = 0; i < 3; ++i) {
+        lua_getfield(L, table, colors[i]);
+        if (!lua_isnil(L, -1)) *color_targets[i] = wpe_color_to_vec4(wpe__opt_color(L, -1));
+        lua_pop(L, 1);
+    }
+    lua_getfield(L, table, "blend");
+    if (!lua_isnil(L, -1)) {
+        const char* blend = luaL_checkstring(L, -1);
+        uint32_t found = UINT32_MAX;
+        for (uint32_t i = 0; i < 3; ++i) {
+            if (strcmp(blend, wpe__trail_blends[i]) == 0) found = i;
+        }
+        if (found == UINT32_MAX) luaL_errorL(L, "blend must be \"additive\", \"alpha\" or \"cutout\"");
+        f.blend = (WPE_BillboardBlend)found;
+    }
+    lua_pop(L, 1);
+    WPE_Flame* live = wpe_ecs_get_component(host->ecs, entity, WPE_COMP_FLAME); /* Re-fetch. */
+    if (live) {
+        *live = f; /* Its past was copied from `live` itself. */
+        return 0;
+    }
+    wpe__check_unrestricted(L, "set_flame");
+    wpe__raise_result(L, "set_flame", wpe_ecs_add_component(host->ecs, entity, WPE_COMP_FLAME, &f, NULL));
+    return 0;
+}
+
+static int wpe__api_get_flame(lua_State* L) {
+    const WPE_Entity entity = wpe__check_entity(L, 1);
+    const WPE_Flame* found = wpe_ecs_get_component(wpe__script_host_from(L)->ecs, entity, WPE_COMP_FLAME);
+    if (!found) {
+        lua_pushnil(L);
+        return 1;
+    }
+    const WPE_Flame f = *found; /* Copy before pushing. */
+    lua_createtable(L, 0, 17);
+    lua_pushboolean(L, f.visible);
+    lua_setfield(L, -2, "visible");
+    const struct {
+        const char* key;
+        double value;
+    } numbers[] = {{"height", f.height},
+                   {"width", f.width},
+                   {"strength", f.strength},
+                   {"speed", f.speed},
+                   {"trail", f.trail},
+                   {"wind", f.wind},
+                   {"turbulence", f.turbulence},
+                   {"tongues", f.tongues},
+                   {"soft", f.soft},
+                   {"glow", f.glow},
+                   {"seed", f.seed},
+                   {"post_layer", f.post_layer},
+                   {"core_color", wpe_color_from_vec4(f.core_color)},
+                   {"color", wpe_color_from_vec4(f.color)},
+                   {"edge_color", wpe_color_from_vec4(f.edge_color)}};
+    for (size_t i = 0; i < sizeof numbers / sizeof numbers[0]; ++i) {
+        lua_pushnumber(L, numbers[i].value);
+        lua_setfield(L, -2, numbers[i].key);
+    }
+    lua_pushstring(L, wpe__trail_blends[f.blend]);
+    lua_setfield(L, -2, "blend");
+    return 1;
+}
+
+static int wpe__api_remove_flame(lua_State* L) {
+    WPE_ScriptHost* host = wpe__check_unrestricted(L, "remove_flame");
+    const WPE_Entity entity = wpe__check_entity(L, 1);
+    if (wpe_ecs_has_component(host->ecs, entity, WPE_COMP_FLAME))
+        wpe__raise_result(L, "remove_flame", wpe_ecs_remove_component(host->ecs, entity, WPE_COMP_FLAME));
+    return 0;
+}
+
 /* ---- Ropes ---------------------------------------------------------------------------------------- */
 
 /* An entity field of a rope table: nil keeps it, false clears it. */
@@ -6573,6 +6681,9 @@ static const luaL_Reg wpe__api[] = {
     {"get_lightning", wpe__api_get_lightning},
     {"strike_lightning", wpe__api_strike_lightning},
     {"remove_lightning", wpe__api_remove_lightning},
+    {"set_flame", wpe__api_set_flame},
+    {"get_flame", wpe__api_get_flame},
+    {"remove_flame", wpe__api_remove_flame},
     {"set_rope", wpe__api_set_rope},
     {"get_rope", wpe__api_get_rope},
     {"reset_rope", wpe__api_reset_rope},

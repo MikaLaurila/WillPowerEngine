@@ -283,6 +283,7 @@ static void test_engine_scene_round_trip(void) {
                                      WPE_COMP_CLOTH,
                                      WPE_COMP_SPRING_BONE,
                                      WPE_COMP_AFTERIMAGES,
+                                     WPE_COMP_FLAME,
                                      WPE_COMP_SLASH,
                                      WPE_COMP_WATER,
                                      WPE_COMP_BLOB_SHADOW,
@@ -313,6 +314,8 @@ static void test_engine_scene_round_trip(void) {
                     strstr(first, "\"drag\": 0.8")); /* The clapper's. */
     WPE_TEST_ASSERT(strstr(first, "\"afterimages\"") && strstr(first, "\"max_images\": 6") &&
                     strstr(first, "\"offset\": [0, 0, -0.3]")); /* The bell's. */
+    WPE_TEST_ASSERT(strstr(first, "\"flame\"") && strstr(first, "\"tongues\": 4.5") &&
+                    strstr(first, "\"edge_color\": [0.1, 0.2, 0.7, 0.8]")); /* The spirit lamp's. */
     WPE_TEST_ASSERT(strstr(first, "\"coat\": 0.4") && strstr(first, "\"coat_from\": [0, 0.5, 0]") &&
                     strstr(first, "\"coat_inward\": true")); /* The convex crate's frost. */
     WPE_TEST_ASSERT(strstr(first, "\"hologram\": 0.5") && strstr(first, "\"hologram_lines\": 4") &&

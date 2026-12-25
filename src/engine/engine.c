@@ -1591,6 +1591,7 @@ static WPE_Result wpe__simulate(WPE_Engine* engine, double real_dt) {
         wpe_cloth_update(engine->ecs, (float)dt, &wind);
         if (wpe_rope_update(engine->ecs, (float)dt, &wind, true))
             result = wpe_scene_update_transforms(engine->ecs);
+        if (result == WPE_RESULT_OK) wpe_flame_update(engine->ecs, (float)dt, &wind);
     }
     /* Last: what a frame shows is what its afterimage keeps. */
     if (result == WPE_RESULT_OK) result = wpe_afterimages_update(engine->ecs, (float)dt);

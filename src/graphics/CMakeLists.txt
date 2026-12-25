@@ -16,6 +16,7 @@ add_library(wpe_graphics STATIC
     anim_states.c
     trail.c
     marks.c
+    flame.c
     lightning.c
     rope.c
     cloth.c

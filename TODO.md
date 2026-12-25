@@ -3,7 +3,6 @@
 Engine work we've agreed on but not started yet. When an item is done, record it under `## [Unreleased]` in CHANGELOG.md and delete it here.
 
 ## Next
-- **Soul fire:** stylized flames that lean and trail with movement: the dullahan's neck, torches, burning enemies.
 - **Mist wisps:** soft drifting fog. Soft particles turn into dots under the scene's dithering, so it needs a way of its own.
 
 ## Ideas for later

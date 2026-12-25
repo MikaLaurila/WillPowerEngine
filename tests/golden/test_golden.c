@@ -441,7 +441,74 @@ static void test_golden_afterimages(void) {
     render_lighting_golden("afterimages", false, false, true);
 }
 
+/* Flames: standing, a calm one, soft, dying down, additive; and soul fire running left with a sharp turn
+ * behind it and falling. */
+static void test_golden_flames(void) {
+    WPE_TestAssets assets = wpe_test_assets_create(NULL, 0);
+    WPE_Ecs* ecs = NULL;
+    WPE_TEST_ASSERT_OK(wpe_ecs_create(&ecs));
+    WPE_TEST_ASSERT_OK(wpe_scene_register_components(ecs));
+    WPE_TEST_ASSERT_OK(wpe_graphics_register_components(ecs, assets.assets));
+    WPE_Entity entities[8];
+    for (uint32_t i = 0; i < 8; ++i) {
+        const bool soul = i >= 5;
+        WPE_Flame f = wpe_flame_default();
+        f.seed = i;
+        if (i == 1) f.turbulence = 0.0f;
+        if (i == 2) f.soft = 1.0f;
+        if (i == 3) f.strength = 0.4f;
+        if (i == 4) f.blend = WPE_BILLBOARD_ADDITIVE;
+        if (soul) {
+            f.core_color = wpe_vec4(0.93f, 1.0f, 0.85f, 1.0f);
+            f.color = wpe_vec4(0.3f, 0.95f, 0.45f, 1.0f);
+            f.edge_color = wpe_vec4(0.03f, 0.42f, 0.24f, 0.9f);
+            f.height = 1.2f;
+        }
+        entities[i] = golden_spawn(
+            ecs,
+            wpe_vec3(soul ? -0.6f + 1.4f * (float)(i - 5) : -1.8f + 0.9f * (float)i, soul ? 0.2f : 1.6f, 0),
+            wpe_quat_identity());
+        WPE_TEST_ASSERT_OK(wpe_ecs_add_component(ecs, entities[i], WPE_COMP_FLAME, &f, NULL));
+    }
+    WPE_WindSettings wind = wpe_wind_default();
+    for (int step = 0; step < 60; ++step) {
+        const float dt = 1.0f / 60.0f;
+        WPE_Transform* run = wpe_ecs_get_component(ecs, entities[5], WPE_COMP_TRANSFORM);
+        run->position.x -= 4.0f * dt * (step < 30 ? 1.0f : 0.0f);
+        WPE_Transform* turn = wpe_ecs_get_component(ecs, entities[6], WPE_COMP_TRANSFORM);
+        turn->position.x += step < 46 ? 0.0f : (step < 53 ? 5.0f * dt : -5.0f * dt);
+        WPE_Transform* fall = wpe_ecs_get_component(ecs, entities[7], WPE_COMP_TRANSFORM);
+        fall->position.y -= step < 48 ? 0.0f : 5.0f * dt;
+        if (step >= 30) run->position.x -= 4.0f * dt * 0.25f;
+        WPE_TEST_ASSERT_OK(wpe_scene_update_transforms(ecs));
+        wpe_flame_update(ecs, dt, &wind);
+        wpe_wind_advance(&wind, dt);
+    }
+    const WPE_Entity camera = golden_spawn(ecs, wpe_vec3(0, 1.4f, 4.6f), wpe_quat_identity());
+    const WPE_Camera cam = wpe_camera_default();
+    WPE_TEST_ASSERT_OK(wpe_ecs_add_component(ecs, camera, WPE_COMP_CAMERA, &cam, NULL));
+    WPE_TEST_ASSERT_OK(wpe_scene_update_transforms(ecs));
+
+    WPE_Renderer* renderer = NULL;
+    WPE_TEST_ASSERT_OK(
+        wpe_renderer_create(&(WPE_RendererDesc){.width = GOLDEN_W, .height = GOLDEN_H}, &renderer));
+    WPE_SceneRenderer* sr = NULL;
+    WPE_TEST_ASSERT_OK(wpe_scene_renderer_create(&sr));
+    WPE_TEST_ASSERT_OK(
+        wpe_renderer_begin_frame(renderer, &(WPE_ClearDesc){.clear_color = true,
+                                                            .color = wpe_color_rgba8(30, 34, 46, 255),
+                                                            .clear_depth = true,
+                                                            .depth = 1}));
+    WPE_TEST_ASSERT_OK(wpe_scene_render(sr, renderer, ecs, camera, NULL, NULL));
+    WPE_TEST_ASSERT_OK(wpe_renderer_end_frame(renderer));
+    compare_with_reference("flames", wpe_renderer_framebuffer(renderer));
+    wpe_scene_renderer_destroy(sr);
+    wpe_renderer_destroy(renderer);
+    wpe_ecs_destroy(ecs);
+    wpe_test_assets_destroy(&assets);
+}
+
 WPE_TEST_MAIN(WPE_TEST_CASE(test_golden_cubes_scene), WPE_TEST_CASE(test_golden_textured_helmet_with_text),
               WPE_TEST_CASE(test_golden_skinned_figure_posed), WPE_TEST_CASE(test_golden_lights_and_shadows),
               WPE_TEST_CASE(test_golden_post_processing), WPE_TEST_CASE(test_golden_dissolve_and_lightning),
-              WPE_TEST_CASE(test_golden_afterimages))
+              WPE_TEST_CASE(test_golden_afterimages), WPE_TEST_CASE(test_golden_flames))

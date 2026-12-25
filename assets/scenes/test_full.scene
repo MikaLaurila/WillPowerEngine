@@ -374,6 +374,15 @@
     {"id": 39, "name": "fire", "transform": {"position": [-1, 0, -6]}, "prefab": {"path": "prefabs/fire.prefab"}},
     {"id": 40, "name": "smoke", "transform": {"position": [-1, 0.8, -6]}, "prefab": {"path": "prefabs/smoke.prefab"}},
     {"id": 41, "name": "sparks", "transform": {"position": [4, 0.2, -4]}, "prefab": {"path": "prefabs/sparks.prefab"}},
+    {"id": 68, "name": "soul fire", "transform": {"position": [-2, 0, -6]}, "prefab": {"path": "prefabs/soul_fire.prefab"}},
+    {
+      "id": 69,
+      "name": "spirit lamp",
+      "transform": {"position": [-3, 0.2, -5]},
+      "flame": {"height": 0.8, "width": 0.3, "strength": 0.9, "speed": 1.5, "trail": 0.8, "wind": 0.5, "turbulence": 0.4,
+                "tongues": 4.5, "soft": 0.5, "core_color": [0.9, 0.95, 1, 1], "color": [0.35, 0.6, 1, 1],
+                "edge_color": [0.1, 0.2, 0.7, 0.8], "seed": 9, "blend": "additive", "glow": 0.75, "post_layer": 1}
+    },
     {"id": 67, "name": "debris", "transform": {"position": [-3, 0.02, -3]}, "prefab": {"path": "prefabs/debris.prefab"}},
     {
       "id": 42,

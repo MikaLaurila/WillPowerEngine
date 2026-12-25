@@ -187,6 +187,22 @@ static void wpe__billboard_vs(const void* uniforms, const void* vertex, WPE_Vec4
     }
 }
 
+void wpe__finish_effect(const WPE_FogParams* fog, bool additive, float glow, float distance, float world_y,
+                        const WPE_FragmentInput* in, WPE_Vec4* color) {
+    const bool glows = glow > 0.0f;
+    const float clear = additive || glows ? (1.0f - wpe_fog_factor(fog, distance)) *
+                                                (1.0f - wpe_height_fog_factor(fog, distance, world_y))
+                                          : 1.0f;
+    if (glows) *in->glow = glow * clear;
+    if (additive) {
+        for (int i = 0; i < 3; ++i)
+            color->v[i] *= clear;
+    } else {
+        const WPE_Vec3 fogged = wpe_fog_apply(fog, wpe_vec3(color->x, color->y, color->z), distance, world_y);
+        *color = wpe_vec4(fogged.x, fogged.y, fogged.z, color->w);
+    }
+}
+
 static bool wpe__billboard_fs(const void* uniforms, const WPE_FragmentInput* in, WPE_Vec4* out_color) {
     const wpe__BillboardUniforms* u = uniforms;
     const float* v = in->varyings;
@@ -207,22 +223,7 @@ static bool wpe__billboard_fs(const void* uniforms, const WPE_FragmentInput* in,
         for (int i = 0; i < 3; ++i)
             color.v[i] *= v[WPE__BV_LIGHT + i] + u->sun_color.v[i] * v[WPE__BV_SUN] * shadow;
     }
-    const bool glows = u->glow > 0.0f;
-    const float clear =
-        u->additive || glows
-            ? (1.0f - wpe_fog_factor(&u->fog, v[WPE__BV_DISTANCE])) *
-                  (1.0f - wpe_height_fog_factor(&u->fog, v[WPE__BV_DISTANCE], v[WPE__BV_WORLD_Y]))
-            : 1.0f;
-    if (glows) *in->glow = u->glow * clear;
-    if (u->additive) {
-        /* Fog hides additive light rather than coloring it. */
-        for (int i = 0; i < 3; ++i)
-            color.v[i] *= clear;
-    } else {
-        const WPE_Vec3 fogged = wpe_fog_apply(&u->fog, wpe_vec3(color.x, color.y, color.z),
-                                              v[WPE__BV_DISTANCE], v[WPE__BV_WORLD_Y]);
-        color = wpe_vec4(fogged.x, fogged.y, fogged.z, color.w);
-    }
+    wpe__finish_effect(&u->fog, u->additive, u->glow, v[WPE__BV_DISTANCE], v[WPE__BV_WORLD_Y], in, &color);
     if (u->cutout) color.w = 1.0f;
     *out_color = color;
     return true;

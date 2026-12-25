@@ -143,7 +143,7 @@ Entity handles are numbers. Passing a handle that isn't alive raises an error. V
 | `wpe.set_overlay(entity, [color])` | Lay a color over every mesh in the entity's subtree, by the color's alpha: `wpe.color(1, 1, 1, 0.8)` flashes a hit white, `wpe.color(0.4, 0.9, 1, 0.6)` tints an afterimage. It covers the shaded result (lighting, shadow and fog), so a full alpha shows the color alone. nil takes it off. Not saved in scene files. |
 | `wpe.set_reflection(entity, amount)` | Make every mesh in the entity's subtree mirror the environment: 0 none (the default) .. 1 fully. The sky (or the scene's `reflection` image, [scenes.md](scenes.md#environment)) is looked up in the direction a view ray bounces off the surface and screen-blended over the lit color, so its bright parts and the sun's glint shine on the mesh and slide over it as it turns, like the paint of a PlayStation-era racing car; dark parts change nothing. Car paint 0.4..0.7, chrome 1. It is the mesh's `reflection` setting from scene files and the editor. Lit materials only (unlit and normal-mapped ones ignore it). |
 | `wpe.set_depth_bias(entity, pixels)` | Every mesh in the entity's subtree wins depth ties by `pixels` (0..16) of its own depth slope (a polygon offset): a thin layer on another surface (snow on a road, puddles, a decal) stops flickering through it, even with vertex snapping. 1..2 is usually enough; 0 is none (the default; scene key `depth_bias`). |
-| `wpe.set_glow(entity, amount)` | Everything drawn in the entity's subtree (meshes, billboards, particles, trails, marks, slashes, lightning) shines by `amount` (0..1) for a `bloom` post effect: a blade, a furnace seam, a spell. 0 is none (the default; scene key `glow`). Emissive light glows by its brightness without it. |
+| `wpe.set_glow(entity, amount)` | Everything drawn in the entity's subtree (meshes, billboards, particles, trails, marks, slashes, lightning, flames) shines by `amount` (0..1) for a `bloom` post effect: a blade, a furnace seam, a spell. 0 is none (the default; scene key `glow`). Emissive light glows by its brightness without it. |
 | `wpe.set_post_layer(entity, layer)` | Everything drawn in the entity's subtree marks its pixels with post layer `layer` (a whole number 0..7; 0 the default; scene key `post_layer`). Post effects whose `skip_layers` mask has the layer's bit (`1 << layer`) leave those pixels as they were: the hero on layer 1 and a heat haze with `skip_layers = 2` keep the hero crisp while the scenery shimmers. |
 | `wpe.set_snow(entity, amount)` | Let snow settle on every mesh in the entity's subtree: 0 none (the default) .. 1. Faces turned up (more than about 45 degrees) take a slightly blue white in place of their vertex colors, fully on flat ground, while steep rock and walls stay bare; the light, shadows and fog still fall on it, so a snowy landscape keeps its shading and goes dark at night. Leave the road and the cars out. Per vertex, as it's done in the vertex shader. |
 | `wpe.set_dissolve(entity, amount, [{edge, color, scale}])` | Dissolve every mesh in the entity's subtree: 0 whole (the default) .. 1 gone. A noise pattern eats the meshes away, their shadows too, with a glowing edge along the cut: `edge` (0..1 of the pattern, default 0.08) how wide, `color` (`wpe.color`, default orange; its alpha is how much the edge glows for a `bloom` effect, 0 a bare cut), `scale` (0.001..1000 meters a cell of the pattern, default 0.25; smaller is finer). The pattern is kept in the entity's space, so the whole model dissolves as one and the holes stay put as it moves and turns. Options left out stay as they are. Tween the amount: `wpe.tween_value(0, 1, 1.2, function(v) wpe.set_dissolve(enemy, v) end)` for a death, 1 down to 0 to beam something in. It is the mesh's `dissolve` keys in scene files and the editor. |
@@ -766,6 +766,29 @@ A lightning arc ([scenes.md](scenes.md): `lightning`) is a jagged bolt from the 
 | `wpe.get_lightning(entity) -> table?` | The settings above plus `shape` (the current shape's number), `remaining` (seconds a strike still shows it), `glow`, `post_layer`, and `start_point`/`end_point` (where it runs in the world now, before the spread), or nil. |
 | `wpe.strike_lightning(entity)` | A new shape now, shown (for `duration` seconds, if set, then hidden again). |
 | `wpe.remove_lightning(entity)` | Removes the arc. |
+
+### Flames
+
+A flame ([scenes.md](scenes.md): `flame`) burns up from an entity in three flat bands of color, licking and throwing off loose pieces: torches, braziers, a burning enemy, soul fire from a ghost's collar. It remembers where its entity was: what burns at the tip left it `height / speed` seconds ago, so it streams back from a run, whips round in a turn, flattens in a jump and stretches in a fall by itself. Hang it on a bone or a child entity that moves with the body. It faces the camera, so straight from above it shows little. It lights nothing by itself: put a point light in it, as `prefabs/soul_fire.prefab` does.
+
+```lua
+function Ghost:on_start()
+	self.fire = wpe.instantiate("prefabs/soul_fire.prefab")
+	wpe.set_parent(self.fire, self.neck, false)
+end
+
+function Ghost:die() -- It burns down and goes out. (The embers and the light: stop_particles, set_light.)
+	wpe.tween_value(1, 0, { duration = 1.2 }, function(v)
+		wpe.set_flame(self.fire, { strength = v })
+	end)
+end
+```
+
+| Function | Description |
+|---|---|
+| `wpe.set_flame(entity, table)` | Changes the fields given, adding a flame (with the defaults) if the entity has none: `height` (meters, 1), `width` (0.5), `strength` (0..1, 1; 0 is out), `speed` (m/s it rises, 2.5), `trail` (0..2, 0.5: how much movement leaves it behind), `wind` (1), `turbulence` (0..1, 0.6), `tongues` (1..16, 3), `soft` (0..1, 0.15), `core_color`, `color`, `edge_color` (`wpe.color`, from the inside out), `seed` (0..16777215), `blend` (`"alpha"`, `"additive"`, `"cutout"`), `visible`, `glow` (0..1, 1). It burns on from where it is. |
+| `wpe.get_flame(entity) -> table?` | The settings above plus `post_layer`, or nil. |
+| `wpe.remove_flame(entity)` | Removes the flame at once. |
 
 ### Ropes
 

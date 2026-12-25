@@ -752,8 +752,8 @@ WPE_Result wpe_editor_frame(WPE_Editor* editor, double dt) {
      * and play starts from them). */
     WPE_Result result = editing ? wpe_physics_sync(wpe_engine_physics(editor->engine)) : WPE_RESULT_OK;
     if (result == WPE_RESULT_OK && editing) result = wpe__editor_preview_particles(editor, dt);
-    /* Scrolling textures, water, wind, clouds and lightning move while editing too (their runtime state is
-     * never saved). */
+    /* Scrolling textures, water, wind, clouds, lightning and flames move while editing too (their runtime
+     * state is never saved). */
     if (editing) {
         wpe_surface_update(wpe_engine_ecs(editor->engine), (float)dt);
         wpe_lightning_update(wpe_engine_ecs(editor->engine), (float)dt);
@@ -761,6 +761,7 @@ WPE_Result wpe_editor_frame(WPE_Editor* editor, double dt) {
         /* Ropes hang and swing too, but leave what they carry where it was placed (it is saved). */
         (void)wpe_rope_update(wpe_engine_ecs(editor->engine), (float)dt, &environment->render.wind, false);
         wpe_cloth_update(wpe_engine_ecs(editor->engine), (float)dt, &environment->render.wind);
+        wpe_flame_update(wpe_engine_ecs(editor->engine), (float)dt, &environment->render.wind);
         wpe_wind_advance(&environment->render.wind, (float)dt);
         WPE_SkyClouds* clouds = &environment->render.sky.clouds;
         wpe_sky_clouds_advance(clouds, &environment->render.wind, clouds->speed, (float)dt);
